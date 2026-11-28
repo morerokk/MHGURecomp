@@ -99,6 +99,29 @@ static void test_ini(void) {
     act_set_log(quiet);
 }
 
+// act_menu_bound: an explicit binding of a Menus action, either device, base or a weapon class's, but not "None"
+static void test_menu_bound(void) {
+    ActProfile p = parse("[Actions]\nEnable=1\n");
+    CHECK(!act_menu_bound(&p), "no bindings: nothing is bound");
+    p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nDodge = pad:north\n[Actions.Kbm]\nTownCancel = key:escape\n");
+    CHECK(!act_menu_bound(&p), "hunt and town bindings are not menu bindings");
+    p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nMenuConfirm = pad:east\n");
+    CHECK(act_menu_bound(&p), "a controller Menus binding");
+    p = parse("[Actions]\nEnable=1\n[Actions.Kbm]\nMenuCancel = mouse:right\n");
+    CHECK(act_menu_bound(&p), "a keyboard and mouse Menus binding");
+    p = parse("[Actions]\nEnable=1\n[Actions.Pad.Weapon.Hammer]\nMenuUp = pad:north\n");
+    CHECK(act_menu_bound(&p), "a weapon class's Menus binding");
+    p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nMenuConfirm = None\n");
+    CHECK(!act_menu_bound(&p), "None is a binding to nothing");
+    p = parse("[Actions]\nEnable=1\nManageMenus=0\n[Actions.Pad]\nMenuConfirm = pad:south\n");
+    CHECK(!p.menus && act_menu_bound(&p), "the profile act_init notes: bound with the menus off");
+    char text[2048];
+    act_format(&p, text, sizeof text);
+    CHECK(strstr(text, "ManageMenus=0"), "format writes ManageMenus=0: %s", text);
+    ActProfile q = parse(text);
+    CHECK(!q.menus && act_menu_bound(&q), "ManageMenus=0 round trip");
+}
+
 static void test_validate(void) {
     act_set_log(collect);
     logbuf[0] = 0;
@@ -1116,6 +1139,7 @@ int main(void) {
     act_set_log(quiet);
     test_registry();
     test_ini();
+    test_menu_bound();
     test_validate();
     test_golden();
     test_rebind2();
