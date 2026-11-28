@@ -850,19 +850,6 @@ static const ActBinding *binding_of(int dev, int id, int v) {
 
 static bool is_physical(int c) { return c < ACT_SW || c >= ACT_SW + 0x60; }
 
-// A Menus-view action with an input of its own: base or a weapon class's, either device. "None" (set, n 0) is an
-// explicit "no button", not one that would do anything with the menus on.
-bool act_menu_bound(const ActProfile *p) {
-    for (int d = 0; d < 2; d++)
-        for (int i = 0; i < ACT_COUNT; i++) {
-            if (defs[i].view != ACT_VIEW_MB2) continue;
-            if (p->dev[d].base[i].set && p->dev[d].base[i].n > 0) return true;
-            for (int w = 0; w < ACT_WEAPONS; w++)
-                if (p->dev[d].weapon[w][i].set && p->dev[d].weapon[w][i].n > 0) return true;
-        }
-    return false;
-}
-
 int act_validate(const ActProfile *p) {
     int warnings = 0;
     for (int d = 0; d < 2; d++)
@@ -1018,6 +1005,29 @@ static bool bind_eq(const ActBinding *a, const ActBinding *b) {
     return true;
 }
 static bool in_row(int row, int id) { return act_row_of(id) == row; }
+
+// A Menus-view action with an input of its own: base or a weapon class's, either device. "None" (set, n 0) is an
+// explicit "no button", not one that would do anything with the menus on. A Menus action of a hunt and town row
+// (MenuL3 / MenuR3 under the stick clicks) with the row's own binding was written by that row: the player chose a hunt
+// button there, not a menu one, so it is not counted (the row does not turn the menus on either).
+static bool menu_binding_own(const ActProfile *p, int d, int w, int id) {
+    const ActBinding *b = w < 0 ? &p->dev[d].base[id] : &p->dev[d].weapon[w][id];
+    if (!b->set || b->n == 0) return false;
+    int row = act_row_of(id);
+    if (row < 0 || rows[row].group != 0 || rows[row].head == id) return true;
+    const ActBinding *h = binding_in(p, d, rows[row].head, w + 1, NULL);
+    return !bind_eq(h, b);
+}
+bool act_menu_bound(const ActProfile *p) {
+    for (int d = 0; d < 2; d++)
+        for (int i = 0; i < ACT_COUNT; i++) {
+            if (defs[i].view != ACT_VIEW_MB2) continue;
+            if (menu_binding_own(p, d, -1, i)) return true;
+            for (int w = 0; w < ACT_WEAPONS; w++)
+                if (menu_binding_own(p, d, w, i)) return true;
+        }
+    return false;
+}
 
 ActRowState act_row_state(const ActProfile *p, int dev, int row, ActBinding *shown) {
     const ActRow *r = &rows[row];

@@ -113,6 +113,16 @@ static void test_menu_bound(void) {
     CHECK(act_menu_bound(&p), "a weapon class's Menus binding");
     p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nMenuConfirm = None\n");
     CHECK(!act_menu_bound(&p), "None is a binding to nothing");
+    p = parse("[Actions]\nEnable=1\n");
+    ActBinding l3 = {0};
+    l3.n = 1, l3.alt[0].n = 1, l3.alt[0].code[0] = ACT_PAD + SDL_GAMEPAD_BUTTON_NORTH;
+    act_row_set(&p, 0, act_row_of(ACT_FIELD_L3), &l3);
+    CHECK(p.dev[0].base[ACT_MENU_L3].set, "the L3 row writes MenuL3 too");
+    CHECK(!act_menu_bound(&p), "the hunt and town L3 row is not a menu binding");
+    p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nFieldL3 = pad:north\nMenuL3 = pad:south\n");
+    CHECK(act_menu_bound(&p), "MenuL3 of its own is a menu binding");
+    p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nMenuL3 = pad:south\n");
+    CHECK(act_menu_bound(&p), "MenuL3 alone is a menu binding");
     p = parse("[Actions]\nEnable=1\nManageMenus=0\n[Actions.Pad]\nMenuConfirm = pad:south\n");
     CHECK(!p.menus && act_menu_bound(&p), "the profile act_init notes: bound with the menus off");
     char text[2048];

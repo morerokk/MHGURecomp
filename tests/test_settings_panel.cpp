@@ -298,8 +298,7 @@ int main() {
     selected("face");
     // The Keybinds submenu: a key chosen for B, then a mouse button as its second; the recomp's own keys refused
     press(ImGuiKey_Home);
-    down(10);  // (background, keyboard prompts, combo, mouse, vertical, invert, smoothing, capture, mouse in menus, keybinds)
-    selected("keybinds");
+    down_to("keybinds");
     confirm();
     selected("bind.0");  // (past the section's title)
     down(6);             // (past the Buttons title)
@@ -351,7 +350,7 @@ int main() {
     assert(config_live_bind(BIND_B, 0) == SDL_SCANCODE_G && config_live_bind(BIND_B, 1) == KEY_MOUSE + SDL_BUTTON_MIDDLE);
     assert(config_live_bind(BIND_X, 0) == KEY_MOUSE + SDL_BUTTON_X1);
     press(ImGuiKey_Home);
-    down(10);  // (keybinds)
+    down_to("keybinds");
     confirm();
     press(ImGuiKey_End);
     press(ImGuiKey_GamepadDpadUp);
