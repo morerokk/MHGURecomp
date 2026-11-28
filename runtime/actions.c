@@ -112,10 +112,11 @@ static const ActDef defs[ACT_COUNT] = {
     [ACT_ART1] = {"HunterArt1", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 1", ""},
     [ACT_ART2] = {"HunterArt2", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 2", ""},
     [ACT_ART3] = {"HunterArt3", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 3", ""},
+    [ACT_SHEATHE] = {"Sheathe", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Sheathe weapon", ""},
 };
 // The order a controls screen lists them in
 static const int order[] = {
-    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
+    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_SHEATHE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
     ACT_ITEMBAR_RIGHT, ACT_ITEMBAR_LEFT, ACT_FIELD_ZL, ACT_CROSS_UP, ACT_CROSS_DOWN, ACT_CROSS_LEFT, ACT_CROSS_RIGHT, ACT_FIELD_L3, ACT_FIELD_R3, ACT_PAUSE,
     ACT_MAP, ACT_ART1, ACT_ART2, ACT_ART3,
     ACT_MENU_CONFIRM, ACT_MENU_CANCEL, ACT_MENU_X, ACT_MENU_Y, ACT_MENU_UP, ACT_MENU_DOWN, ACT_MENU_LEFT, ACT_MENU_RIGHT,
@@ -802,6 +803,15 @@ bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t
     }
     return s->ask;
 }
+bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame) {
+    bool held = prof_on && (active >> ACT_SHEATHE & 1);
+    if (frame != s->frame) {
+        s->frame = frame;
+        s->ask = held && !s->held && view == ACT_VIEW_MB1;
+        s->held = held;
+    }
+    return s->ask;
+}
 bool act_target_log(void) { return prof_on && prof.target_log; }
 void act_format_targets(uint64_t mask, char *buf, size_t size) {
     if (!size) return;
@@ -960,6 +970,7 @@ static const ActRow rows[] = {
     {"ItemBarRight", "Item bar: next item, L held (A)", 0, ACT_ITEMBAR_RIGHT, {-1, -1, -1}},
     {"ItemBarLeft", "Item bar: previous item, L held (Y)", 0, ACT_ITEMBAR_LEFT, {-1, -1, -1}},
     {"ItemUse", "Use item / sheathe (Y)", 0, ACT_ITEM_USE, {ACT_TOWN_Y, -1, -1}},
+    {"Sheathe", "Sheathe weapon", 0, ACT_SHEATHE, {-1, -1, -1}},
     {"Interact", "Gather / open / talk, weapon away (A)", 0, ACT_INTERACT, {-1, -1, -1}},
     {"OpenTalk", "Open / talk (default same as gather)", 0, ACT_OPEN_TALK, {-1, -1, -1}},
     {"Sprint", "Sprint (R)", 0, ACT_DASH, {ACT_TOWN_RUN, -1, -1}},

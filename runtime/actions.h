@@ -49,6 +49,8 @@ typedef enum {
     // What the hunter stands by is the interactable's category (player+0x32B4, act_set_target); Interact itself is the
     // function key and works everywhere.
     ACT_OPEN_TALK,
+    // a hunt: sheathe, apart from Y (no button: hle/input_view.c raises the game's sheathe keys)
+    ACT_SHEATHE,
     ACT_COUNT
 } ActId;
 // The contexts. An action belongs to one of the first three. For act_view a hunt is one of three: ACT_VIEW_MB1 with
@@ -266,6 +268,9 @@ uint64_t act_gate(ActGate *gate, uint64_t active, uint64_t share, bool changed, 
 typedef struct { uint64_t frame; bool dash, ask; } ActSprintSheathe;
 // true in the press's update only (the same when asked again in it)
 bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t frame);
+// The Sheathe action: true in the update of a new press with the weapon out (ACT_VIEW_MB1)
+typedef struct { uint64_t frame; bool held, ask; } ActSheatheKey;
+bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame);
 
 // ---- the view (game thread)
 // The word the translator gets in a context after the actions: the buttons the context's actions own are replaced by

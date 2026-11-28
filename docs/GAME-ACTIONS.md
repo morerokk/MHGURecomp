@@ -32,7 +32,7 @@ Every one of the pad's 16 buttons is an action in each of three contexts (50 act
 * **Hunt** (the gameplay view while a hunter plays): `AttackX` (X), `AttackA` (A, weapon out), `ChordXA` (X and A in one
   frame, no default), `Dodge` (B), `ItemUse` (Y), `Interact` (A, weapon away), `Dash` (the R-role: R, or ZR with the second
   Control Type), `FieldZR` (the other one of R / ZR), `FieldL`, `FieldZL`, `CrossUp/Down/Left/Right` (D-pad), `FieldL3`,
-  `FieldR3`, `Pause` (Plus), `Map` (Minus).
+  `FieldR3`, `Pause` (Plus), `Map` (Minus). Besides the buttons, with no default: `Sheathe` (below), `HunterArt1-3`.
 * **Town / Hub** (the gameplay view while the town avatar plays): `TownInteract` (A), `TownCancel` (B), `TownX`, `TownY`,
   `TownRun` (the R-role), `TownZR`, `TownL`, `TownZL`, `TownUp/Down/Left/Right`, `TownL3`, `TownR3`, `TownPlus`, `TownMinus`.
 * **Menus** (the menu view, needs `ManageMenus=1`): `MenuConfirm` (A; also `Confirm`), `MenuCancel` (B; also `Cancel`),
@@ -145,6 +145,15 @@ and an outer hook on the hunter's input update `f_47ca28` (`pl_input`) raises th
 * Checked in the game (2026-11-28): Guild and Valor sheathe, with the Bow, the Switch Axe (both modes) and a bowgun
   (Valor: an immediate sheathe, no stance, as a Y tap). `MHGU_LOG_MOVES=1` logs `is 0001:002` standing, `0001:003`
   on the move, `0001:276` for Valor's stance.
+
+**Sheathe** (`Sheathe = <input>` in `[Actions.Pad]` / `[Actions.Kbm]`; in the settings its own row after *Use item /
+sheathe*): sheathing on an input of its own, no default, so nothing changes until it is bound. It presses no button: a
+new press with the weapon out (`ACT_VIEW_MB1`) asks for the sheathe as SprintSheathes does (`act_sheathe_key`,
+host-tested; `pl_input` raises the keys). In Valor the hold lasts as long as the input is held (at least the 3 updates),
+so a tap is the immediate sheathe and a hold the Valor sheathe stance, as with Y; that hold does not end with the
+weapon-out flag (the stance may change it), only on release, a wipe, the bar or quest state 5. Y keeps sheathing as
+before, on purpose: with most weapons an item needs the weapon away, so a use-item press (or mashing it) puts it away
+first, as in the newer games. Checked in the game (2026-11-28): a tap sheathes, Valor's hold is the stance, Y unchanged.
 
 Weapon classes for per-class overrides: GreatSword SnS Hammer Lance HBG LBG LongSword SwitchAxe Gunlance Bow DualBlades Horn
 InsectGlaive ChargeBlade Prowler.
@@ -274,7 +283,7 @@ internal state we cannot see from the translator. Sources: research docs `INPUTS
 | item bar next / previous | A / Y with L held | bar open (vfunc `+0x25c(player, 1) != 0`) | **separable now** (`ItemBarRight/Left`) | - |
 | draw weapon | X (sheathed) | weapon away | **separable now** by state: `AttackX` is one action both ways; a scope `AttackX` weapon-away only would give a separate "Draw" | a `Draw` action with scope `req AWAY`, 20 lines |
 | attack X | X | weapon out | **separable now** (`AttackX`; draw is the same input) | as above |
-| sheathe | Y after a pause / sheathe move | weapon out and idle | gate known (state `act_st 1:0`, drawn) | not decoded which bit asks for motion 0x7 (U-5); probe with the moves log |
+| sheathe | Y (held keys 0xd / 0xe; Valor 0x5c) | weapon out | **separable now** (`Sheathe`, raised directly; Y still sheathes) | - |
 | use item | Y | weapon out/away | **separable now** (`ItemUse`) | - |
 | roll | B + stick | stick pushed, weapon away | **separable now** (`Dodge`, split mode) | - |
 | crouch | B standing still | stick not pushed, weapon away | **separable now** (`Crouch`) | - |
@@ -300,8 +309,8 @@ internal state we cannot see from the translator. Sources: research docs `INPUTS
 
 **Not yet separable, ranked by what the user likely wants next** (cost and benefit): (1) weapon B-actions apart from the roll,
 for the five classes that use B, high value for Lance / Switch Axe / bowgun players, medium cost (a `WeaponB` virtual bit like
-`WeaponR`, the 15 mappers read `trig16 0x80` directly); (2) a separate Draw / Sheathe (state is known: weapon out / away,
-Y is the sheathe), low cost for Draw, the sheathe trigger is undecoded; (3) R+X and R+X+A chords, low cost; (4) the village
+`WeaponR`, the 15 mappers read `trig16 0x80` directly); (2) a separate Draw (state is known: weapon out / away;
+Sheathe is done, see above), low cost; (3) R+X and R+X+A chords, low cost; (4) the village
 ZL / ZR hot buttons and the craft viewport, medium (needs a menu-like-screen state); (5) cutscene skip on the action layer,
 low; (6) mash / struggle and the raw-word readers, not worth it.
 

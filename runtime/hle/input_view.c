@@ -129,7 +129,9 @@ static uint32_t g_kc_real = 0x40;  // the R-role getter's own answer (R 0x40, or
 static int g_kc_n;
 static bool g_on;      // the layer is on this frame ([Actions] Enable; the settings menu can turn it on and off)
 static volatile uint64_t g_hunt_menu_ns;  // when that handler last ran (0: not in this hunt yet)
-static uint64_t g_sheathe_frame;  // frame of a pending SprintSheathes press (0: none)
+static uint64_t g_sheathe_frame;  // frame of a pending sheathe press (0: none)
+static bool g_sheathe_by_key;     // ... from the Sheathe action (else SprintSheathes)
+static bool g_sheathe_held;       // Sheathe held at the last gameplay translation
 static bool g_hooked;  // the hooks are in (from the first time it was on)
 
 static bool sane(uint32_t a) { return a >= 0x08000000u && a < 0xF0000000u && !(a & 3); }
@@ -217,39 +219,46 @@ static void pl_no_input(Cpu *c) {
     if (q && sane(LD32(q)) && call(c, FN_QUEST_STATE, LD32(q), 5, 0) == 1) return;
     ST32(pl + PL_ART_REQ, LD32(pl + PL_ART_REQ) | fresh);
 }
-// SprintSheathes: the sheathe keys a Y press gives, without Y (Valor: a short hold). Dropped where a button press
-// would be: input wiped, quest state 5, weapon away, bar open.
+// SprintSheathes and the Sheathe action: the sheathe keys a Y press gives, without Y. Valor: a short hold, or with
+// Sheathe as long as it is held (the stance). Dropped where a button press would be: input wiped, quest state 5,
+// weapon away, bar open.
 static void key_held(uint32_t pl, uint32_t key, bool on) {
     uint32_t a = pl + PL_KEYS_HELD + (key >> 5) * 4, bit = 1u << (key & 31);
     ST32(a, on ? LD32(a) | bit : LD32(a) & ~bit);
 }
 static int g_valor_left;      // updates left of the Valor hold
+static bool g_valor_key;      // the Valor hold lasts while Sheathe is held
 static void pl_input(Cpu *c) {
     uint32_t pl = c->r[0];
     fnhook_call_next(c, FN_PL_INPUT);
-    if ((!g_sheathe_frame && !g_valor_left) || pl != g_player || g_pl_frame != g_frame) return;
-    bool dropped = g_wiped == pl || !LD8(pl + PL_DRAWN) || g_bar;
-    if (!dropped) {
+    if (!g_on) g_sheathe_frame = 0, g_valor_left = 0, g_valor_key = false;  // (the layer turned off: no translator)
+    if ((!g_sheathe_frame && !g_valor_left && !g_valor_key) || pl != g_player || g_pl_frame != g_frame) return;
+    bool blocked = g_wiped == pl || g_bar, drawn = LD8(pl + PL_DRAWN) != 0;
+    if (!blocked) {
         uint32_t q = LD32(G_QUEST);
-        dropped = q && sane(LD32(q)) && call(c, FN_QUEST_STATE, LD32(q), 5, 0) == 1;
+        blocked = q && sane(LD32(q)) && call(c, FN_QUEST_STATE, LD32(q), 5, 0) == 1;
     }
-    if (dropped) g_valor_left = 0;
+    if (blocked) g_valor_left = 0, g_valor_key = false;
     if (g_sheathe_frame) {
         bool fresh = g_frame - g_sheathe_frame <= 1;
         g_sheathe_frame = 0;
-        if (fresh && !dropped) {
+        if (fresh && !blocked && drawn) {
             key_held(pl, KEY_SHEATHE, true);
             key_held(pl, KEY_SHEATHE_MV, true);
             ST32(pl + PL_INPUT_FLAGS, LD32(pl + PL_INPUT_FLAGS) | INPUT_FLAG_SHEATHE);
             uint8_t style = LD8(pl + PL_STYLE_FLAGS);
-            g_valor_left = style & STYLE_VALOR ? VALOR_HOLD : 0;
+            bool valor = style & STYLE_VALOR;
+            g_valor_left = valor ? VALOR_HOLD : 0;
+            g_valor_key = valor && g_sheathe_by_key;
             if (g_log)
-                LOG("[actions] f%llu sprint sheathe: keys 0xd 0xe, +0x2502 %02x (%s)\n", (unsigned long long)g_frame,
-                    style, g_valor_left ? "Valor: a short hold" : "no hold");
+                LOG("[actions] f%llu %s sheathe: keys 0xd 0xe, +0x2502 %02x (%s)\n", (unsigned long long)g_frame,
+                    g_sheathe_by_key ? "key" : "sprint", style, valor ? "Valor: a hold" : "no hold");
         }
     }
-    if (g_valor_left > 0) {  // (as a held Y)
-        g_valor_left--;
+    if (!drawn) g_valor_left = 0;          // (the short hold ends with the weapon away, the held key's does not)
+    if (!g_sheathe_held) g_valor_key = false;
+    if (g_valor_left > 0 || g_valor_key) {  // (as a held Y)
+        if (g_valor_left > 0) g_valor_left--;
         key_held(pl, KEY_Y_HELD, true);
         key_held(pl, KEY_Y_HELD2, true);
         key_held(pl, KEY_VALOR, true);
@@ -337,9 +346,12 @@ static void tr_view(Cpu *c, int view, int slot, uint32_t fn) {
         }
     }
     uint32_t out = act_view(view, in, active, g_dash_zr);  // (the Hunter Arts' keys press nothing: pl_no_input)
-    if (slot == 0) {  // (SprintSheathes: pl_input raises it)
-        static ActSprintSheathe sheathe;
-        if (act_sprint_sheathe(&sheathe, view, active, g_frame)) g_sheathe_frame = g_frame;
+    if (slot == 0) {  // (SprintSheathes and Sheathe: pl_input raises it)
+        static ActSprintSheathe sprint;
+        static ActSheatheKey key;
+        if (act_sprint_sheathe(&sprint, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = false;
+        if (act_sheathe_key(&key, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = true;
+        g_sheathe_held = view != ACT_VIEW_TOWN && (active >> ACT_SHEATHE & 1);
     }
     g_in[slot] = in, g_out[slot] = out;
     c->r[1] = out;
