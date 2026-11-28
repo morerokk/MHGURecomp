@@ -103,6 +103,49 @@ Tested with a virtual controller (control file `vpad`) on an HBG: default, `Spli
 (tap: scope, again: out, hold: quick aim; R then aims no more). `hle/combowin.c` (Lenient window) still treats only the
 real R / ZR as the modifier: with WeaponR on its own input, R+X+A rolled at high fps gets none of its help (not tested).
 
+**Sprinting sheathes the weapon** (`[Actions] SprintSheathes=1`, off by default; in the settings: Controls > Game
+actions, Show: a hunt, *Sprint sheathes the weapon*, Advanced layout, below *Split Dash from weapon R-action*), as in the
+later games. A new press of `Dash` while the hunter has the
+weapon out (the gameplay view `ACT_VIEW_MB1`, the item bar closed) and `WeaponR` is not active asks for the game's own
+sheathe, the walking one when the hunter moves, and the held Dash runs once the weapon is away. The sheathe is asked for
+**directly, not with a button**: `act_sprint_sheathe` (actions.c,
+host-tested) says so once, in the press's update, from the gameplay translator (`hle/input_view.c` `tr_view`, slot 0),
+and an outer hook on the hunter's input update `f_47ca28` (`pl_input`) raises the sheathe's logical keys there:
+* How the game sheathes (static research, the generated code and the command tables): the hunter's update `f_4a79cc`
+  clears the player's logical keys (held `+0x1414`, pressed `+0x1424`), `f_47ca28` sets them from the buttons, then the
+  class mapper adds the weapon's. On a press of Y with the weapon out `f_47ca28` holds keys `0xd` and `0xe` (and `0x1`,
+  `0x16`, `0x58` for Y's other uses) and sets bit `0x20000` of `+0x2500`. The command tables (`rPlCmdTblList` in
+  `arc\player\quest\w<weapon>_m<style>.arc`, matched by `f_4ecefc`: cmd_type 6 a key held, 7 the stick pushed and a key
+  held, 8 a key just pressed) start the standing sheathe `0001:002` on held `0xd` and the walking one `0001:003` on held
+  `0xe` with the stick pushed, in every weapon's tables but the Valor style's; nothing else in them is started by those
+  held keys (the weapon moves on `0xd` / `0xe` read the pressed set). The game's own "L3 sheathes" option (options
+  `+0x43fb == 1`) raises only `0xd`, `0xe` and the `+0x2500` bit, and that is what `pl_input` does, after `f_47ca28`
+  (before the mapper, as Y's are).
+* **The Valor style** has neither of those sheathes (found in the game: Dash did nothing in Valor, sheathed in Guild).
+  Its tables (the `_m5` archives, the only ones with these commands) start the Valor sheathe stance `0001:276` (cmd_type
+  `0x4006`) on held key `0x5c`, and the stance's update (`0x4e2a00`) moves on when held key `0x56` appears. `f_47ca28`
+  holds `0x55`, `0x5b` and, with `+0x2502` bit 2 (its condition, taken to be the Valor style), `0x5c` while Y is held,
+  and `0x56` while it is not; no table reads `0x55` or `0x5b`. A Y press is a short hold: the stance starts and is let
+  go at once, a sheathe. So with that bit `pl_input` also holds `0x55`, `0x5b`, `0x5c` and takes `0x56` away for 3
+  updates (`VALOR_HOLD`, a short Y tap's length); the game's own release ends it.
+  **So in Valor Sprint never enters the Valor sheathe stance**: the weapon is put away at once, exactly as a tap of Y
+  does (compared in the game with a bowgun: the same immediate sheathe), and the stance (its auto-evade) stays on a held
+  Y, which this never touches. Kept on purpose: Sprint is for getting the weapon away to run, and a stance would stop
+  the hunter first.
+  It stops early when the weapon is away, the bar opens or the input is wiped. With `[Actions] Log=1` each sheathe logs
+  a line `sprint sheathe: keys 0xd 0xe, +0x2502 <byte> (Valor: a short hold | no hold)`.
+* So Y is never pressed: no item is used, the Sword and Shield's guard + Y is never reached, and a move that allows no
+  sheathe ignores it as it ignores a Y.
+* Only where Dash is another input than the weapon R-action, decided per press from the active set: without the split,
+  or with `WeaponR` following Dash or bound to Dash's input too, both are active on every Dash press and nothing is asked
+  (R stays the guard, the charge, the aim). With the guard held on its own input while Dash is pressed, nothing either.
+* Dropped as a button press would be: the hunt's input wiped in that update (a menu open: `pl_no_input` ran just before),
+  the quest in state 5, the weapon put away or the bar opened since the press, or no update of the local hunter in that
+  frame or the next. The Prowler and "no hunter" (`ACT_VIEW_HUNT_ANY`) get nothing.
+* Checked in the game (2026-11-28): Guild and Valor sheathe, with the Bow, the Switch Axe (both modes) and a bowgun
+  (Valor: an immediate sheathe, no stance, as a Y tap). `MHGU_LOG_MOVES=1` logs `is 0001:002` standing, `0001:003`
+  on the move, `0001:276` for Valor's stance.
+
 Weapon classes for per-class overrides: GreatSword SnS Hammer Lance HBG LBG LongSword SwitchAxe Gunlance Bow DualBlades Horn
 InsectGlaive ChargeBlade Prowler.
 
@@ -269,6 +312,7 @@ low; (6) mash / struggle and the raw-word readers, not worth it.
 Enable=1                  ; 1 is the default (no section at all too); 0: nothing hooked, bit-for-bit the game's own input
 ManageMenus=1             ; the menu view too
 SheathedAttackA=0         ; 1: AttackA presses A with the weapon away too (only matters once Interact is bound)
+SprintSheathes=0          ; 1: Dash with the weapon out sheathes it (only where Dash is another input than WeaponR)
 ConfirmTargets=5,8,9,13,17 ; OpenTalk's targets (the interactable's category, see above), only with OpenTalk bound; empty: off
 Pointer=0                 ; feed the engine's (dormant) pointer block: experiment, see P1 below
 Log=0                     ; one line per frame (env MHGU_ACTION_LOG=1); env MHGU_ACTIONS=0|1 overrides Enable
