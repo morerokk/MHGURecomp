@@ -123,17 +123,22 @@ and an outer hook on the hunter's input update `f_47ca28` (`pl_input`) raises th
   (before the mapper, as Y's are).
 * **The Valor style** has neither of those sheathes (found in the game: Dash did nothing in Valor, sheathed in Guild).
   Its tables (the `_m5` archives, the only ones with these commands) start the Valor sheathe stance `0001:276` (cmd_type
-  `0x4006`) on held key `0x5c`, and the stance's update (`0x4e2a00`) moves on when held key `0x56` appears. `f_47ca28`
-  holds `0x55`, `0x5b` and, with `+0x2502` bit 2 (its condition, taken to be the Valor style), `0x5c` while Y is held,
-  and `0x56` while it is not; no table reads `0x55` or `0x5b`. A Y press is a short hold: the stance starts and is let
-  go at once, a sheathe. So with that bit `pl_input` also holds `0x55`, `0x5b`, `0x5c` and takes `0x56` away for 3
-  updates (`VALOR_HOLD`, a short Y tap's length); the game's own release ends it.
+  `0x4006`) on held key `0x5c`. `f_47ca28` holds `0x55`, `0x5b` and, with `+0x2502` bit 2 (its condition, taken to be
+  the Valor style), `0x5c` while Y is held, and `0x56` while it is not; no table reads `0x55` or `0x5b`. The stance's
+  update keeps the release itself: on its first update, and later each update the player's `+0x13cc` bit 0 is set, held
+  `0x56` sets a flag (player `+6`, `0x4e2a00`) that ends it in a sheathe. So a Y tap is the stance started and let go at
+  once. With that bit `pl_input` also holds `0x55`, `0x5b`, `0x5c` and takes `0x56` away until the stance has started
+  (the current action, `+0x2506` / `+0x250a`, is `0001:276`), then lets go; no count of updates, so the same at any
+  frame rate.
   **So in Valor Sprint never enters the Valor sheathe stance**: the weapon is put away at once, exactly as a tap of Y
   does (compared in the game with a bowgun: the same immediate sheathe), and the stance (its auto-evade) stays on a held
   Y, which this never touches. Kept on purpose: Sprint is for getting the weapon away to run, and a stance would stop
   the hunter first.
-  It stops early when the weapon is away, the bar opens or the input is wiped. With `[Actions] Log=1` each sheathe logs
-  a line `sprint sheathe: keys 0xd 0xe, +0x2502 <byte> (Valor: a short hold | no hold)`.
+* **Held through a move's recovery**: a move that allows no sheathe yet (a bowgun's shot) ignores the keys, so while Dash
+  stays held `pl_input` raises them again each update until a sheathe starts (`0001:002`, `0001:003`, `0001:276`), as a
+  held Y keeps `0x5c` up in Valor. It stops when Dash is let go, the weapon is away, the bar opens or the input is
+  wiped. With `[Actions] Log=1` each sheathe logs a line
+  `sprint sheathe: keys 0xd 0xe, +0x2502 <byte> (Valor: a hold | no hold)`.
 * So Y is never pressed: no item is used, the Sword and Shield's guard + Y is never reached, and a move that allows no
   sheathe ignores it as it ignores a Y.
 * Only where Dash is another input than the weapon R-action, decided per press from the active set: without the split,
@@ -142,18 +147,20 @@ and an outer hook on the hunter's input update `f_47ca28` (`pl_input`) raises th
 * Dropped as a button press would be: the hunt's input wiped in that update (a menu open: `pl_no_input` ran just before),
   the quest in state 5, the weapon put away or the bar opened since the press, or no update of the local hunter in that
   frame or the next. The Prowler and "no hunter" (`ACT_VIEW_HUNT_ANY`) get nothing.
-* Checked in the game (2026-11-28): Guild and Valor sheathe, with the Bow, the Switch Axe (both modes) and a bowgun
-  (Valor: an immediate sheathe, no stance, as a Y tap). `MHGU_LOG_MOVES=1` logs `is 0001:002` standing, `0001:003`
-  on the move, `0001:276` for Valor's stance.
+* Checked in the game: Guild and Valor sheathe, with the Bow, the Switch Axe (both modes) and a bowgun (Valor: an
+  immediate sheathe, no stance, as a Y tap). `MHGU_LOG_MOVES=1` logs `is 0001:002` standing, `0001:003` on the move,
+  `0001:276` for Valor's stance. Held through a recovery (a Valor bowgun's shot among others): Sprint held at any
+  point of a move sheathes once it ends.
 
 **Sheathe** (`Sheathe = <input>` in `[Actions.Pad]` / `[Actions.Kbm]`; in the settings its own row after *Use item /
 sheathe*): sheathing on an input of its own, no default, so nothing changes until it is bound. It presses no button: a
 new press with the weapon out (`ACT_VIEW_MB1`) asks for the sheathe as SprintSheathes does (`act_sheathe_key`,
-host-tested; `pl_input` raises the keys). In Valor the hold lasts as long as the input is held (at least the 3 updates),
-so a tap is the immediate sheathe and a hold the Valor sheathe stance, as with Y; that hold does not end with the
-weapon-out flag (the stance may change it), only on release, a wipe, the bar or quest state 5. Y keeps sheathing as
-before, on purpose: with most weapons an item needs the weapon away, so a use-item press (or mashing it) puts it away
-first, as in the newer games. Checked in the game (2026-11-28): a tap sheathes, Valor's hold is the stance, Y unchanged.
+host-tested; `pl_input` raises the keys, again each update while held until a sheathe starts). In Valor the hold lasts
+as long as the input is held (at least until the stance starts), so a tap is the immediate sheathe and a hold the Valor
+sheathe stance, as with Y; that hold does not end with the weapon-out flag (the stance may change it), only on release,
+a wipe, the bar or quest state 5. Y keeps sheathing as before, on purpose: with most weapons an item needs the weapon
+away, so a use-item press (or mashing it) puts it away first, as in the newer games. Checked in the game: a tap
+sheathes, Valor's hold is the stance, Y unchanged.
 
 Weapon classes for per-class overrides: GreatSword SnS Hammer Lance HBG LBG LongSword SwitchAxe Gunlance Bow DualBlades Horn
 InsectGlaive ChargeBlade Prowler.
