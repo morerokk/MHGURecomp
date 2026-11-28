@@ -2,6 +2,7 @@
 #include "settings_panel.h"
 #include "config.h"
 #include "app_actions.h"
+#include "actions.h"
 #include "overlay.h"
 #include "modorder.h"
 #include "net/net.h"
@@ -182,6 +183,50 @@ int main() {
     Config baseline = config_defaults();
     config_store_loaded(&baseline);
     config_runtime_init(&baseline);
+
+    // Issue #479: a Menus binding chosen while ManageMenus is off must turn it on, and save that way
+    {
+        const char *ini = "obj/settings-test/panel-479.ini";
+        const char *saved = "obj/settings-test/panel-settings.ini";
+        {
+            std::ofstream f(ini, std::ios::binary);
+            f << "[Actions]\nEnable=1\nManageMenus=0\n";
+        }
+        remove(saved);
+        act_init(ini);
+        remove(ini);
+        idle();
+        tab(); tab();  // Display -> Graphics & Audio -> Controls
+        down_to("actions");
+        confirm();
+        selected("act.enable");
+        press(ImGuiKey_GamepadR1);
+        press(ImGuiKey_GamepadR1);  // Hunt -> Town -> Menus
+        down_to("act.MenuConfirm");
+        confirm();
+        selected("choice.0");  // Set
+        confirm();
+        assert(settings_panel_pad_capture());
+        settings_panel_pad(ACT_PAD + SDL_GAMEPAD_BUTTON_EAST);
+        idle();
+        back();  // Actions -> Main
+        selected("actions");
+        press(ImGuiKey_GamepadFaceUp);  // Y saves
+        ActProfile p;
+        assert(act_load(saved, &p));
+        assert(p.enable && p.menus);
+        assert(p.dev[0].base[ACT_MENU_CONFIRM].set &&
+               p.dev[0].base[ACT_MENU_CONFIRM].alt[0].code[0] == ACT_PAD + SDL_GAMEPAD_BUTTON_EAST);
+        remove(saved);
+        opened = false;
+        frame();
+        config_store_loaded(&baseline);
+        config_runtime_init(&baseline);
+        act_init(nullptr);  // back to the defaults for the tests below
+        opened = true;
+        idle();
+        tab_to("display.mode", ImGuiKey_GamepadL1);  // the page the tests below start from
+    }
 
     idle();
     selected("display.mode");

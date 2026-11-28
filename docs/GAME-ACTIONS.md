@@ -503,6 +503,8 @@ smithy, equipment box, item box, shop, map, options: hover there is unknown (the
 * The wheel does not move menus while the item bar handler ran in the last 200 ms (wheel ownership as in the spec, not tested live).
 * `MHGU_INPUT` / control-file button presses count as the `sw:` sources of the controller half only.
 * With `ManageMenus=0` the menus read Tier 0: a controller button given to a hunt action is still that Switch button there.
+  Menus bindings that exist with that setting are inert (and noted in the log and on Save); choosing one in the settings
+  turns the menus on.
 * Both views are live at once: in a hunt the menu view still reads its own actions (a button moved in the hunt keeps its
   menu meaning until the menu action is moved too; `MenuPlus` / `MenuMinus` follow `Pause` / `Map` for that reason).
 * The sticks are not actions (moving, the camera; the keyboard's are `[Keybinds]`), nor the item bar's keys.
@@ -556,7 +558,9 @@ smithy, equipment box, item box, shop, map, options: hover there is unknown (the
 * **On by default.** `[Actions] Enable` and `ManageMenus` default to 1 (no section at all too). With no bindings the game
   plays as without the layer (the golden test), except for the defaults below; `Enable=0` still hooks nothing. A player
   whose ini already says `Enable=0` / `ManageMenus=0` (anyone who saved the Game actions screen before) keeps that;
-  choosing a binding in the Game actions screen while Enable is off turns it on (with a note).
+  choosing a binding in the Game actions screen while Enable is off turns it on (with a note); choosing a Menus binding
+  (a row of the Simple layout's Menus tab, or an action of the Menus view) turns ManageMenus on too. A profile with Menus
+  bindings while the menus are off is noted in the log at startup and warned about when the settings are saved.
 * **Device defaults** (`act_default_binding`): keyboard and mouse have `MenuConfirm` / `TownInteract = mouse:left`
   (confirm, advance a dialog, talk), `MenuCancel` / `TownCancel = mouse:right` (back) and `MenuX` / `TownX = key:Space`
   (a menu's X action, the World Map), as the menu pointer works. Tier 0 alone gives right click (A), Space (B) and left

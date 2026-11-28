@@ -850,6 +850,19 @@ static const ActBinding *binding_of(int dev, int id, int v) {
 
 static bool is_physical(int c) { return c < ACT_SW || c >= ACT_SW + 0x60; }
 
+// A Menus-view action with an input of its own: base or a weapon class's, either device. "None" (set, n 0) is an
+// explicit "no button", not one that would do anything with the menus on.
+bool act_menu_bound(const ActProfile *p) {
+    for (int d = 0; d < 2; d++)
+        for (int i = 0; i < ACT_COUNT; i++) {
+            if (defs[i].view != ACT_VIEW_MB2) continue;
+            if (p->dev[d].base[i].set && p->dev[d].base[i].n > 0) return true;
+            for (int w = 0; w < ACT_WEAPONS; w++)
+                if (p->dev[d].weapon[w][i].set && p->dev[d].weapon[w][i].n > 0) return true;
+        }
+    return false;
+}
+
 int act_validate(const ActProfile *p) {
     int warnings = 0;
     for (int d = 0; d < 2; d++)
@@ -928,6 +941,9 @@ void act_init(const char *ini_path) {
     act_use_profile(&p);
     if (p.enable) {
         say("[actions] on (menus %s, pointer %s)", p.menus ? "on" : "off", p.pointer ? "on" : "off");
+        if (!p.menus && act_menu_bound(&p))
+            say("[actions] note: menu bindings are set but ManageMenus is off: the game's menus ignore them "
+                "(turn on 'Also in the game's menus' in Controls > Game actions)");
         act_validate(&p);
     }
 }

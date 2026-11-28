@@ -185,6 +185,10 @@ bool act_rows_clash(const ActProfile *p, int dev, int a, int b);
 uint64_t act_row_claim(ActProfile *p, int dev, int row, int code, int (*sw_sources)(void *, int, int, int *, int),
                        void *user, bool dash_zr);
 int act_rows_unset(const ActProfile *p, int dev, uint64_t *which);  // how many rows are not set (and which)
+// Any Menus-view action with an input of its own (base or a weapon class's, either device; "None" is not one): the
+// settings screen turns ManageMenus on when a Menus binding is chosen, and act_init notes a profile that has them with
+// the menus off.
+bool act_menu_bound(const ActProfile *p);
 
 // ---- ini
 void act_set_log(void (*fn)(const char *line));  // where messages go (default stderr)
