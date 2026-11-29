@@ -371,6 +371,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(fsr_animsurf);
     SAME(vsync);
     SAME(shader_prewarm);
+    SAME(jit);
     SAME(draw_distance);
     SAME(aniso);
     SAME(smooth_gradients);
@@ -1270,6 +1271,16 @@ bool action_take(int code) {
         a.draft.enable = true;
         s.error = tr("Rebind game actions was off: turned on, so this binding is used.");
     }
+    // (the same for the menus: a Menus row or action chosen while they are off. Simple's Menus tab is group 1; Advanced
+    //  picks an action of the Menus view)
+    bool menus = a.capture_row >= 0 ? act_row(a.capture_row)->group == 1
+                                    : a.capture >= 0 && act_view_of(a.capture) == ACT_VIEW_MB2;
+    if (menus && !a.draft.menus) {
+        a.draft.menus = true;
+        std::string note = tr("Also in the game's menus was off: turned on, so this binding is used.");
+        if (s.error.empty()) s.error = note;
+        else s.error += " " + note;
+    }
     if (a.capture_row >= 0) {  // Simple: the row's actions, then the other rows lose the input
         int row = a.capture_row;
         act_row_set(&a.draft, a.dev, row, &row_binding);
@@ -1373,7 +1384,9 @@ void row_chosen(int row, int code, uint64_t changed) {
     for (int i = 0; i < act_row_count(); i++)
         if (changed >> i & 1)
             names += (names.empty() ? "" : ", ") + std::string(tr(act_row(i)->label));
-    s.error = fmt("Taken from: %s. Choose a new button for it.", names.c_str());
+    std::string note = fmt("Taken from: %s. Choose a new button for it.", names.c_str());
+    if (s.error.empty()) s.error = note;  // (the row may also have turned the layer or the menus on: keep that note)
+    else s.error += " " + note;
 }
 // What the list and the drawing show: a context at a time (Simple merges the hunt and the town), and the keys that are not
 // actions (movement, the item bar, chat) with the keyboard
@@ -1577,7 +1590,7 @@ void action_rows(std::vector<Row> &r) {
     toggle("act.enable", "Rebind game actions", &p.enable,
            "On: the game reads the bindings below instead of the controller's buttons and the keybinds. An action left on Default keeps the button it has now. Off: nothing of the game is changed.");
     toggle("act.menus", "Also in the game's menus", &p.menus,
-           "On: the Menus actions below apply (confirm, cancel, moving, tabs). Off: the game's menus read the controller and the keybinds as before.");
+           "On: the Menus actions below apply (confirm, cancel, moving, tabs). Off: the game's menus read the controller and the keybinds as before. Choosing a binding on the Menus tab turns this on.");
     add_choice(r, "act.layout", "Layout", simple ? 0 : 1, {tr("Simple"), tr("Advanced")},
                [](int v) {
                    acts().draft.layout = acts().layout = v == 0 ? ACT_LAYOUT_SIMPLE : ACT_LAYOUT_ADVANCED;
@@ -1634,6 +1647,8 @@ void action_rows(std::vector<Row> &r) {
                    "Only matters once Interact has a binding of its own. Off: with the weapon away only Interact presses the game's A (gather, carve, talk), with it out only Attack A does. On: Attack A presses it in both cases.");
             toggle("act.split", "Split Dash from weapon R-action", &p.split,
                    "On: Dash and the weapon's R-action (guard, charge, aim) are two actions you can put on two buttons. Binding Weapon R-action turns it on by itself. Off: they are one button, as in the game.");
+            toggle("act.sprintsheathe", "Sprint sheathes the weapon", &p.sprint_sheathe,
+                   "On: pressing Sprint with the weapon out puts it away, as in the later games; keep holding it to run. Only where Sprint is not also the weapon action (guard, charge, aim): give that one an input of its own first. Off: Sprint does nothing with the weapon out, as in the game.");
         }
         advanced_rows(r);
     } else
@@ -2039,6 +2054,7 @@ void reset_section() {
         c.fps = f.fps;
         c.vsync = f.vsync;
         c.shader_prewarm = f.shader_prewarm;
+        c.jit = f.jit;
         c.draw_distance = f.draw_distance;
         c.aniso = f.aniso;
         c.smooth_gradients = f.smooth_gradients;
@@ -2595,6 +2611,7 @@ std::vector<Row> main_rows() {
         }
         add_bool(r, "vsync", "VSync", &c.vsync, ini("VSync"));
         add_bool(r, "prewarm", "Shader prewarm", &c.shader_prewarm, ini("ShaderPrewarm"));
+        add_bool(r, "jit", "JIT (Experimental)", &c.jit, ini("JIT"));
         add_choice(r, "msaa", "MSAA",
                    c.msaa == 8   ? 3
                    : c.msaa == 4 ? 2
@@ -3038,6 +3055,11 @@ bool save() {
         }
         if (!names.empty())
             s.error = fmt("Saved. Not set: %s. The menus cannot be used or left with the scheme that has it unset.", names.c_str());
+    }
+    if (acts().draft.enable && !acts().draft.menus && act_menu_bound(&acts().draft)) {
+        std::string note = tr("Saved. Menu bindings are set, but 'Also in the game's menus' is off: the menus ignore them.");
+        if (s.error.empty()) s.error = note;
+        else s.error += " " + note;
     }
     return true;
 }

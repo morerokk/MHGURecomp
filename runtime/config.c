@@ -97,6 +97,7 @@
     .vsync = 1,                                                                                     \
     .shader_prewarm = 1,                                                                            \
     .loading_indicator = 1,                                                                         \
+    .jit = 1,                                                                                       \
     /* [Controls] */                                                                                \
     .face_buttons = FACE_POSITION,                                                                  \
     .menu_confirm = MENU_CONFIRM_ORIGINAL,                                                          \
@@ -383,6 +384,11 @@ static const char DEFAULT_INI[] =
     "; settings menu: turn it off here if it stays on screen or gets in the way.\n"
     "; Default: On\n"
     "LoadingIndicator = On\n"
+    "\n"
+    "; Runs Forge plugins and code changed by cheats as native code instead of interpreting it, which is much faster.\n"
+    "; Turn it off if the game crashes with plugins or cheats. Takes effect after a restart.\n"
+    "; Default: On\n"
+    "JIT = On\n"
     "\n"
     "[Controls]\n"
     "; Controller face button layout. Set to \"Label\" to reverse A/B and X/Y on XBox controllers to match the button prompts (not recommended)\n"
@@ -931,6 +937,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Performance", "VSync", vsync, false),
     ON_OFF("Performance", "ShaderPrewarm", shader_prewarm, true),
     ON_OFF("Performance", "LoadingIndicator", loading_indicator, true),  // (ini only: not in the settings menu)
+    ON_OFF("Performance", "JIT", jit, true),
     {"Controls", "FaceButtons", SET_CHOICE, F(face_buttons), 0, 0, 0, "Position|positional|nintendo,Label|labels|xbox",
      NULL, false, ERR_MISC},
     {"Controls", "MenuConfirm", SET_CHOICE, F(menu_confirm), 0, 0, 0, "Original,South,East", NULL, false, ERR_CONFIRM},

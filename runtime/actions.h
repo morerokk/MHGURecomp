@@ -49,6 +49,8 @@ typedef enum {
     // What the hunter stands by is the interactable's category (player+0x32B4, act_set_target); Interact itself is the
     // function key and works everywhere.
     ACT_OPEN_TALK,
+    // a hunt: sheathe, apart from Y (no button: hle/input_view.c raises the game's sheathe keys)
+    ACT_SHEATHE,
     ACT_COUNT
 } ActId;
 // The contexts. An action belongs to one of the first three. For act_view a hunt is one of three: ACT_VIEW_MB1 with
@@ -142,6 +144,9 @@ typedef struct ActProfile {
     bool split;     // SplitDashWeaponR: Dash and the weapon R-action are two inputs (also when WeaponR has a binding)
     bool sheathed_attack;  // SheathedAttackA: AttackA presses A with the weapon put away too (default: only Interact does)
     bool art_keys;  // HunterArtKeys: HunterArt1-3 are read (keyboard default 1, 2, 3) and the HUD shows their inputs
+    // SprintSheathes: pressing Dash with the weapon out sheathes it (Valor: a Y tap's stance), as in the later games; only where Dash is
+    // another input than the weapon R-action (act_sprint_sheathe)
+    bool sprint_sheathe;
     // ConfirmTargets: the interactable categories (1..63) OpenTalk is for. 0 (no target) is never one of them, and
     // an empty mask turns OpenTalk off: Interact then presses A everywhere it did before.
     uint64_t confirm_mask;
@@ -185,6 +190,10 @@ bool act_rows_clash(const ActProfile *p, int dev, int a, int b);
 uint64_t act_row_claim(ActProfile *p, int dev, int row, int code, int (*sw_sources)(void *, int, int, int *, int),
                        void *user, bool dash_zr);
 int act_rows_unset(const ActProfile *p, int dev, uint64_t *which);  // how many rows are not set (and which)
+// Any Menus-view action with an input of its own (base or a weapon class's, either device; "None" is not one): the
+// settings screen turns ManageMenus on when a Menus binding is chosen, and act_init notes a profile that has them with
+// the menus off.
+bool act_menu_bound(const ActProfile *p);
 
 // ---- ini
 void act_set_log(void (*fn)(const char *line));  // where messages go (default stderr)
@@ -256,6 +265,16 @@ int act_shared_frames(void);
 // `active` is the actions held (hold | pulse); share: act_interact_share; changed: the hunter's action differs from the
 // one when the press began (the caller tracks it while gate->phase is 0); frame: the game's update count
 uint64_t act_gate(ActGate *gate, uint64_t active, uint64_t share, bool changed, uint64_t frame, int delay);
+
+// ---- sprinting sheathes the weapon (SprintSheathes, the game thread)
+// A new press of Dash with the weapon out (ACT_VIEW_MB1, bar closed) asks for the game's sheathe: hle/input_view.c
+// raises its logical keys, Y is never pressed. Nothing where Dash and WeaponR are one input (R stays the guard).
+typedef struct { uint64_t frame; bool dash, ask; } ActSprintSheathe;
+// true in the press's update only (the same when asked again in it)
+bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t frame);
+// The Sheathe action: true in the update of a new press with the weapon out (ACT_VIEW_MB1)
+typedef struct { uint64_t frame; bool held, ask; } ActSheatheKey;
+bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame);
 
 // ---- the view (game thread)
 // The word the translator gets in a context after the actions: the buttons the context's actions own are replaced by

@@ -112,10 +112,11 @@ static const ActDef defs[ACT_COUNT] = {
     [ACT_ART1] = {"HunterArt1", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 1", ""},
     [ACT_ART2] = {"HunterArt2", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 2", ""},
     [ACT_ART3] = {"HunterArt3", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 3", ""},
+    [ACT_SHEATHE] = {"Sheathe", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Sheathe weapon", ""},
 };
 // The order a controls screen lists them in
 static const int order[] = {
-    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
+    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_SHEATHE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
     ACT_ITEMBAR_RIGHT, ACT_ITEMBAR_LEFT, ACT_FIELD_ZL, ACT_CROSS_UP, ACT_CROSS_DOWN, ACT_CROSS_LEFT, ACT_CROSS_RIGHT, ACT_FIELD_L3, ACT_FIELD_R3, ACT_PAUSE,
     ACT_MAP, ACT_ART1, ACT_ART2, ACT_ART3,
     ACT_MENU_CONFIRM, ACT_MENU_CANCEL, ACT_MENU_X, ACT_MENU_Y, ACT_MENU_UP, ACT_MENU_DOWN, ACT_MENU_LEFT, ACT_MENU_RIGHT,
@@ -454,6 +455,7 @@ void act_parse(const char *text, ActProfile *p) {
             else if (same_name(key, "SplitDashWeaponR")) p->split = parse_bool(val);
             else if (same_name(key, "SheathedAttackA")) p->sheathed_attack = parse_bool(val);
             else if (same_name(key, "HunterArtKeys")) p->art_keys = parse_bool(val);
+            else if (same_name(key, "SprintSheathes")) p->sprint_sheathe = parse_bool(val);
             else if (same_name(key, "ConfirmTargets")) p->confirm_mask = parse_categories(val);
             else if (same_name(key, "OpenTalkAlsoInteract")) p->open_talk_union = parse_bool(val);
             else if (same_name(key, "TargetLog")) p->target_log = parse_bool(val);
@@ -508,6 +510,7 @@ size_t act_format(const ActProfile *p, char *buf, size_t size) {
     if (p->split) PUT("SplitDashWeaponR=1\n");
     if (p->sheathed_attack) PUT("SheathedAttackA=1\n");
     if (p->art_keys) PUT("HunterArtKeys=1\n");
+    if (p->sprint_sheathe) PUT("SprintSheathes=1\n");
     if (p->open_talk_union) PUT("OpenTalkAlsoInteract=1\n");
     if (p->target_log) PUT("TargetLog=1\n");
     // (a comment, not a setting: the default categories are built in, so an ini that changes nothing stays short; the
@@ -785,6 +788,30 @@ uint32_t act_virtual_bits(uint64_t active) {
     return act_split() && (active >> ACT_WEAPON_R & 1) ? ACT_VBIT_WEAPON_R : 0;
 }
 bool act_art_keys(void) { return prof_on && prof.art_keys; }
+
+bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t frame) {
+    if (!prof_on || !prof.sprint_sheathe) {
+        s->dash = s->ask = false;
+        return false;
+    }
+    bool dash = active >> ACT_DASH & 1, weapon_r = active >> ACT_WEAPON_R & 1;
+    bool out = view == ACT_VIEW_MB1;  // (weapon out, the bar closed: not ACT_VIEW_BAR, the Prowler or no hunter)
+    if (frame != s->frame) {  // (a new update: a new press of Dash, with the weapon out and not the weapon R-action)
+        s->frame = frame;
+        s->ask = dash && !s->dash && out && !weapon_r;
+        s->dash = dash;
+    }
+    return s->ask;
+}
+bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame) {
+    bool held = prof_on && (active >> ACT_SHEATHE & 1);
+    if (frame != s->frame) {
+        s->frame = frame;
+        s->ask = held && !s->held && view == ACT_VIEW_MB1;
+        s->held = held;
+    }
+    return s->ask;
+}
 bool act_target_log(void) { return prof_on && prof.target_log; }
 void act_format_targets(uint64_t mask, char *buf, size_t size) {
     if (!size) return;
@@ -928,6 +955,9 @@ void act_init(const char *ini_path) {
     act_use_profile(&p);
     if (p.enable) {
         say("[actions] on (menus %s, pointer %s)", p.menus ? "on" : "off", p.pointer ? "on" : "off");
+        if (!p.menus && act_menu_bound(&p))
+            say("[actions] note: menu bindings are set but ManageMenus is off: the game's menus ignore them "
+                "(turn on 'Also in the game's menus' in Controls > Game actions)");
         act_validate(&p);
     }
 }
@@ -943,6 +973,7 @@ static const ActRow rows[] = {
     {"ItemBarRight", "Item bar: next item, L held (A)", 0, ACT_ITEMBAR_RIGHT, {-1, -1, -1}},
     {"ItemBarLeft", "Item bar: previous item, L held (Y)", 0, ACT_ITEMBAR_LEFT, {-1, -1, -1}},
     {"ItemUse", "Use item / sheathe (Y)", 0, ACT_ITEM_USE, {ACT_TOWN_Y, -1, -1}},
+    {"Sheathe", "Sheathe weapon", 0, ACT_SHEATHE, {-1, -1, -1}},
     {"Interact", "Gather / open / talk, weapon away (A)", 0, ACT_INTERACT, {-1, -1, -1}},
     {"OpenTalk", "Open / talk (default same as gather)", 0, ACT_OPEN_TALK, {-1, -1, -1}},
     {"Sprint", "Sprint (R)", 0, ACT_DASH, {ACT_TOWN_RUN, -1, -1}},
@@ -1002,6 +1033,29 @@ static bool bind_eq(const ActBinding *a, const ActBinding *b) {
     return true;
 }
 static bool in_row(int row, int id) { return act_row_of(id) == row; }
+
+// A Menus-view action with an input of its own: base or a weapon class's, either device. "None" (set, n 0) is an
+// explicit "no button", not one that would do anything with the menus on. A Menus action of a hunt and town row
+// (MenuL3 / MenuR3 under the stick clicks) with the row's own binding was written by that row: the player chose a hunt
+// button there, not a menu one, so it is not counted (the row does not turn the menus on either).
+static bool menu_binding_own(const ActProfile *p, int d, int w, int id) {
+    const ActBinding *b = w < 0 ? &p->dev[d].base[id] : &p->dev[d].weapon[w][id];
+    if (!b->set || b->n == 0) return false;
+    int row = act_row_of(id);
+    if (row < 0 || rows[row].group != 0 || rows[row].head == id) return true;
+    const ActBinding *h = binding_in(p, d, rows[row].head, w + 1, NULL);
+    return !bind_eq(h, b);
+}
+bool act_menu_bound(const ActProfile *p) {
+    for (int d = 0; d < 2; d++)
+        for (int i = 0; i < ACT_COUNT; i++) {
+            if (defs[i].view != ACT_VIEW_MB2) continue;
+            if (menu_binding_own(p, d, -1, i)) return true;
+            for (int w = 0; w < ACT_WEAPONS; w++)
+                if (menu_binding_own(p, d, w, i)) return true;
+        }
+    return false;
+}
 
 ActRowState act_row_state(const ActProfile *p, int dev, int row, ActBinding *shown) {
     const ActRow *r = &rows[row];

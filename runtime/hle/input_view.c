@@ -74,6 +74,28 @@
 #define FN_QUEST_STATE 0x5a5ed0u  // (quest, kind) 1: the quest's state +0x50 is of that kind
 #define G_QUEST        0x1a38d28u // GOT entry: *quest (as the update reads it)
 #define CLS_PROWLER    14        // (no weapon to put away: its A button attacks and gathers)
+// SprintSheathes and Sheathe (docs/GAME-ACTIONS.md). f_47ca28 sets the hunter's logical keys, the command tables start
+// moves from them. A Y press holds 0xd / 0xe (sheathe 0001:002, walking 0001:003) and, in any style, 0x5c. Valor's
+// tables have no 0xd / 0xe sheathe: they start the Valor sheathe stance (0001:276, about 2.2 s) on held 0x5c, and only
+// they read it (Valor's Sword and Shield not even that: its own mapper's key, so a Valor hunter still idle or walking
+// after the keys gets the stance started directly). The stance then plays out as after a Y tap, the shortest Valor
+// sheathe real inputs give (holding Y into 0001:277 and letting go is ~0.06 s shorter, not worth faking a held Y).
+#define FN_PL_INPUT    0x47ca28u  // (player) input update: logical keys from the buttons
+#define FN_DO_ACTION   0x4ab670u  // (player, act_st, act_no, act_param): start a player action (as hle/movelog.c)
+#define PL_KEYS_HELD   0x1414u    // u32[4]: held logical keys
+#define KEY_SHEATHE    0xdu       // standing sheathe
+#define KEY_SHEATHE_MV 0xeu       // walking sheathe (stick pushed)
+#define PL_INPUT_FLAGS 0x2500u
+#define INPUT_FLAG_SHEATHE 0x20000u  // set by the game on a Y press, kept while Y is held: its condition for key 0x5c
+#define KEY_VALOR      0x5cu      // Valor sheathe stance
+#define PL_ACT_ST      0x2506u    // u16 act_st, then u16 act_no at +0x250a: the current action
+#define PL_ACT_NO      0x250au
+#define ACT_SHEATHE_STAND 2u      // 0001:002 standing sheathe
+#define ACT_SHEATHE_WALK  3u      // 0001:003 walking sheathe
+#define ACT_VALOR_STANCE  276u    // 0001:276 Valor sheathe stance (2.2 s standing; 1.6 s, then 0002:047, moving)
+#define PL_WEAPON_INFO 0x13c4u    // *: the hunter's equipment info
+#define INFO_STYLE     0x4d9u     // u8 there: the hunting style, 0 Guild .. 5 Valor (the _m<style> archives; f_6d0788
+#define STYLE_VALOR    5u         // checks it is <= 5 and tells 2 / 3 apart; 5 on the Valor saves here)
 
 // The callers of the R-role getter (return addresses; f_XXXXXX = main + 0x200000) that are the weapon's R-action
 // (guard, charge, aim, special), found with the PadRemap mod (getter log + play) and the research's P16: the
@@ -113,18 +135,24 @@ static uint32_t g_kc_real = 0x40;  // the R-role getter's own answer (R 0x40, or
 static int g_kc_n;
 static bool g_on;      // the layer is on this frame ([Actions] Enable; the settings menu can turn it on and off)
 static volatile uint64_t g_hunt_menu_ns;  // when that handler last ran (0: not in this hunt yet)
+static uint64_t g_sheathe_frame;  // frame of a pending sheathe press (0: none)
+static bool g_sheathe_by_key;     // ... from the Sheathe action (else SprintSheathes)
+static bool g_sheathe_held;       // ... its input (Sheathe or Dash) held at the last gameplay translation
 static bool g_hooked;  // the hooks are in (from the first time it was on)
 
 static bool sane(uint32_t a) { return a >= 0x08000000u && a < 0xF0000000u && !(a & 3); }
 
-static uint32_t call(Cpu *c, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t r2) {
+static uint32_t call4(Cpu *c, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3) {
     uint32_t saved[16];
     for (int i = 0; i < 16; i++) saved[i] = c->r[i];
-    c->r[0] = r0, c->r[1] = r1, c->r[2] = r2;
+    c->r[0] = r0, c->r[1] = r1, c->r[2] = r2, c->r[3] = r3;
     guest_call(c, fn);
     uint32_t v = c->r[0];
     for (int i = 0; i < 16; i++) c->r[i] = saved[i];
     return v;
+}
+static uint32_t call(Cpu *c, uint32_t fn, uint32_t r0, uint32_t r1, uint32_t r2) {
+    return call4(c, fn, r0, r1, r2, c->r[3]);
 }
 
 static uint32_t spad(void) {
@@ -199,6 +227,60 @@ static void pl_no_input(Cpu *c) {
     uint32_t q = LD32(G_QUEST);
     if (q && sane(LD32(q)) && call(c, FN_QUEST_STATE, LD32(q), 5, 0) == 1) return;
     ST32(pl + PL_ART_REQ, LD32(pl + PL_ART_REQ) | fresh);
+}
+static void key_held(uint32_t pl, uint32_t key, bool on) {
+    uint32_t a = pl + PL_KEYS_HELD + (key >> 5) * 4, bit = 1u << (key & 31);
+    ST32(a, on ? LD32(a) | bit : LD32(a) & ~bit);
+}
+static bool g_sheathe_wait;    // asking each update until a sheathe starts (after a move's recovery), while held
+static uint64_t g_sheathe_asked;  // the update the keys were last raised in (0: none)
+// SprintSheathes and the Sheathe action: the sheathe keys a Y press gives, without Y (in Valor the stance, played out
+// as after a Y tap). Dropped where a button press would be: input wiped, quest state 5, weapon away, bar open.
+static void pl_input(Cpu *c) {
+    uint32_t pl = c->r[0];
+    fnhook_call_next(c, FN_PL_INPUT);
+    if (!g_on) g_sheathe_frame = 0, g_sheathe_wait = false, g_sheathe_asked = 0;  // (the layer off: no translator)
+    if ((!g_sheathe_frame && !g_sheathe_wait && !g_sheathe_asked) || pl != g_player || g_pl_frame != g_frame) return;
+    bool blocked = g_wiped == pl || g_bar, drawn = LD8(pl + PL_DRAWN) != 0;
+    if (!blocked) {
+        uint32_t q = LD32(G_QUEST);
+        blocked = q && sane(LD32(q)) && call(c, FN_QUEST_STATE, LD32(q), 5, 0) == 1;
+    }
+    uint32_t st = LD16(pl + PL_ACT_ST) & 0x7fff, no = LD16(pl + PL_ACT_NO);
+    if (g_sheathe_asked) {  // (what the keys of the last update started)
+        bool ours = g_frame - g_sheathe_asked <= 1;
+        g_sheathe_asked = 0;
+        // A Valor hunter still drawn and idle or walking: nothing started, a table with no stance on these keys (Valor's
+        // Sword and Shield starts it from a key of its own mapper). The stance then, as a Y tap gives it.
+        uint32_t info = LD32(pl + PL_WEAPON_INFO);
+        bool valor = sane(info) && LD8(info + INFO_STYLE) == STYLE_VALOR;
+        bool neutral = (st == 1 || st == 2) && no == 0 && g_sheathe_wait;  // (0001:000 idle, 0002:000 walking)
+        if (ours && valor && neutral && !blocked && drawn) {
+            call4(c, FN_DO_ACTION, pl, 1, ACT_VALOR_STANCE, 0);
+            if (g_log) LOG("[actions] f%llu no sheathe -> 0001:%03u\n", (unsigned long long)g_frame, ACT_VALOR_STANCE);
+            g_sheathe_wait = false;
+        }
+    }
+    if (g_sheathe_wait) {
+        bool started = st == 1 && (no == ACT_SHEATHE_STAND || no == ACT_SHEATHE_WALK || no == ACT_VALOR_STANCE);
+        g_sheathe_wait = !started && !blocked && drawn && g_sheathe_held;
+    }
+    if (g_sheathe_frame) {
+        bool fresh = g_frame - g_sheathe_frame <= 1;
+        g_sheathe_frame = 0;
+        if (fresh && !blocked && drawn) {
+            g_sheathe_wait = true;
+            if (g_log)
+                LOG("[actions] f%llu %s sheathe\n", (unsigned long long)g_frame, g_sheathe_by_key ? "key" : "sprint");
+        }
+    }
+    if (g_sheathe_wait) {  // (0xd / 0xe for the tables of every style but Valor, 0x5c for Valor's: as a Y press)
+        key_held(pl, KEY_SHEATHE, true);
+        key_held(pl, KEY_SHEATHE_MV, true);
+        key_held(pl, KEY_VALOR, true);
+        ST32(pl + PL_INPUT_FLAGS, LD32(pl + PL_INPUT_FLAGS) | INPUT_FLAG_SHEATHE);
+        g_sheathe_asked = g_frame;
+    }
 }
 static void town_update(Cpu *c) {
     g_town_frame = g_frame;
@@ -281,6 +363,12 @@ static void tr_view(Cpu *c, int view, int slot, uint32_t fn) {
         }
     }
     uint32_t out = act_view(view, in, active, g_dash_zr);  // (the Hunter Arts' keys press nothing: pl_no_input)
+    if (slot == 0) {  // (SprintSheathes and Sheathe: pl_input raises it)
+        static ActSprintSheathe sprint;
+        static ActSheatheKey key;
+        if (act_sprint_sheathe(&sprint, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = false;
+        if (act_sheathe_key(&key, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = true;
+        g_sheathe_held = view != ACT_VIEW_TOWN && (active >> (g_sheathe_by_key ? ACT_SHEATHE : ACT_DASH) & 1);    }
     g_in[slot] = in, g_out[slot] = out;
     c->r[1] = out;
     fnhook_call_next(c, fn);
@@ -415,6 +503,7 @@ void input_view_apply(void) {
     fnhook_set_outer(FN_TOWN, hle_register("inputview:town", town_update));
     fnhook_set_outer(FN_PL_NO_INPUT, hle_register("inputview:pl_no_input", pl_no_input));
     fnhook_set_outer(FN_REQ_CLEAR, hle_register("inputview:req_clear", req_clear));
+    fnhook_set_outer(FN_PL_INPUT, hle_register("inputview:pl_input", pl_input));
     for (int i = 0; i < ACT_WEAPONS; i++) {
         char name[32];
         snprintf(name, sizeof name, "inputview:mapper%d", i);
