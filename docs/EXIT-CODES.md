@@ -11,7 +11,7 @@ Android gives an app no exit code anyone could read.
 | 22 | Crashed in a Forge plugin's code, or the game gave up during a plugin's call (a file read past the end) |
 | 23 | Crashed in a mod's subsdk code, or a mod's subsdk can't be loaded (not an NSO, no room for it) |
 | 24 | Crashed in an engine module's native code, or a library its folder brought along |
-| 30 | Can't start on this PC: no AVX2, no Vulkan 1.1 driver, damaged or missing game files. A message box said why |
+| 30 | Can't start on this PC: CPU without SSE4.2, no Vulkan 1.1 driver, damaged or missing game files. A message box said why |
 | 31 | Closed to restart (the settings menu's Restart): a new process takes over, the code doesn't mean it ended |
 
 **A crash's code says whose code was running when it happened, not who caused it.** A mod that writes over the game's

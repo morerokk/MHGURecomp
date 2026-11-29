@@ -62,7 +62,7 @@ graphics API are reimplemented on Windows, Linux and Android, with Vulkan for re
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU: Any CPU from 2014 or newer (needs AVX2 support)
+- CPU: Any CPU from 2009 or newer (needs SSE4.2 support: Intel Core i3/i5/i7 1st generation or newer, AMD FX or Ryzen or newer)
 - GPU: Any GPU from 2016 or newer (needs Vulkan 1.2 support), and at least 1GB of VRAM
 - RAM: 4GB
 - Android (experimental): a 64-bit ARM device with Android 10+, Vulkan 1.1 and a controller. See [Android](#android).
@@ -545,7 +545,8 @@ Useful targets and options:
 
 - `make test-lift`: checks the recompiler against the Unicorn CPU emulator on thousands of the game's instructions.
 - `make clean`: removes the compiled files (`obj\` and the program files in `build\`). It keeps `build\data`.
-- `GENARCH=-march=x86-64-v2`: compiles the game code without AVX2, for older CPUs. Untested.
+- `GENARCH=-march=x86-64-v3`: compiles the game code with AVX2 + FMA (Haswell or newer) instead of the default
+  SSE4.2 (`-march=x86-64-v2`). Not measurably faster in tests so far.
 - `FFMPEG=system`: links the system's FFmpeg libraries instead of building them (see below).
 - `SDL3=system`: links the system's SDL3 (Windows: MSYS2's, without the Switch 2 controllers) instead of building it.
 - Linux: `SHADERC=system`: links the system's shaderc instead of building it (see Linux).

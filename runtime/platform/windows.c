@@ -78,6 +78,8 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
     if (n >= (ULONG_PTR)max) ResetWriteWatch((void *)(uintptr_t)addr, (SIZE_T)size);  // (more than fit: caller takes all)
     return (int)n;
 }
+const char *plat_write_watch_mode(void) { return g_write_watch ? "GetWriteWatch" : "none"; }
+uint64_t plat_write_watch_faults(void) { return 0; }
 
 bool plat_committed(uint64_t addr, uint64_t *end) {
     MEMORY_BASIC_INFORMATION mi;
@@ -342,3 +344,5 @@ static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
 }
 ssize_t pread(int fd, void *buf, size_t n, off_t off) { return prw(fd, buf, n, off, false); }
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) { return prw(fd, (void *)buf, n, off, true); }
+// (GetWriteWatch sees the OS's own writes too: guest memory takes file reads directly)
+int64_t plat_pread_guest(int fd, void *dst, uint64_t n, int64_t off) { return pread(fd, dst, (size_t)n, (off_t)off); }

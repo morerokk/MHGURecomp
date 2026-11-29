@@ -549,7 +549,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         int64_t off = IN(int64_t, 8), size = IN(int64_t, 16);
         IpcBuf *b = out_buf(req, 0);
         if ((uint64_t)size > b->size) size = (int64_t)b->size;
-        ssize_t n = pread_full(f->fd, BUFP(b), (size_t)size, off);
+        ssize_t n = (ssize_t)plat_pread_guest(f->fd, BUFP(b), (uint64_t)size, off);  // (into guest memory)
         if (n < 0) {
             LOG("[fs] reading %s: %s\n", f->path, strerror(errno));
             resp->result = errno_result();

@@ -8,15 +8,41 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+#include <cpuid.h>
 #endif
 
 #include "rt.h"
 
 static const GameLibTables *g_tables;
 
+// The processor in log.txt (name and threads), for performance reports.
+static void log_cpu(void) {
+    char name[49] = "";
+#if defined(__x86_64__) || defined(_M_X64)
+    unsigned r[12], top = __get_cpuid_max(0x80000000u, NULL);
+    if (top >= 0x80000004u) {
+        for (unsigned i = 0; i < 3; i++) __get_cpuid(0x80000002u + i, &r[i * 4], &r[i * 4 + 1], &r[i * 4 + 2], &r[i * 4 + 3]);
+        memcpy(name, r, 48);
+    }
+#endif
+    char *s = name;
+    while (*s == ' ') s++;
+    for (size_t n = strlen(s); n && s[n - 1] == ' '; n--) s[n - 1] = 0;
+#ifdef _WIN32
+    unsigned threads = (unsigned)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+#else
+    unsigned threads = (unsigned)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    LOG("[cpu] %s, %u threads\n", *s ? s : "(name unknown)", threads);
+}
+
 // Can this CPU run the game code? (needs: the library's GAMELIB_CPU_NEEDS bits.) If not, the player is told so, not
 // sent to a crash log: the first of its instructions this CPU lacks would be an illegal-instruction crash.
 static void check_cpu(const char *path, const uint32_t *needs) {
+    log_cpu();
 #if defined(__x86_64__) || defined(_M_X64)
     if (!needs || !*needs) return;  // (a library from before the check, or built for the baseline)
     static const struct { uint32_t bit; const char *name; } feat[] = {
@@ -46,6 +72,10 @@ static void check_cpu(const char *path, const uint32_t *needs) {
         snprintf(msg, sizeof msg, "This PC's processor does not support AVX2, which the game needs (missing: %s). "
                  "Processors from about 2014 on have it: Intel 4th generation Core (Haswell) or newer, AMD Ryzen "
                  "or newer. The game can't run on this processor.", list);
+    else if (missing & (GAMELIB_CPU_SSE42 | GAMELIB_CPU_POPCNT))
+        snprintf(msg, sizeof msg, "This PC's processor does not support SSE4.2, which the game needs (missing: %s). "
+                 "Processors from about 2009 on have it: Intel Core i3 / i5 / i7 (1st generation) or newer, AMD FX or "
+                 "Ryzen or newer. The game can't run on this processor.", list);
     else
         snprintf(msg, sizeof msg, "This PC's processor lacks features the game was built for (missing: %s). The game "
                  "can't run on this processor.", list);

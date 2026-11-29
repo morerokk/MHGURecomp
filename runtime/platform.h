@@ -32,6 +32,13 @@ int plat_protect(uint64_t host_addr, uint64_t size, int prot);
 // tracking granularity. -1: no write tracking.
 // Is host addr in committed, readable memory? *end = where that region (committed or not) ends. (Debug scans.)
 bool plat_committed(uint64_t addr, uint64_t *end);int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page);
+// How plat_written_pages tracks, for the log ("GetWriteWatch", "userfaultfd async", ...), and how many write faults
+// its tracking has taken so far (0 where the OS counts them itself).
+const char *plat_write_watch_mode(void);
+uint64_t plat_write_watch_faults(void);
+// pread into guest memory: as pread, but safe where the tracking can't take the kernel's own writes into protected
+// pages (Linux / Android before 6.7: read through a host buffer). Reads until n, the end of the file or an error.
+int64_t plat_pread_guest(int fd, void *dst, uint64_t n, int64_t off);
 
 // ---- time
 uint64_t plat_now_ns(void);                // monotonic

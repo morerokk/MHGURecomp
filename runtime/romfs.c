@@ -401,7 +401,7 @@ static int64_t read_file(File *f, uint8_t *dst, uint64_t off, uint64_t n) {
     int fd = fdc[slot].fd;
     pthread_mutex_unlock(&fdc_lock);  // (pread doesn't move the file position: safe while others use it)
     if (fd < 0) return -1;
-    return pread(fd, dst, n, (off_t)off);
+    return plat_pread_guest(fd, dst, n, (int64_t)off);  // (dst: guest memory)
 }
 
 static int file_at(uint64_t rel) {  // index of the file whose padded data range holds rel, or -1

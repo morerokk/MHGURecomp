@@ -66,7 +66,7 @@ para el renderizado.
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU: cualquier CPU de 2014 o posterior (necesita AVX2)
+- CPU: cualquier CPU de 2009 o posterior (necesita SSE4.2: Intel Core i3/i5/i7 de 1.ª generación o posterior, AMD FX o Ryzen o posterior)
 - GPU: cualquier GPU de 2016 o posterior (necesita Vulkan 1.2), con al menos 1 GB de VRAM
 - RAM: 4 GB
 - Android (experimental): un dispositivo ARM de 64 bits con Android 10 o más reciente, Vulkan 1.1 y un mando. Consulta [Android](#android).
@@ -592,7 +592,8 @@ Objetivos y opciones útiles:
 
 - `make test-lift`: comprueba el recompilador contra el emulador de CPU Unicorn con miles de instrucciones del juego.
 - `make clean`: borra los archivos compilados (`obj\` y los programas de `build\`). Conserva `build\data`.
-- `GENARCH=-march=x86-64-v2`: compila el código del juego sin AVX2, para CPU más antiguas. Sin probar.
+- `GENARCH=-march=x86-64-v3`: compila el código del juego con AVX2 + FMA (Haswell o posterior) en lugar del SSE4.2
+  por defecto (`-march=x86-64-v2`). En las pruebas hasta ahora no es más rápido de forma apreciable.
 - `FFMPEG=system`: enlaza las bibliotecas de FFmpeg del sistema en lugar de compilarlas (ver más abajo).
 - Linux: `SDL3=system`, `SHADERC=system`: enlaza el SDL3 / shaderc del sistema en lugar de compilarlos (ver Linux).
 

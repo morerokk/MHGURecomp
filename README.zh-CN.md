@@ -61,7 +61,7 @@
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU：2014 年及以后的任意 CPU（需要支持 AVX2）
+- CPU：2009 年及以后的任意 CPU（需要支持 SSE4.2：Intel 第 1 代 Core i3/i5/i7 或更新，AMD FX 或 Ryzen 或更新）
 - GPU：2016 年及以后的任意 GPU（需要支持 Vulkan 1.2），且至少 1GB 显存
 - 内存：4GB
 - Android（实验性）：Android 10 及以上、支持 Vulkan 1.1 的 64 位 ARM 设备，以及一个手柄。参见 [Android](#android)。
@@ -395,7 +395,7 @@ make -j4 GAME=/c/path/to/game      # compile everything into build/
 
 - `make test-lift`：在游戏的数千条指令上，用 Unicorn CPU 模拟器检验重编译器。
 - `make clean`：删除编译生成的文件（`obj\` 以及 `build\` 中的程序文件）。会保留 `build\data`。
-- `GENARCH=-march=x86-64-v2`：不使用 AVX2 编译游戏代码，用于较旧的 CPU。未经测试。
+- `GENARCH=-march=x86-64-v3`：用 AVX2 + FMA（Haswell 或更新）编译游戏代码，而不是默认的 SSE4.2（`-march=x86-64-v2`）。目前的测试中没有明显更快。
 - `FFMPEG=system`：链接系统的 FFmpeg 库，而不是自行构建（见下文）。
 - Linux：`SDL3=system`、`SHADERC=system`：链接系统的 SDL3 / shaderc，而不是自行构建（见 Linux 一节）。
 
