@@ -30,10 +30,8 @@ EXE       := $(B)/lib/$(ABI)/libmain.so
 GAMELIB   := $(B)/lib/$(ABI)/libmhgugame.so
 UPDATER   :=
 OSFLAGS   :=
-# The game code at -O2 on phones (the desktop's -O1 otherwise): 3 copies of quest 101 sharing one core of the 9800X3D
-# drew 298 fps in all against 248 at -O1 (two A/B pairs, scratch-nonavx series_o2.sh), and gu-native ships -O2. The
-# arm64 objects come out ~3 % smaller. (GENFLAGS is in GAMELIB_ID: libmain.so and libmhgugame.so change together)
-GENFLAGS  := $(patsubst -O1,-O2,$(GENFLAGS)) -fPIC
+# (GENFLAGS is in GAMELIB_ID: libmain.so and libmhgugame.so change together)
+GENFLAGS  := $(GENFLAGS) -fPIC
 RT_SRC    += runtime/platform/linux.c
 # (the main Makefile's GLIBC_CHECK is Linux's; nothing to check against bionic)
 
