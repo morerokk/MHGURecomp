@@ -231,7 +231,7 @@ def main():
     with open(os.path.join(work, 'pattern.bin'), 'wb') as f:
         f.write(PATTERN)
     exe = os.path.join(work, 'harness.exe')
-    cmd = ['clang', '-O1', '-fno-strict-aliasing', '-ffp-contract=off', '-march=x86-64-v3', '-w',
+    cmd = ['clang', '-O1', '-fno-strict-aliasing', '-ffp-contract=off', '-march=x86-64-v2', '-w',
            f'-I{os.path.join(ROOT, "runtime")}', '-o', exe, os.path.join(HERE, 'test_harness.c'),
            os.path.join(work, 'tests.c'), os.path.join(ROOT, 'runtime', 'simd_int.c'),
            os.path.join(ROOT, 'runtime', 'neon.c')] + ([os.path.join(ROOT, 'runtime', 'interp.c')] if interp_fn else []) + \

@@ -46,6 +46,10 @@ static void check_cpu(const char *path, const uint32_t *needs) {
         snprintf(msg, sizeof msg, "This PC's processor does not support AVX2, which the game needs (missing: %s). "
                  "Processors from about 2014 on have it: Intel 4th generation Core (Haswell) or newer, AMD Ryzen "
                  "or newer. The game can't run on this processor.", list);
+    else if (missing & (GAMELIB_CPU_SSE42 | GAMELIB_CPU_POPCNT))
+        snprintf(msg, sizeof msg, "This PC's processor does not support SSE4.2, which the game needs (missing: %s). "
+                 "Processors from about 2009 on have it: Intel Core i3 / i5 / i7 (1st generation) or newer, AMD FX or "
+                 "Ryzen or newer. The game can't run on this processor.", list);
     else
         snprintf(msg, sizeof msg, "This PC's processor lacks features the game was built for (missing: %s). The game "
                  "can't run on this processor.", list);

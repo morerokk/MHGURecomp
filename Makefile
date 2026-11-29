@@ -21,8 +21,11 @@ B        ?= $(if $(ANDROID),build-android,build)
 O        ?= $(if $(ANDROID),obj-android/$(ABI),obj)
 CC       := clang
 CXX      := clang++
-# AVX2 + FMA (Haswell or newer); Android: the ABI's baseline (arm64-v8a: ARMv8.0, x86_64: SSE4.2)
-GENARCH  ?= $(if $(ANDROID),,-march=x86-64-v3)
+# x86-64-v2: SSE4.2 + POPCNT (Nehalem / AMD FX or newer), so CPUs without AVX2 (Sandy / Ivy Bridge, FX) run the game
+# too. x86-64-v3 (AVX2 + FMA) gave the game code 0.8% fewer instructions and no measurable speed-up on a Ryzen; the
+# game's float maths is scalar and fused multiply-adds are off (-ffp-contract=off). Android: the ABI's baseline
+# (arm64-v8a: ARMv8.0, x86_64: SSE4.2)
+GENARCH  ?= $(if $(ANDROID),,-march=x86-64-v2)
 GENFLAGS := -O1 -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wno-return-type -Wno-unused-label \
             -Wno-parentheses-equality -Wno-unused-value -fvisibility=hidden -Iruntime $(GENARCH)
 
@@ -339,9 +342,14 @@ test-cheats: $(LIB_STAMPS)
 	$(CC) $(RTFLAGS) tests/test_cheats.c runtime/cheats.c -lpthread -o $(O)/settings-test/test-cheats$(if $(filter windows,$(PLATFORM)),.exe)
 	cd $(O)/settings-test && ./test-cheats$(if $(filter windows,$(PLATFORM)),.exe)
 
-$(O)/gen/%.o: $(GEN)/%.c runtime/cpu.h runtime/vfp.h runtime/neon_rt.h
+$(O)/gen/%.o: $(GEN)/%.c runtime/cpu.h runtime/vfp.h runtime/neon_rt.h $(O)/genflags.id
 	@mkdir -p $(dir $@)
 	@$(CC) $(GENFLAGS) -c $< -o $@
+
+# GENFLAGS as a file, rewritten only when they change (another GENARCH): the game code then compiles again, or objects
+# built for AVX2 would sit in a library whose CPU check (gamelib_entry.c, rebuilt) says SSE4.2 is enough
+$(O)/genflags.id: FORCE
+	@mkdir -p $(O); [ "$$(cat $@ 2>/dev/null)" = '$(GENFLAGS)' ] || echo '$(GENFLAGS)' > $@
 
 
 # the id as a file, rewritten only when it changes: both sides of the library interface rebuild together
