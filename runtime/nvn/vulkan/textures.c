@@ -483,6 +483,7 @@ static bool pt_init(void) {
     int n = plat_written_pages((uint64_t)(uintptr_t)G2H(HEAP_BASE), PT_PAGE, &one, 1, &pg);
     pt_state = n >= 0 && pg == PT_PAGE;
     if (!pt_state) { LOG("[vk] no page write tracking (%d): textures are checked by hashing\n", n); return false; }
+    LOG("[vk] page write tracking on: textures and buffers are checked by the pages written\n");
     pt_gen = calloc(HEAP_MAX / PT_PAGE, sizeof *pt_gen);
     pt_gen[0] = ++pt_cur;
     return true;

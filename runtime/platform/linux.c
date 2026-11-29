@@ -4,7 +4,8 @@
 // below (64 KB at a time), exactly as windows.c does with MEM_RESERVE + MEM_COMMIT.
 //
 // Differences from Windows worth knowing:
-// - No GetWriteWatch equivalent: plat_written_pages() reports "no write tracking" (-1), so the renderer checks
+// - GetWriteWatch's equivalent is userfaultfd's asynchronous write protection read with the PAGEMAP_SCAN ioctl (Linux
+//   6.7+, as Wine does it): without it plat_written_pages() reports "no write tracking" (< 0), and the renderer checks
 //   texture / buffer contents itself instead of trusting a dirty-page list (runtime/nvn/vulkan/textures.c).
 // - Signal handlers are process-wide, so one SIGSEGV handler does both jobs: back a guest page, or report the fault.
 //   It is installed by plat_reserve_guest(), i.e. from main.c's constructor, before any guest code can run.
@@ -23,7 +24,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/ucontext.h>
 #include <time.h>
@@ -34,6 +37,15 @@
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
+#endif
+#if !defined(__ANDROID__) && defined(__has_include)
+#if __has_include(<linux/userfaultfd.h>) && __has_include(<linux/fs.h>)
+#include <linux/fs.h>
+#include <linux/userfaultfd.h>
+#if defined(PAGEMAP_SCAN) && defined(UFFD_FEATURE_WP_ASYNC) && defined(UFFD_USER_MODE_ONLY) && defined(SYS_userfaultfd)
+#define HAVE_WRITE_WATCH 1  // (headers from Linux 6.7 on; Android: untested, left out)
+#endif
+#endif
 #endif
 
 #ifdef __ANDROID__
@@ -92,10 +104,38 @@ static uint64_t g_lo, g_hi;
 enum { CHUNK_FREE = 0, CHUNK_BUSY, CHUNK_READY };
 static _Atomic unsigned char g_chunk[MAX_CHUNKS];
 
+// ---- page write tracking (plat_written_pages): every backed chunk is registered with a userfaultfd in asynchronous
+// write-protect mode. PAGEMAP_SCAN lists the pages written since they were last protected (PAGE_IS_WRITTEN) and
+// protects them again in the same call; the kernel itself lifts the protection at the next write (no fault handler,
+// no thread), kernel writes included (read() into guest memory). g_ww: 1 on, else why not (log.txt shows it):
+// -2 MHGU_NO_WRITE_WATCH, -3 no userfaultfd (blocked or not built in), -4 the kernel lacks async write protection
+// (before 6.7), -5 no /proc/self/pagemap, -6 a chunk couldn't be registered, -7 built without the headers.
+static int g_ww = -7, g_uffd = -1, g_pagemap = -1;
+
+static void ww_init(void) {
+#ifdef HAVE_WRITE_WATCH
+    if (getenv("MHGU_NO_WRITE_WATCH")) { g_ww = -2; return; }
+    int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
+    if (fd < 0) fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK);  // (kernels before 5.11: no such flag)
+    if (fd < 0) { g_ww = -3; return; }
+    struct uffdio_api api = {.api = UFFD_API, .features = UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED};
+    if (ioctl(fd, UFFDIO_API, &api) || !(api.features & UFFD_FEATURE_WP_ASYNC)) { close(fd); g_ww = -4; return; }
+    int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    if (pm < 0) { close(fd); g_ww = -5; return; }
+    g_uffd = fd, g_pagemap = pm, g_ww = 1;
+#endif
+}
+
 static bool chunk_back(uint64_t base) {
     void *p = mmap((void *)(uintptr_t)base, COMMIT_CHUNK, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
-    return p == (void *)(uintptr_t)base;
+    if (p != (void *)(uintptr_t)base) return false;
+#ifdef HAVE_WRITE_WATCH
+    // (a fresh mapping, not yet protected: its pages count as written until the first scan, as with MEM_WRITE_WATCH)
+    struct uffdio_register r = {.range = {.start = base, .len = COMMIT_CHUNK}, .mode = UFFDIO_REGISTER_MODE_WP};
+    if (g_ww == 1 && ioctl(g_uffd, UFFDIO_REGISTER, &r)) g_ww = -6;  // (from then on: content checks)
+#endif
+    return true;
 }
 
 // The faulting address is inside the window and its chunk is not backed: back it. True = resume the instruction.
@@ -122,6 +162,7 @@ bool plat_reserve_guest(uint64_t base, uint64_t size) {
     if (p != (void *)(uintptr_t)base) return false;
     g_lo = base;
     g_hi = base + size;
+    ww_init();
     struct sigaction sa = {0};
     sa.sa_sigaction = fault_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
@@ -139,9 +180,44 @@ void plat_commit(uint64_t addr, uint64_t size) {
                 (unsigned long long)size);
 }
 
+// The pages of [addr, addr + size) written since the last call over them, which protects them again (GetWriteWatch
+// with WRITE_WATCH_FLAG_RESET). max or more: the caller takes the whole range as written. < 0: no tracking (g_ww),
+// or part of the range isn't backed / registered (PM_SCAN_CHECK_WPASYNC refuses it): that caller checks contents.
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page) {
+#ifdef HAVE_WRITE_WATCH
+    if (g_ww != 1) return g_ww;
+    if (addr < g_lo || addr + size > g_hi || max <= 0 || !size) return -1;
+    struct page_region reg[64];
+    struct pm_scan_arg a = {.size = sizeof a, .flags = PM_SCAN_WP_MATCHING | PM_SCAN_CHECK_WPASYNC, .start = addr,
+                            .end = addr + size, .vec = (uint64_t)(uintptr_t)reg, .vec_len = 64,
+                            .max_pages = (uint64_t)max, .category_mask = PAGE_IS_WRITTEN, .return_mask = PAGE_IS_WRITTEN};
+    static uint64_t pg;
+    if (!pg) pg = (uint64_t)sysconf(_SC_PAGESIZE);  // (16 KB on some ARM kernels: the renderer then declines tracking)
+    int n = 0;
+    bool backed = false;
+    for (;;) {
+        long r = ioctl(g_pagemap, PAGEMAP_SCAN, &a);
+        if (r < 0 && errno == EPERM && !backed) {  // (a chunk not backed yet, so not registered: back it, once)
+            plat_commit(a.start, addr + size - a.start);
+            backed = true;
+            continue;
+        }
+        if (r < 0) return -1;
+        for (long i = 0; i < r; i++)
+            for (uint64_t p = reg[i].start; p < reg[i].end && n < max; p += pg) pages[n++] = p;
+        if (n >= max || a.walk_end >= addr + size) break;
+        a.start = a.walk_end, a.max_pages = (uint64_t)(max - n);  // (the regions filled up: go on from there)
+    }
+    if (n >= max) {  // (more than fit, some still unprotected: protect the whole range, the caller takes all)
+        struct uffdio_writeprotect wp = {.range = {.start = addr, .len = size}, .mode = UFFDIO_WRITEPROTECT_MODE_WP};
+        ioctl(g_uffd, UFFDIO_WRITEPROTECT, &wp);
+    }
+    *page = pg;
+    return n;
+#else
     (void)addr; (void)size; (void)pages; (void)max; (void)page;
-    return -1;  // no write watching here: the renderer compares contents
+    return g_ww;  // no write watching here: the renderer compares contents
+#endif
 }
 
 bool plat_committed(uint64_t addr, uint64_t *end) {
