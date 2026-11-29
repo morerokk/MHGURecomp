@@ -371,6 +371,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(fsr_animsurf);
     SAME(vsync);
     SAME(shader_prewarm);
+    SAME(jit);
     SAME(draw_distance);
     SAME(aniso);
     SAME(smooth_gradients);
@@ -2053,6 +2054,7 @@ void reset_section() {
         c.fps = f.fps;
         c.vsync = f.vsync;
         c.shader_prewarm = f.shader_prewarm;
+        c.jit = f.jit;
         c.draw_distance = f.draw_distance;
         c.aniso = f.aniso;
         c.smooth_gradients = f.smooth_gradients;
@@ -2609,6 +2611,7 @@ std::vector<Row> main_rows() {
         }
         add_bool(r, "vsync", "VSync", &c.vsync, ini("VSync"));
         add_bool(r, "prewarm", "Shader prewarm", &c.shader_prewarm, ini("ShaderPrewarm"));
+        add_bool(r, "jit", "JIT (Experimental)", &c.jit, ini("JIT"));
         add_choice(r, "msaa", "MSAA",
                    c.msaa == 8   ? 3
                    : c.msaa == 4 ? 2

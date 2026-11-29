@@ -2000,6 +2000,7 @@ static void interp_run_inner(Cpu *c) {
 }
 
 // ================================================================ JIT (x86-64 hosts: runtime/interp_jit.h)
+int g_interp_jit = 1;  // [Performance] JIT (ui.c sets it from the ini before any guest code runs; MHGU_JIT=0 wins)
 #include "interp_jit.h"
 
 static void run_inner(Cpu *c) {

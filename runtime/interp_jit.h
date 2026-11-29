@@ -68,7 +68,7 @@ typedef struct JitTls {
 } JitTls;
 static __thread JitTls *t_jit;
 static __thread int t_jit_failed;
-static int jit_mode = -1;  // 0 off, 1 on
+static int jit_mode = -1;  // 0 off, 1 on (g_interp_jit: interp.c)
 // (debug) MHGU_JIT_DUMP=<file>: every block made, as {u64 host address, u32 guest pc, u32 instructions, u32 bytes,
 // the code} records, for a disassembler (with a sampling profile: where JIT code spends its time)
 static FILE *jit_dump;
@@ -307,11 +307,13 @@ static void jit_run(Cpu *c, JitTls *t) {
 static int jit_enabled(void) {
     if (jit_mode < 0) {
         const char *s = getenv("MHGU_JIT");
-        jit_mode = !(s && (!strcmp(s, "0") || !strcmp(s, "off")));
+        bool env_off = s && (!strcmp(s, "0") || !strcmp(s, "off"));
+        jit_mode = !env_off && g_interp_jit;
         const char *d = getenv("MHGU_JIT_DUMP");
         if (jit_mode && d && *d) jit_dump = fopen(d, "wb");
         LOG("[interp] JIT %s\n", jit_mode ? "on (" JIT_ARCH "): interpreted code runs as host code (MHGU_JIT=0: off)"
-                                          : "off (MHGU_JIT=0)");
+                                 : env_off ? "off (MHGU_JIT=0)"
+                                           : "off ([Performance] JIT = Off)");
     }
     return jit_mode;
 }
