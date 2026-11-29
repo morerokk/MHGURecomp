@@ -77,9 +77,9 @@
 // SprintSheathes and Sheathe (docs/GAME-ACTIONS.md). f_47ca28 sets the hunter's logical keys, the command tables start
 // moves from them. A Y press holds 0xd / 0xe (sheathe 0001:002, walking 0001:003) and, in any style, 0x5c. Valor's
 // tables have no 0xd / 0xe sheathe: they start the Valor sheathe stance (0001:276, about 2.2 s) on held 0x5c, and only
-// they read it (Valor's Sword and Shield not even that: its own mapper's key). The stance's first update, or an idle /
-// walking hunter whose tables started nothing, gets a short sheathe here: Valor's own one on the move (0001:280) with
-// the stick pushed, else the standing one (0001:002).
+// they read it (Valor's Sword and Shield not even that: its own mapper's key, so a Valor hunter still idle or walking
+// after the keys gets the stance started directly). The stance then plays out as after a Y tap, the shortest Valor
+// sheathe real inputs give (holding Y into 0001:277 and letting go is ~0.06 s shorter, not worth faking a held Y).
 #define FN_PL_INPUT    0x47ca28u  // (player) input update: logical keys from the buttons
 #define FN_DO_ACTION   0x4ab670u  // (player, act_st, act_no, act_param): start a player action (as hle/movelog.c)
 #define PL_KEYS_HELD   0x1414u    // u32[4]: held logical keys
@@ -90,10 +90,12 @@
 #define KEY_VALOR      0x5cu      // Valor sheathe stance
 #define PL_ACT_ST      0x2506u    // u16 act_st, then u16 act_no at +0x250a: the current action
 #define PL_ACT_NO      0x250au
-#define ACT_SHEATHE_STAND 2u      // 0001:002 standing sheathe (1.1 s; also right in Valor)
+#define ACT_SHEATHE_STAND 2u      // 0001:002 standing sheathe
 #define ACT_SHEATHE_WALK  3u      // 0001:003 walking sheathe
-#define ACT_VALOR_STANCE  276u    // 0001:276 Valor sheathe stance
-#define ACT_VALOR_SHEATHE 280u    // 0001:280 Valor's sheathe on the move (0.7 s, then 0002:047 and a held Dash runs)
+#define ACT_VALOR_STANCE  276u    // 0001:276 Valor sheathe stance (2.2 s standing; 1.6 s, then 0002:047, moving)
+#define PL_WEAPON_INFO 0x13c4u    // *: the hunter's equipment info
+#define INFO_STYLE     0x4d9u     // u8 there: the hunting style, 0 Guild .. 5 Valor (the _m<style> archives; f_6d0788
+#define STYLE_VALOR    5u         // checks it is <= 5 and tells 2 / 3 apart; 5 on the Valor saves here)
 
 // The callers of the R-role getter (return addresses; f_XXXXXX = main + 0x200000) that are the weapon's R-action
 // (guard, charge, aim, special), found with the PadRemap mod (getter log + play) and the research's P16: the
@@ -136,7 +138,6 @@ static volatile uint64_t g_hunt_menu_ns;  // when that handler last ran (0: not 
 static uint64_t g_sheathe_frame;  // frame of a pending sheathe press (0: none)
 static bool g_sheathe_by_key;     // ... from the Sheathe action (else SprintSheathes)
 static bool g_sheathe_held;       // ... its input (Sheathe or Dash) held at the last gameplay translation
-static bool g_stick_pushed;       // the left stick pushed past half way at the last gameplay translation
 static bool g_hooked;  // the hooks are in (from the first time it was on)
 
 static bool sane(uint32_t a) { return a >= 0x08000000u && a < 0xF0000000u && !(a & 3); }
@@ -233,8 +234,8 @@ static void key_held(uint32_t pl, uint32_t key, bool on) {
 }
 static bool g_sheathe_wait;    // asking each update until a sheathe starts (after a move's recovery), while held
 static uint64_t g_sheathe_asked;  // the update the keys were last raised in (0: none)
-// SprintSheathes and the Sheathe action: the sheathe keys a Y press gives, without Y, and a Valor stance they start
-// turned into a short sheathe. Dropped where a button press would be: input wiped, quest state 5, weapon away, bar open.
+// SprintSheathes and the Sheathe action: the sheathe keys a Y press gives, without Y (in Valor the stance, played out
+// as after a Y tap). Dropped where a button press would be: input wiped, quest state 5, weapon away, bar open.
 static void pl_input(Cpu *c) {
     uint32_t pl = c->r[0];
     fnhook_call_next(c, FN_PL_INPUT);
@@ -249,23 +250,19 @@ static void pl_input(Cpu *c) {
     if (g_sheathe_asked) {  // (what the keys of the last update started)
         bool ours = g_frame - g_sheathe_asked <= 1;
         g_sheathe_asked = 0;
-        // A Valor stance they started, in its first update (the move allowed a sheathe there); or, still drawn and
-        // idle or walking, nothing: a table with no sheathe on these keys (Valor's Sword and Shield starts its stance
-        // from a key of its own mapper). Either way the short sheathe, started directly.
-        bool stance = st == 1 && no == ACT_VALOR_STANCE;
+        // A Valor hunter still drawn and idle or walking: nothing started, a table with no stance on these keys (Valor's
+        // Sword and Shield starts it from a key of its own mapper). The stance then, as a Y tap gives it.
+        uint32_t info = LD32(pl + PL_WEAPON_INFO);
+        bool valor = sane(info) && LD8(info + INFO_STYLE) == STYLE_VALOR;
         bool neutral = (st == 1 || st == 2) && no == 0 && g_sheathe_wait;  // (0001:000 idle, 0002:000 walking)
-        if (ours && (stance || neutral) && !blocked && drawn) {
-            uint32_t to = g_stick_pushed ? ACT_VALOR_SHEATHE : ACT_SHEATHE_STAND;
-            call4(c, FN_DO_ACTION, pl, 1, to, 0);
-            if (g_log)
-                LOG("[actions] f%llu %s -> 0001:%03u\n", (unsigned long long)g_frame, stance ? "Valor stance" : "no sheathe",
-                    to);
+        if (ours && valor && neutral && !blocked && drawn) {
+            call4(c, FN_DO_ACTION, pl, 1, ACT_VALOR_STANCE, 0);
+            if (g_log) LOG("[actions] f%llu no sheathe -> 0001:%03u\n", (unsigned long long)g_frame, ACT_VALOR_STANCE);
             g_sheathe_wait = false;
         }
     }
     if (g_sheathe_wait) {
-        bool started = st == 1 && (no == ACT_SHEATHE_STAND || no == ACT_SHEATHE_WALK || no == ACT_VALOR_STANCE ||
-                                   no == ACT_VALOR_SHEATHE);
+        bool started = st == 1 && (no == ACT_SHEATHE_STAND || no == ACT_SHEATHE_WALK || no == ACT_VALOR_STANCE);
         g_sheathe_wait = !started && !blocked && drawn && g_sheathe_held;
     }
     if (g_sheathe_frame) {
@@ -371,9 +368,7 @@ static void tr_view(Cpu *c, int view, int slot, uint32_t fn) {
         static ActSheatheKey key;
         if (act_sprint_sheathe(&sprint, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = false;
         if (act_sheathe_key(&key, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = true;
-        g_sheathe_held = view != ACT_VIEW_TOWN && (active >> (g_sheathe_by_key ? ACT_SHEATHE : ACT_DASH) & 1);
-        g_stick_pushed = (in & STICK_L_DIRS) != 0;
-    }
+        g_sheathe_held = view != ACT_VIEW_TOWN && (active >> (g_sheathe_by_key ? ACT_SHEATHE : ACT_DASH) & 1);    }
     g_in[slot] = in, g_out[slot] = out;
     c->r[1] = out;
     fnhook_call_next(c, fn);
