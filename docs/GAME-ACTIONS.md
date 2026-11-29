@@ -742,6 +742,8 @@ camera's yaw / pitch before and after, control command `camstat` prints where th
 * **Aiming:** the HBG aims with the mouse (`aim turn` lines: the hunter's yaw and the eye pitch move). With the Bow's R the
   camera's own stick handler keeps running, so the camera path turns it (the hunter follows the camera): works, but it
   is not the aim-turn path.
+* **Ballista:** the aim-turn path too (mode 2): yaw as the hunt camera (2250 counts = 180 degrees), pitch in whole aim
+  units at the ballista's own scale (`ballista_pitch`, 0.45 degree a unit up, 0.35 down; see STATUS.md "Ballista aim").
 * **Village / Hub and menus: a captured mouse is the right stick (as before this work).** Outside a hunt's camera the
   captured mouse's movement feeds the right stick (a smoothed velocity, `[Mouse] MouseSensitivity`). It is a speed, not an
   angle per count, with the stick's dead zone. Whether a village camera turns with it was not shown (screenshots at the

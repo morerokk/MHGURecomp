@@ -545,10 +545,14 @@ static void control_poll(void) {
                     vpads[nv] = id ? SDL_OpenJoystick(id) : NULL;
                     LOG("[control] vpad %d: %s\n", nv, vpads[nv] ? "attached" : SDL_GetError());
                     nv++;
-                } else {  // vpad <n> <SDL button number> <0|1>: that button of virtual controller n up or down
-                    int n = atoi(arg), down = 0, btn = atoi(arg2);
+                } else {  // vpad <n> <SDL button number> <0|1>: that button of virtual controller n up or down;
+                          // vpad <n> a<SDL axis number> <-32768..32767>: that axis (0/1 left stick x/y, 2/3 right)
+                    int n = atoi(arg), down = 0, btn = atoi(arg2 + (arg2[0] == 'a'));
                     sscanf(line, "%*s %*s %*s %d", &down);
-                    if (n >= 0 && n < nv && vpads[n]) SDL_SetJoystickVirtualButton(vpads[n], btn, down != 0);
+                    if (n >= 0 && n < nv && vpads[n]) {
+                        if (arg2[0] == 'a') SDL_SetJoystickVirtualAxis(vpads[n], btn, (Sint16)(down < -32768 ? -32768 : down > 32767 ? 32767 : down));
+                        else SDL_SetJoystickVirtualButton(vpads[n], btn, down != 0);
+                    }
                 }
                 continue;
             }

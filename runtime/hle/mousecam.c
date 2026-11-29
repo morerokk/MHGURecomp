@@ -18,6 +18,8 @@
 // aim camera (0x226e84) takes +0x9ec from that yaw and +0x9e8 from that pitch, spread over its aim limits (camera
 // parameters 0x1d up and 0x1e down, degrees), and steps +0x9d8 / +0x9dc straight toward them. So 0x4a1738 is hooked
 // too, with the invert option for aiming (options byte +0x66), adding to the eye's angles as well (no lag).
+// On a ballista (mode 2) the aim is a whole number from -100 (35 degrees down) to 100 (45 up) that the game truncates
+// every update, so the mouse moves it in whole units (ballista_pitch).
 //
 // Walking while aimed with a bowgun (action 0002:016) runs both each update: 0x4a1738, then the stick handler, so the
 // mouse goes to the camera. The yaw sticks (the hunter follows the camera), but the aim camera, still running, puts
@@ -197,8 +199,26 @@ static int aim_pitch(Cpu *c, uint32_t cam, uint32_t pl, int ip) {
     return (int)((aim - was) * units_per_aim);
 }
 
+// The ballista's aim (mode 2) moved by ip camera units. Its aim (+0x14b8) is a whole number the game truncates every
+// update (toward 0: a fraction written here would drag the aim back to 0 one unit an update), 100 = 45 degrees up and
+// -100 = 35 degrees down; +0x2714 is made from it as 0x4a1738 does. The fraction of an aim unit waits for the next turn.
+static void ballista_pitch(uint32_t pl, int ip) {
+    static float rest;
+    float was = (float)(int)LDF(pl + PL_AIM_PITCH);
+    float per = (was > 0.0f || (was == 0.0f && ip > 0) ? 45.0f : 35.0f) * UNITS_PER_DEG / AIM_PITCH_MAX;
+    float d = (float)ip / per + rest;
+    int whole = (int)d;
+    rest = d - (float)whole;
+    float aim = was + (float)whole;
+    if (aim > AIM_PITCH_MAX) aim = AIM_PITCH_MAX, rest = 0, g_rest_pitch = 0;
+    if (aim < -AIM_PITCH_MAX) aim = -AIM_PITCH_MAX, rest = 0, g_rest_pitch = 0;
+    STF(pl + PL_AIM_PITCH, aim);
+    ST16(pl + PL_AIM_LEAN, (uint16_t)(int)(aim / AIM_PITCH_MAX * (aim >= 0.0f ? 45.0f : 35.0f) * 182.044449f + 0.5f));
+}
+
 // The aiming hunter's pitch moved by ip camera units, the eye's with it: the units the eye moved.
 static int aim_pitch_turn(Cpu *c, uint32_t cam, uint32_t pl, uint32_t mode, int ip) {
+    if (mode == 2) return ballista_pitch(pl, ip), 0;
     if (mode == 1) {
         int lean = (int16_t)LD16(pl + PL_AIM_LEAN) + ip;
         ST16(pl + PL_AIM_LEAN, lean < -AIM_LEAN_MAX ? -AIM_LEAN_MAX : lean > AIM_LEAN_MAX ? AIM_LEAN_MAX : lean);

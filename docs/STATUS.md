@@ -847,6 +847,29 @@ two per-update pushes (0x4ae390, 0x4be178, 0x4c89dc are one-off placements). Fou
 (the town hunter, r0 of 0x48d1f0) with the player's vtable entries (0x1948534) as the function list. Not checked: the
 0x138f twin in game, eggs carried in a hunt.
 
+Ballista aim (2026-11-29): fixed. Reported (controller): in quests with a ballista (Nakarkos) left / right aim is fine,
+up / down far too fast at high frame rates; and does the mouse aim it? On a ballista (common action 0001:145 /
+0001:146, function 0x4d9720 via the dispatcher 0x4cc98c; a weapon-class copy at 0x140fa1c) the aim reader 0x4a07a8 runs
+with mode 2 and calls 0x4a1738: the yaw arrives scaled by the step (`* step * 0.5`), but mode 2 adds the pitch step s0
+to the aim (player +0x14b8, -100..100) once per update (0x4a1894), truncates it to a whole number and makes +0x2714
+from it (45 degrees up at 100, 35 down at -100). Fix (runtime/hle/ballista.c, gen.py PATCHES 0x4a1894): s0 x the
+player's step +0x1c / 2, the fraction carried per player (2.3 x 0.125 an update at half tilt would otherwise truncate to
+nothing). The mouse already reached the ballista through mousecam.c's aim-turn hook (mode 2), but with the bowguns'
+scale and fractional aims, which the game's truncation dragged back toward 0 (the aim drifted to 0 by itself and the
+mouse couldn't raise it past 0); mode 2 now gets whole aim units at the ballista's own scale (ballista_pitch). Measured
+(MHGU_BALLISTA_LOG=2, the stick by the control file's new `vpad <n> a<axis> <value>`): the stick's step is 4.2 an update
+at full tilt, 2.315 at half, at 30 and 240 fps alike; the aim moved 126 a second at full tilt at 30 fps and with the
+fix at 240 (1008 a second before: 0 to the limit in 0.1 s), half tilt 71.8 vs 68.6 in 0.98 s. Mouse: 250 counts (20
+degrees) up = +44 aim units (0.45 degree each), down the same back, below 0 at 0.35 degree a unit; no drift while still.
+Yaw: the stick turns it 69 degrees a second with no limit, the mouse 2250 counts = 180 degrees, 4500 = a full turn.
+Rig (C:\MHGURecompile\scratch-ballista, route.sh <tag>, FPS=, MHGU_DUMMY=3000 so Nakarkos stays put): quest 1026 Grave
+Peril; poking the hunter's position outside the camp takes it to the arena (area 1), poked again next to ballista 2
+(2047, 400, 5985; the gimmick manager *0x1a977a0 lists ballistas at +0x318, position +0x40, id +0x15a4), then the
+use-point byte player +0x32b0 = 2 and `plact 0001 145` mount it. (Pressing A there showed a crossed-out ballista prompt
+and only crouched, with or without Ballista Ammo, item 0x6ba, in the pouch: not found out why, likely something the
+quest unlocks.) Not tested: by hand with a real controller and mouse, the aim invert settings, firing, other gimmicks
+(cannons use mode 1, whose pitch was already step-scaled), the weapon-class copy 0x140fa1c.
+
 Monster turns and the frame rate (2026-11-21): Duramboros fixed, Deviljho not reproduced. Reported: one of Duramboros'
 spinning attacks far too fast at high frame rates; a Deviljho bite (calm, not enraged; not confirmed by the reporter).
 Rig (scratchpad, C:\MHGURecompile\scratch-emspeed): quest 627 (Duramboros alone) / 1007 (Deviljho alone),
