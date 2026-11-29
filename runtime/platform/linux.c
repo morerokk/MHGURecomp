@@ -340,17 +340,21 @@ static void wt_spin(int i) {
     else atomic_thread_fence(memory_order_acquire);
 }
 
-// Out of map entries where a write needed its block writable: every backed chunk read-write again (that only joins
-// mappings: it can't run out itself), and from now on every query answers "all written". Signal-safe.
+// Out of map entries where a write needed its block writable: every block of every backed chunk read-write again
+// (that only joins mappings: it can't run out itself) but plat_protect's (off: their protection is its caller's), and
+// from now on every query answers "all written". Signal-safe.
+static bool wt_give_up_block(uint64_t b) {
+    return atomic_load(&g_chunk[b * WT_BLOCK / COMMIT_CHUNK]) == CHUNK_READY && atomic_load(&wt_state[b]) != WT_OFF;
+}
 static void wt_give_up(void) {
     atomic_store(&g_wt_dead, 1);
-    uint64_t n = (g_hi - g_lo) / COMMIT_CHUNK;
-    if (n > MAX_CHUNKS) n = MAX_CHUNKS;
-    for (uint64_t c = 0; c < n;) {
-        uint64_t e = c;
-        while (e < n && atomic_load(&g_chunk[e]) == CHUNK_READY) e++;
-        if (e > c) mprotect((void *)(uintptr_t)(g_lo + c * COMMIT_CHUNK), (e - c) * COMMIT_CHUNK, PROT_READ | PROT_WRITE);
-        c = e + 1;
+    uint64_t n = (g_hi - g_lo) / WT_BLOCK;
+    if (n > WT_BLOCKS) n = WT_BLOCKS;
+    for (uint64_t b = 0; b < n;) {
+        uint64_t e = b;
+        while (e < n && wt_give_up_block(e)) e++;
+        if (e > b) mprotect((void *)(uintptr_t)(g_lo + b * WT_BLOCK), (e - b) * WT_BLOCK, PROT_READ | PROT_WRITE);
+        b = e + 1;
     }
 }
 
@@ -453,9 +457,18 @@ static void wt_disarm(uint64_t addr, uint64_t size) {
 
 // plat_protect: those blocks' protection is the caller's now. Armed ones writable first: the caller may change only
 // part of a block, and a write to the rest of it would fault with nobody to take it.
+// (also with the tracking off: wt_protected tells the fault handler which faults are real)
 static void wt_forget(uint64_t addr, uint64_t size) {
     uint64_t b0, b1;
-    if (atomic_load(&g_wt) > 0 && wt_range(addr, size, &b0, &b1)) wt_open(b0, b1, WT_OFF, true);
+    if (wt_range(addr, size, &b0, &b1)) wt_open(b0, b1, WT_OFF, true);
+}
+
+// A fault at host address a in a block plat_protect made read-only or inaccessible: a real fault (the caller's
+// protection did its job), not a page to back. lazy_commit would resume it - its chunk is backed - and the same access
+// would fault again forever (the control file's "protect" hung instead of naming the writer). Signal-safe.
+static bool wt_protected(uint64_t a) {
+    if (a < g_lo || a >= g_hi || !wt_backed(a - g_lo)) return false;
+    return atomic_load(&wt_state[(a - g_lo) / WT_BLOCK]) == WT_OFF;
 }
 
 static unsigned wt_in(uint64_t base, uint64_t lo, uint64_t hi) {  // the pages of the block at base inside [lo, hi)
@@ -766,7 +779,19 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
 }
 
 const char *plat_write_watch_mode(void) {
-    if (atomic_load(&g_wt) > 0) return "mprotect, 16 KB blocks";
+    if (atomic_load(&g_wt) > 0) {  // (with why userfaultfd isn't doing it: g_ww's codes, above)
+        const char *why = g_ww == -3   ? "userfaultfd refused"
+                        : g_ww == -4   ? "no userfaultfd write protection"
+                        : g_ww == -5   ? "userfaultfd setup failed"
+                        : g_ww == -6   ? "userfaultfd registration failed"
+                        : g_ww == -7   ? "built without userfaultfd"
+                        : g_ww == -8   ? "userfaultfd protection failed"
+                        : g_ww == -9   ? "MHGU_WRITE_WATCH=mprotect"
+                                       : "userfaultfd off";
+        static char mode[96];
+        snprintf(mode, sizeof mode, "mprotect, 16 KB blocks (%s, %d)", why, g_ww);
+        return mode;
+    }
 #ifdef HAVE_UFFD_WP
     if (g_ww == 1)
         return !g_ww_sync ? "userfaultfd, asynchronous" : g_ww_populate ? "userfaultfd, synchronous, chunks backed whole"
@@ -1132,7 +1157,8 @@ static void fault_handler(int sig, siginfo_t *si, void *uc) {
     // A write to a block the mprotect tracking armed. Before lazy_commit: that one resumes any fault in a backed chunk,
     // and a read-only page would fault again forever.
     if (sig == SIGSEGV && wt_fault(fa)) { errno = saved_errno; return; }
-    if ((sig == SIGSEGV || sig == SIGBUS) && lazy_commit(fa)) {  // (a guest page first touched: back it, resume)
+    if ((sig == SIGSEGV || sig == SIGBUS) && !wt_protected(fa) && lazy_commit(fa)) {  // (a guest page first touched:
+                                                                                       // back it, resume)
         if (plat_touch_hook) plat_touch_hook(fa - g_lo, ctx_write(ctx));
         errno = saved_errno;
         return;
