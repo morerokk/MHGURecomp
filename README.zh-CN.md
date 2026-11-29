@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/images/logo.webp" alt="GU Recomp" width="481"></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <b>简体中文</b> · <a href="README.ko.md">한국어</a></p>
+<p align="center"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <b>简体中文</b> · <a href="README.ko.md">한국어</a> · <a href="README.th.md">Thai</a></p>
 
 <p align="center">
   <a href="https://github.com/morerokk/MHGURecomp/releases/latest"><img src="https://img.shields.io/github/v/release/morerokk/MHGURecomp?style=flat-square&label=%E7%89%88%E6%9C%AC&labelColor=1d1e22&color=c58a2e" alt="最新版本"></a>

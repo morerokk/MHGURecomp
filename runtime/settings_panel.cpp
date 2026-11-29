@@ -2854,8 +2854,8 @@ std::vector<Row> main_rows() {
     case APP_PAGE:
         header(r, "look.header", tr("Appearance"));
         add_choice(r, "language", "Language", c.language,
-                   {"English", "Español", language_name("中文", "Chinese", 0x4E2D), language_name("한국어", "Korean", 0xD55C)},
-                   [](int v) { c.language = v; }, ini("Language"));
+                   {"English", "Español", language_name("中文", "Chinese", 0x4E2D), language_name("한국어", "Korean", 0xD55C), language_name("ไทย", "Thai", 0x0E20)},
+           [](int v) { c.language = v; }, ini("Language"));
         add_choice(r, "theme", "Menu theme", c.menu_theme, {tr("Gold"), tr("Blue"), tr("Hunter")},
                    [](int v) { c.menu_theme = v; }, ini("Theme"));
         number(r, "scale", "Interface scale (%)", &c.menu_scale, (int)lo("MenuScale"), (int)hi("MenuScale"), 10, ini("MenuScale"));

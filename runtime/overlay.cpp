@@ -442,6 +442,7 @@ static std::string g_ui_cjk;  // a mod's MHGU-CJK.ttf merged into g_ui_font ("":
 static bool g_ui_release;     // the release's mhgurecomp-cjk.otf was merged into g_ui_font
 static bool g_han_tried;      // the system's Chinese glyphs were merged into g_ui_font, or no font for them was found
 static bool g_hangul_tried;   // the Korean glyphs were merged into g_ui_font, or no font for them was found
+static bool g_thai_tried;
 
 static bool can_read(const char *path) {  // (an absolute path; SDL: UTF-8 on Windows too)
     SDL_IOStream *io = SDL_IOFromFile(utf8_path(path).c_str(), "rb");
@@ -507,7 +508,7 @@ static void *font_file(const char *path, size_t *n) {
 // reads only files, not the APK's assets), and checked with stb_truetype first: ImGui stops the program on a font it
 // can't read (an assert, not an error), and some can't be: Android 13 and later have Noto Sans CJK as a variable font
 // (CFF2), which stb_truetype does not read, and a mod's MHGU-CJK.ttf may be anything.
-static bool font_merge(ImFont *into, const char *path, int font_no = 0) {
+static bool font_merge(ImFont *into, const char *path, int font_no = 0, const ImWchar *glyph_ranges = nullptr) {
     size_t n = 0;
     void *file = font_file(path, &n);
     if (!file) return false;
@@ -528,6 +529,7 @@ static bool font_merge(ImFont *into, const char *path, int font_no = 0) {
     cfg.DstFont = into;
     cfg.FontNo = font_no;
     cfg.SizePixels = g_font_size;  // (the same size, so the menu's rows keep the height they have in English)
+    cfg.GlyphRanges = glyph_ranges;
     return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(owned, (int)n, g_font_size, &cfg) != nullptr;
 }
 
@@ -589,6 +591,22 @@ static FontFile hangul_font_find(void) {
     });
 }
 
+// The Thai menu's glyphs: Leelawadee UI on Windows.
+static FontFile thai_font_find(void) {
+    return system_font({
+#ifdef _WIN32
+        {windows_font("LeelawUI.ttf"), 0},
+        {windows_font("tahoma.ttf"), 0},
+#elif defined(__ANDROID__)
+        {"/system/fonts/NotoSansThai-Regular.ttf", 0},
+        {"/system/fonts/NotoSansThaiUI-Regular.ttf", 0},
+#else
+        {"/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", 0},
+        {"/usr/share/fonts/opentype/noto/NotoSansThai-Regular.ttf", 0},
+#endif
+    });
+}
+
 // A system font for a translation, merged the first time the menu is in that language (before a NewFrame, under
 // g_frame_lock), not at the start: a system's font is large (Malgun Gothic is 13 MB in memory), and ImGui loads only
 // the glyphs that are drawn. Not when the menus' font has the glyphs already (the release's, a mod's MHGU-CJK.ttf).
@@ -604,6 +622,7 @@ static void language_font_merge(int language) {
     static const Script scripts[] = {
         {2, &g_han_tried, 0x8BBE, "Chinese", han_font_find},       // (设)
         {3, &g_hangul_tried, 0xD55C, "Korean", hangul_font_find},  // (한)
+        {4, &g_thai_tried, 0x0E20, "Thai", thai_font_find},
     };
     for (const Script &s : scripts) {
         if (language != s.language || *s.tried) continue;
@@ -614,7 +633,13 @@ static void language_font_merge(int language) {
             LOG("[overlay] No %s font found (beside the program, or the system's): %s shows as boxes\n", s.name, s.name);
             return;
         }
-        bool ok = font_merge(g_ui_font, f.path.c_str(), f.font_no);
+        bool ok;
+        if (s.language == 4) {
+            ok = font_merge(g_ui_font, f.path.c_str(), f.font_no,
+                            ImGui::GetIO().Fonts->GetGlyphRangesThai());
+        } else {
+            ok = font_merge(g_ui_font, f.path.c_str(), f.font_no);
+        }
         LOG("[overlay] %s glyphs from %s%s\n", s.name, f.path.c_str(), ok ? "" : ": the file did not load");
     }
 }
