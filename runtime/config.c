@@ -43,6 +43,14 @@
 #define HDR_SCENE_DEFAULT 1
 #define HDR_SCENE_DEFAULT_INI "On"
 #endif
+// [Anti-aliasing] FXAA: off by default on Android
+#ifdef __ANDROID__
+#define FXAA_DEFAULT 0
+#define FXAA_DEFAULT_INI "Off"
+#else
+#define FXAA_DEFAULT 1
+#define FXAA_DEFAULT_INI "On"
+#endif
 #define CONFIG_DEFAULT_VALUES                                                                       \
     /* [Display] */                                                                                 \
     .display_mode = DISPLAY_BORDERLESS,                                                             \
@@ -55,7 +63,7 @@
     .ui_anchor = UI_CENTER,                                                                         \
     /* [Anti-aliasing] */                                                                           \
     .msaa = 1,                                                                                      \
-    .fxaa = 1,                                                                                      \
+    .fxaa = FXAA_DEFAULT,                                                                           \
     .fxaa_mode = FXAA_ORIGINAL,                                                                     \
     /* [Upscaler] */                                                                                \
     .fsr = 0,                                                                                       \
@@ -211,9 +219,9 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "MSAA = Off\n"
     "\n"
-    "; GU's default FXAA\n"
-    "; Default: On\n"
-    "FXAA = On\n"
+    "; GU's default FXAA. It costs GPU time: off by default on Android\n"
+    "; Default: On (Off on Android)\n"
+    "FXAA = " FXAA_DEFAULT_INI "\n"
     "\n"
     "; Which FXAA method to use.\n"
     "; Original, 3_11\n"
