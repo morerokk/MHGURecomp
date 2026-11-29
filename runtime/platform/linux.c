@@ -110,7 +110,10 @@ static _Atomic unsigned char g_chunk[MAX_CHUNKS];
 // no thread), kernel writes included (read() into guest memory). g_ww: 1 on, else why not (log.txt shows it):
 // -2 MHGU_NO_WRITE_WATCH, -3 no userfaultfd (blocked or not built in), -4 the kernel lacks async write protection
 // (before 6.7), -5 no /proc/self/pagemap, -6 a chunk couldn't be registered, -7 built without the headers.
-static int g_ww = -7, g_uffd = -1, g_pagemap = -1;
+static int g_ww = -7;
+#ifdef HAVE_WRITE_WATCH
+static int g_uffd = -1, g_pagemap = -1;
+#endif
 
 static void ww_init(void) {
 #ifdef HAVE_WRITE_WATCH
