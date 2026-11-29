@@ -144,7 +144,7 @@ typedef struct ActProfile {
     bool split;     // SplitDashWeaponR: Dash and the weapon R-action are two inputs (also when WeaponR has a binding)
     bool sheathed_attack;  // SheathedAttackA: AttackA presses A with the weapon put away too (default: only Interact does)
     bool art_keys;  // HunterArtKeys: HunterArt1-3 are read (keyboard default 1, 2, 3) and the HUD shows their inputs
-    // SprintSheathes: pressing Dash with the weapon out sheathes it (as a Y tap), as in the later games; only where Dash is
+    // SprintSheathes: pressing Dash with the weapon out sheathes it (Valor: no stance), as in the later games; only where Dash is
     // another input than the weapon R-action (act_sprint_sheathe)
     bool sprint_sheathe;
     // ConfirmTargets: the interactable categories (1..63) OpenTalk is for. 0 (no target) is never one of them, and
