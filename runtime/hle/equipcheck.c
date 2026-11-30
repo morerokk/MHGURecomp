@@ -198,5 +198,9 @@ uint32_t equipcheck_class(uint32_t rec) {
         "stands in\n", cls, kind, LD16(weapon + 6u));
     if (kind != KIND_GS) make_standin(weapon);
     ST8(rec + 0x4d4u, 0);
+    remember_standin(rec, cls);  // (hitsync.c asks equipcheck_panel_class for the class it really has)
     return 0;
 }
+
+// This game makes a hunter for that weapon class (a Prowler's is 15)
+bool equipcheck_class_known(uint32_t cls) { return class_has_hunter(cls); }
