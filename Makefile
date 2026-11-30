@@ -27,7 +27,7 @@ CXX      := clang++
 # (arm64-v8a: ARMv8.0, x86_64: SSE4.2)
 GENARCH  ?= $(if $(ANDROID),,-march=x86-64-v2)
 # -O2: 3 copies of quest 101 sharing one core of the 9800X3D drew 298 fps in all against 248 at -O1 (two A/B pairs,
-# scratch-nonavx series_o2.sh); phones gain too (gu-native ships -O2), and the arm64 objects come out ~3 % smaller.
+# scratch-nonavx series_o2.sh); phones gain too, and the arm64 objects come out ~3 % smaller.
 # Guest loads are plain C reads (cpu.h LD32...): a guest spin-wait on a flag without a barrier could be hoisted out of
 # its loop, so a new hang that -O1 doesn't show points here first
 GENFLAGS := -O2 -fno-strict-aliasing -ffp-contract=off -fno-math-errno -Wno-return-type -Wno-unused-label \

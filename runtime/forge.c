@@ -37,8 +37,7 @@
 
 #define FORGE_MAJOR 2
 #define FORGE_MINOR 0
-#define FORGE_PATCH 0
-#define FORGE_VERSION_STRING "2.0.0"
+#define FORGE_PATCH 0  // (FORGE_VERSION_STRING in forge.h: keep the two the same)
 
 // Main module offsets (from its text) Forge uses, MHGU 1.4.0
 #define OFF_APP_RUN     0xB8692Cu  // sApp::run

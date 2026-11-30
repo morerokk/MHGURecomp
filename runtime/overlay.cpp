@@ -1136,7 +1136,7 @@ void overlay_frame(void *cpu) {
         ImGui::SetNextWindowSize(ImVec2(420 * scale, 360 * scale), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("forge", &keep)) {
             if (ImGui::CollapsingHeader("About Forge")) {
-                ImGui::Text("Version: %s", "1.5.1");
+                ImGui::Text("Version: %s", FORGE_VERSION_STRING);
                 ImGui::SeparatorText("Developers");
                 ImGui::BulletText("Fexty");
                 ImGui::BulletText("jeffi2287");
