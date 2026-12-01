@@ -8,6 +8,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #endif
 #if defined(__x86_64__) || defined(_M_X64)
@@ -37,6 +38,10 @@ static void log_cpu(void) {
     unsigned threads = (unsigned)sysconf(_SC_NPROCESSORS_ONLN);
 #endif
     LOG("[cpu] %s, %u threads\n", *s ? s : "(name unknown)", threads);
+#ifndef _WIN32
+    struct utsname u;  // (the kernel: what the page write tracking can rely on depends on it, platform/linux.c)
+    if (!uname(&u)) LOG("[cpu] kernel %s (%s)\n", u.release, u.machine);
+#endif
 }
 
 // Can this CPU run the game code? (needs: the library's GAMELIB_CPU_NEEDS bits.) If not, the player is told so, not

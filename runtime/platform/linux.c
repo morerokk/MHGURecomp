@@ -129,7 +129,8 @@ static _Atomic unsigned char g_chunk[MAX_CHUNKS];
 // g_ww: 1 on, else why not (log.txt shows it): -2 off (MHGU_NO_WRITE_WATCH / MHGU_WRITE_WATCH=0), -3 no userfaultfd
 // (blocked or not built in), -4 the kernel has no write protection for it (before 5.7), -5 setting up failed, -6 a
 // chunk couldn't be registered, -7 built without the headers, -8 pages couldn't be protected again, -9 MHGU_WRITE_WATCH=
-// mprotect. Wherever it isn't 1 (and not -2), the mprotect tracking below takes over (g_wt).
+// mprotect, -10 Android without MHGU_WRITE_WATCH=sync (the synchronous way isn't trusted there: ww_init). Wherever it
+// isn't 1 (and not -2), the mprotect tracking below takes over (g_wt).
 static int g_ww = -7;
 #ifdef HAVE_UFFD_WP
 static int g_uffd = -1;
@@ -210,6 +211,15 @@ static void ww_init(void) {
     }
 #endif
     if (!(have & UFFD_FEATURE_PAGEFAULT_FLAG_WP)) { g_ww = -4; return; }
+#ifdef __ANDROID__
+    // Android: not the synchronous way unless asked for (MHGU_WRITE_WATCH=sync / sync-old): the mprotect tracking below
+    // instead. 0.21.0 on a Mali-G57 MC2 phone (Vulkan 1.1, a kernel before 6.4: "chunks backed whole") drew the Main
+    // Menu's lower half as a UI texture sheet, some players only: a quad drawn with old vertex data, which the vertex
+    // cache reuses while the tracking says its pages weren't written. Write protection by page table bit can be lost
+    // on older kernels when a page is moved or swapped out (compaction, zram: phones with little RAM do both all the
+    // time), and the writes after it go unseen; mprotect protects whole mappings and survives that (gu-native's way).
+    if (!force_sync) { g_ww = -10; return; }
+#endif
     uint64_t want = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
 #ifdef UFFD_FEATURE_WP_UNPOPULATED
     if ((have & UFFD_FEATURE_WP_UNPOPULATED) && !force_old) want |= UFFD_FEATURE_WP_UNPOPULATED;
@@ -787,6 +797,7 @@ const char *plat_write_watch_mode(void) {
                         : g_ww == -7   ? "built without userfaultfd"
                         : g_ww == -8   ? "userfaultfd protection failed"
                         : g_ww == -9   ? "MHGU_WRITE_WATCH=mprotect"
+                        : g_ww == -10  ? "Android: not synchronous userfaultfd"
                                        : "userfaultfd off";
         static char mode[96];
         snprintf(mode, sizeof mode, "mprotect, 16 KB blocks (%s, %d)", why, g_ww);
