@@ -7,6 +7,7 @@
 // compressed data. An entry is told as changed from the game's by its bytes as stored, so nothing is decompressed.
 #include "arcmerge.h"
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,6 +101,293 @@ bool arc_partial(const char *orig, const char *mod) {
         }
     arc_free(&o), arc_free(&m);
     return shared && lacks;
+}
+
+// ---- arc_partial for romfs.c's checks ahead, remembered between starts (arcmerge.h)
+// A mod's first start read both entry tables of every archive it replaces, each with fopen, a seek to its end and two
+// reads: ~1.75 ms an archive on an AYN Thor (Android's shared storage is FUSE, a round trip to another process per
+// call), 13.4 s for an HD texture mod's 7644 archives, at every start - where gu-native, with no partial archives, takes
+// none. Now:
+// - the answers are kept in cache/arccheck.bin (8-byte magic, then a 64-bit key and a byte each), the key made of both
+//   files' paths, sizes and modification times: a start with the same mods opens none of their archives;
+// - the game's archives' entry tables are kept in cache/arctables.bin (magic, then records: 64-bit key of the file,
+//   u16 version, u16 count, per entry u32 type, u8 name length, the name): a mod's first start opens only its own files;
+// - a file is read with one fopen and one read of the size the scan found (most tables fit in the first 64 KB).
+// Only answers from two tables read whole are kept (a read that failed is tried again at the next start).
+typedef struct { uint64_t key; uint8_t partial; } Known;
+typedef struct { uint64_t key; size_t off; } TabAt;
+static Known *k_old;                        // loaded, sorted by key: read-only while the checks run
+static size_t k_nold;
+static Known *k_new;                        // found this start (under ck_lock)
+static size_t k_nnew, k_cnew;
+static uint8_t *t_old;                      // loaded tables (whole records only)
+static size_t t_old_len;
+static TabAt *t_at;                         // their keys, sorted
+static size_t t_nat;
+static uint8_t *t_new;                      // read this start (under ck_lock)
+static size_t t_new_len, t_new_cap;
+static size_t ck_hits, ck_tab_hits, ck_misses;  // (under ck_lock)
+static pthread_mutex_t ck_lock = PTHREAD_MUTEX_INITIALIZER;
+#define CK_FILE "cache/arccheck.bin"
+#define TAB_FILE "cache/arctables.bin"
+#define CK_MAX 500000u        // answers kept at most (this start's first, then the older ones)
+#define TAB_MAX (64u << 20)   // bytes of tables kept at most (this start's first)
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+static uint64_t file_key(uint64_t h, const ArcFile *f) {
+    int64_t v[2] = {(int64_t)f->size, f->mtime};
+    return fnv(fnv(h, f->path, strlen(f->path) + 1), v, sizeof v);
+}
+static int by_known(const void *a, const void *b) {
+    uint64_t x = ((const Known *)a)->key, y = ((const Known *)b)->key;
+    return x < y ? -1 : x > y;
+}
+static int by_tab(const void *a, const void *b) {
+    uint64_t x = ((const TabAt *)a)->key, y = ((const TabAt *)b)->key;
+    return x < y ? -1 : x > y;
+}
+
+static uint8_t *read_whole(const char *path, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = n > 0 ? malloc((size_t)n) : NULL;
+    if (b && fread(b, 1, (size_t)n, f) != (size_t)n) free(b), b = NULL;
+    fclose(f);
+    *len = b ? (size_t)n : 0;
+    return b;
+}
+
+void arc_check_load(void) {
+    size_t len;
+    uint8_t *b = read_whole(CK_FILE, &len);
+    if (b && len >= 8 && !memcmp(b, "ARCCHK01", 8)) {
+        size_t n = (len - 8) / 9;
+        if ((k_old = malloc((n ? n : 1) * sizeof *k_old))) {
+            for (size_t i = 0; i < n; i++) k_old[i].key = rd64(b + 8 + i * 9), k_old[i].partial = b[8 + i * 9 + 8];
+            k_nold = n;
+            qsort(k_old, n, sizeof *k_old, by_known);
+        }
+    }
+    free(b);
+    b = read_whole(TAB_FILE, &len);
+    if (b && len >= 8 && !memcmp(b, "ARCTAB01", 8)) {
+        size_t p = 8, cap = 0;
+        while (p + 12 <= len) {  // (up to the first record that doesn't fit: a file cut short)
+            uint16_t n = rd16(b + p + 10);
+            size_t q = p + 12;
+            bool ok = true;
+            for (uint32_t i = 0; i < n && ok; i++) {
+                if (q + 5 > len || b[q + 4] > 64) { ok = false; break; }
+                q += 5 + b[q + 4];
+                if (q > len) ok = false;
+            }
+            if (!ok) break;
+            if (t_nat == cap) {
+                TabAt *t = realloc(t_at, (cap = cap ? cap * 2 : 4096) * sizeof *t_at);
+                if (!t) break;
+                t_at = t;
+            }
+            t_at[t_nat++] = (TabAt){rd64(b + p), p};
+            p = q;
+        }
+        t_old = b, t_old_len = p;
+        if (t_nat) qsort(t_at, t_nat, sizeof *t_at, by_tab);
+    } else {
+        free(b);
+    }
+}
+
+static int known_find(uint64_t key) {
+    size_t lo = 0, hi = k_nold;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (k_old[mid].key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < k_nold && k_old[lo].key == key ? k_old[lo].partial : -1;
+}
+static const uint8_t *tab_find(uint64_t key) {
+    size_t lo = 0, hi = t_nat;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (t_at[mid].key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < t_nat && t_at[lo].key == key ? t_old + t_at[lo].off : NULL;
+}
+
+// A kept table (a record of TAB_FILE) as an Arc of names and types (no data)
+static bool tab_to_arc(const uint8_t *r, Arc *a) {
+    memset(a, 0, sizeof *a);
+    a->version = rd16(r + 8), a->n = rd16(r + 10);
+    if (!(a->e = calloc((size_t)a->n + 1, sizeof *a->e))) return false;
+    const uint8_t *q = r + 12;
+    for (int i = 0; i < a->n; i++) {
+        a->e[i].type = rd32(q);
+        memcpy(a->e[i].name, q + 5, q[4]);
+        a->e[i].name[q[4]] = 0;
+        q += 5 + q[4];
+    }
+    return true;
+}
+
+// The entry table of the archive at path, of the size the scan found: one fopen and one read (another when the table
+// is longer than the first 64 KB). The same checks as arc_open.
+static bool arc_table(Arc *a, const char *path, uint64_t size) {
+    memset(a, 0, sizeof *a);
+    if (size < HEAD || size > 0x7fffffffu) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t want = size < 0x10000 ? (size_t)size : 0x10000;
+    uint8_t *buf = malloc(want);
+    size_t got = buf ? fread(buf, 1, want, f) : 0;
+    bool ok = got >= HEAD && !memcmp(buf, "ARC", 4);
+    if (ok) {
+        a->version = rd16(buf + 4), a->n = rd16(buf + 6);
+        size_t table = HEAD + (size_t)a->n * ENTRY;
+        if (table > size) ok = false;
+        else if (table > got) {
+            uint8_t *nb = realloc(buf, table);
+            ok = nb && fread(nb + got, 1, table - got, f) == table - got;
+            if (nb) buf = nb;
+        }
+    }
+    fclose(f);
+    a->buf = buf, a->len = (long)size;
+    if (!ok || !(a->e = calloc((size_t)a->n + 1, sizeof *a->e))) return false;
+    for (int i = 0; i < a->n; i++) {
+        const uint8_t *p = buf + HEAD + (uint32_t)i * ENTRY;
+        memcpy(a->e[i].name, p, 64);
+        a->e[i].type = rd32(p + 64), a->e[i].csize = rd32(p + 68), a->e[i].sf = rd32(p + 72);
+        if ((uint64_t)rd32(p + 76) + a->e[i].csize > size) return false;
+    }
+    return true;
+}
+
+static void tab_store(uint64_t key, const Arc *a) {  // (the caller holds ck_lock)
+    size_t need = 12;
+    for (int i = 0; i < a->n; i++) need += 5 + strnlen(a->e[i].name, 64);
+    if (t_new_len + need > t_new_cap) {
+        size_t cap = t_new_cap ? t_new_cap * 2 : 1 << 20;
+        while (cap < t_new_len + need) cap *= 2;
+        uint8_t *nb = realloc(t_new, cap);
+        if (!nb) return;
+        t_new = nb, t_new_cap = cap;
+    }
+    uint8_t *p = t_new + t_new_len;
+    memcpy(p, &key, 8);
+    p[8] = (uint8_t)a->version, p[9] = (uint8_t)(a->version >> 8), p[10] = (uint8_t)a->n, p[11] = (uint8_t)(a->n >> 8);
+    p += 12;
+    for (int i = 0; i < a->n; i++) {
+        size_t l = strnlen(a->e[i].name, 64);
+        wr32(p, a->e[i].type);
+        p[4] = (uint8_t)l;
+        memcpy(p + 5, a->e[i].name, l);
+        p += 5 + l;
+    }
+    t_new_len += need;
+}
+
+bool arc_partial_cached(const ArcFile *orig, const ArcFile *mod) {
+    uint64_t ko = file_key(fnv(14695981039346656037ull, "t1", 2), orig);
+    uint64_t k = file_key(file_key(fnv(14695981039346656037ull, "c1", 2), orig), mod);
+    int known = known_find(k);
+    if (known >= 0) {
+        pthread_mutex_lock(&ck_lock);
+        ck_hits++;
+        pthread_mutex_unlock(&ck_lock);
+        return known != 0;
+    }
+    Arc o, m = {0};
+    const uint8_t *r = tab_find(ko);
+    bool kept = r != NULL, ok_o = kept ? tab_to_arc(r, &o) : arc_table(&o, orig->path, orig->size), ok_m = false;
+    int shared = 0, lacks = 0;
+    if (ok_o && (ok_m = arc_table(&m, mod->path, mod->size)) && o.version == m.version)
+        for (int i = 0; i < o.n; i++) {
+            if (arc_find(&m, o.e[i].name, o.e[i].type)) shared++;
+            else lacks++;
+        }
+    bool partial = shared && lacks;
+    pthread_mutex_lock(&ck_lock);
+    ck_misses++, ck_tab_hits += kept;
+    if (ok_o && !kept) tab_store(ko, &o);
+    if (ok_o && ok_m) {
+        if (k_nnew == k_cnew) {
+            Known *nk = realloc(k_new, (k_cnew = k_cnew ? k_cnew * 2 : 4096) * sizeof *k_new);
+            if (nk) k_new = nk;
+            else k_cnew = k_nnew;
+        }
+        if (k_nnew < k_cnew) k_new[k_nnew++] = (Known){k, (uint8_t)partial};
+    }
+    pthread_mutex_unlock(&ck_lock);
+    arc_free(&o), arc_free(&m);
+    return partial;
+}
+
+static bool write_atomic(const char *path, const void *a, size_t alen, const void *b, size_t blen, const void *c,
+                         size_t clen) {
+    char tmp[256];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    bool ok = fwrite(a, 1, alen, f) == alen && (!blen || fwrite(b, 1, blen, f) == blen) &&
+              (!clen || fwrite(c, 1, clen, f) == clen);
+    ok = fclose(f) == 0 && ok;
+    remove(path);  // (Windows' rename doesn't replace)
+    if (ok) ok = rename(tmp, path) == 0;
+    if (!ok) remove(tmp);
+    return ok;
+}
+
+void arc_check_save(void) {
+    pthread_mutex_lock(&ck_lock);
+    if (ck_hits || ck_misses)
+        LOG("[romfs] archive checks: %zu remembered from earlier starts, %zu read (%zu of them with the game's table "
+            "remembered)\n", ck_hits, ck_misses, ck_tab_hits);
+    if (k_nnew || t_new_len) mkdir("cache", 0755);
+    if (k_nnew) {  // (this start's answers first, then the older ones up to CK_MAX)
+        size_t keep = k_nold, n = k_nnew + keep > CK_MAX ? (k_nnew < CK_MAX ? CK_MAX - k_nnew : 0) : keep;
+        uint8_t *buf = malloc((k_nnew + n) * 9 + 1);
+        if (buf) {
+            size_t p = 0;
+            for (size_t i = 0; i < k_nnew; i++) memcpy(buf + p, &k_new[i].key, 8), buf[p + 8] = k_new[i].partial, p += 9;
+            for (size_t i = 0; i < n; i++) memcpy(buf + p, &k_old[i].key, 8), buf[p + 8] = k_old[i].partial, p += 9;
+            write_atomic(CK_FILE, "ARCCHK01", 8, buf, p, NULL, 0);
+            free(buf);
+        }
+    }
+    if (t_new_len) {  // (this start's tables first, then the older ones while they fit TAB_MAX)
+        size_t old = t_old_len > 8 ? t_old_len - 8 : 0;
+        if (t_new_len + old > TAB_MAX) old = 0;
+        write_atomic(TAB_FILE, "ARCTAB01", 8, t_new, t_new_len, old ? t_old + 8 : NULL, old);
+    }
+    free(k_old), free(k_new), free(t_old), free(t_at), free(t_new);
+    k_old = k_new = NULL, t_old = t_new = NULL, t_at = NULL;
+    k_nold = k_nnew = k_cnew = t_old_len = t_nat = t_new_len = t_new_cap = 0;
+    ck_hits = ck_tab_hits = ck_misses = 0;
+    pthread_mutex_unlock(&ck_lock);
+}
+
+// arc_merge's cache name for orig = prev, from the sizes and times the scan found (fnv_file's key, without its stats):
+// one stat of the merged file instead of five, which on Android's FUSE storage are a round trip each. Its size in
+// *size. False: not merged on an earlier start (arc_merge makes it).
+static uint64_t fnv_known(uint64_t h, const ArcFile *f) {
+    long long v[2] = {(long long)f->size, (long long)f->mtime};  // (fnv_file's layout: the same key)
+    return fnv(fnv(h, f->path, strlen(f->path)), v, sizeof v);
+}
+bool arc_merge_cached(const ArcFile *orig, const ArcFile *mod, char *out, size_t outsz, uint64_t *size) {
+    uint64_t h = fnv(14695981039346656037ull, "2", 1);
+    h = fnv_known(fnv_known(fnv_known(h, orig), orig), mod);
+    snprintf(out, outsz, "cache/arcmerge/%016llx.arc", (unsigned long long)h);
+    struct stat st;
+    if (stat(out, &st) || st.st_size <= 0) return false;
+    *size = (uint64_t)st.st_size;
+    return true;
 }
 
 bool arc_merge(const char *orig, const char *prev, const char *mod, char *out, size_t outsz) {

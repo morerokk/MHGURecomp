@@ -25,6 +25,7 @@ typedef struct {
     char *name, *path;  // path: the host file
     char *orig;         // the game's own file, once a mod has replaced it
     uint64_t size, data_off;
+    int64_t mtime;      // (the scan's: with the size and path, what arc_partial_cached remembers a check by)
     uint32_t off;
     Dir *parent;
     char *rpath;        // path inside the RomFS
@@ -88,7 +89,7 @@ static Dir *scan(const char *path, const char *name, int depth) {
             if (c) add_dir(dir, c);
         } else if (S_ISREG(st.st_mode)) {
             File *f = calloc(1, sizeof *f);
-            f->name = strdup(e->d_name), f->path = p, f->size = (uint64_t)st.st_size;
+            f->name = strdup(e->d_name), f->path = p, f->size = (uint64_t)st.st_size, f->mtime = (int64_t)st.st_mtime;
             add_file(dir, f);
             if (atomic_load(&g_mods_phase) == MODS_READING) atomic_fetch_add(&g_mods_done, 1);
         } else {
@@ -109,7 +110,10 @@ static bool is_arc(const char *name) {
 // which remembers it after), against 0.05 ms once it has: 70 s for the HD mod's 7665 archives, one at a time. The
 // checks don't depend on each other, so they're all made ahead on a few threads (the scanner takes them in parallel:
 // ~10x with 16, worse again with 64), and merge() reads the answers. (Merging two mods' archives stays in order.)
-typedef struct { const char *orig; File *f; } Check;
+// The answers are also remembered between starts (arc_partial_cached, arcmerge.c): on Android every open and read of
+// shared storage is a round trip to another process (FUSE), and an HD mod's 7644 checks took 13.4 s at every start on
+// an AYN Thor. A start with the same mods now opens none of those archives.
+typedef struct { File *orig, *f; } Check;
 typedef struct { Check *c; int n, cap; atomic_int next; } Checks;
 
 static void find_checks(Dir *dst, Dir *src, Checks *cs) {  // (merge()'s matching: the archives it will ask about)
@@ -121,7 +125,7 @@ static void find_checks(Dir *dst, Dir *src, Checks *cs) {  // (merge()'s matchin
             if (strcasecmp(d->name, f->name)) continue;
             if (!d->orig) {
                 if (cs->n == cs->cap) cs->c = realloc(cs->c, sizeof *cs->c * (cs->cap = cs->cap ? cs->cap * 2 : 256));
-                cs->c[cs->n++] = (Check){d->path, f};
+                cs->c[cs->n++] = (Check){d, f};
             }
             break;
         }
@@ -134,7 +138,9 @@ static void find_checks(Dir *dst, Dir *src, Checks *cs) {  // (merge()'s matchin
 static void *check_thread(void *arg) {
     Checks *cs = arg;
     for (int i; (i = atomic_fetch_add(&cs->next, 1)) < cs->n;) {
-        cs->c[i].f->partial = arc_partial(cs->c[i].orig, cs->c[i].f->path) ? 1 : 2;
+        const File *o = cs->c[i].orig, *m = cs->c[i].f;
+        ArcFile ao = {o->path, o->size, o->mtime}, am = {m->path, m->size, m->mtime};
+        cs->c[i].f->partial = arc_partial_cached(&ao, &am) ? 1 : 2;
         atomic_fetch_add(&g_mods_done, 1);  // (its file's count: merge() doesn't add it again)
     }
     return NULL;
@@ -167,6 +173,18 @@ static int merge(Dir *dst, Dir *src) {
             // (two mods' archives: both's changes. One with only some of the game's entries: those over the rest)
             bool arc = is_arc(f->name);
             if (arc && !d->orig) g_arcs_compared++;
+            // (merged on an earlier start: its cache file, found with one stat - not arc_merge's five)
+            uint64_t msize;
+            ArcFile ao = {d->path, d->size, d->mtime}, am = {f->path, f->size, f->mtime};
+            if (arc && !d->orig && f->partial == 1 && arc_merge_cached(&ao, &am, merged, sizeof merged, &msize)) {
+                g_arcs_merged++;
+                d->orig = strdup(d->path);
+                free(d->path);
+                d->path = strdup(merged);
+                d->size = msize;
+                changed++;
+                continue;
+            }
             if (arc && (d->orig || (f->partial ? f->partial == 1 : arc_partial(d->path, f->path))) &&
                 arc_merge(d->orig ? d->orig : d->path, d->path, f->path, merged, sizeof merged)) {
                 struct stat st;
@@ -186,7 +204,7 @@ static int merge(Dir *dst, Dir *src) {
             d->size = f->size;
         } else {
             File *n = calloc(1, sizeof *n);
-            n->name = strdup(f->name), n->path = strdup(f->path), n->size = f->size;
+            n->name = strdup(f->name), n->path = strdup(f->path), n->size = f->size, n->mtime = f->mtime;
             add_file(dst, n);
         }
         changed++;
@@ -262,8 +280,10 @@ static char *rel_path(File *f) {
 }
 
 bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays) {
+    uint64_t ts = plat_now_ns();
     Dir *root = scan(base_dir, "", 0);
     if (!root) { LOG("[romfs] cannot read %s\n", base_dir); return false; }
+    LOG("[romfs] the game's files read in %.1f s\n", (plat_now_ns() - ts) / 1e9);  // (slow starts without mods: this)
     // The game looks its files up by their exact names, and some dump tools (yuzu's) spell the top folder NativeNX:
     // the image calls it nativeNX whatever its spelling on disk (issue #147; main.c's game_files_problem catches
     // wrong capitals further in)
@@ -292,6 +312,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         atomic_store(&g_mods_done, 0);
         atomic_store(&g_mods_phase, MODS_APPLYING);
     }
+    if (noverlays) arc_check_load();  // (the checks earlier starts made: arc_partial_cached)
     for (int i = 0; i < noverlays; i++) {
         if (!ov[i]) continue;
         LOG("[romfs] mod %s: %d files found in %.1f s, applying them\n", overlays[i], found[i], read_ns[i] / 1e9);
@@ -302,6 +323,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         LOG("[romfs] mod %s: %d files in %.1f s (%d archive(s) checked against the game's, %d merged)\n", overlays[i],
             n, (plat_now_ns() - t) / 1e9, g_arcs_compared, g_arcs_merged);
     }
+    if (noverlays) arc_check_save();
     atomic_store(&g_mods_phase, MODS_IDLE);
     uint64_t mods_ns = plat_now_ns() - t0;
     sort_tree(root);
