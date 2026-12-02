@@ -2004,6 +2004,20 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
    0 (or a shorter time) when the option is on: the jump and the loads then start at once. Seen in the Village (the
    area at 0x13800160 in those runs, aVillage); the Hub (aLobbyBase) presumably shares the class (quickhunt.c), not
    checked; nor whether anything (sound, the card's own animation) expects the 2.5 s.
+14. Open request, not started (issue #515, 2026-12-02; for when nothing more important is waiting): the game files as one
+   romfs.bin (the raw RomFS image, hactool / hactoolnet `--romfs=`) besides the romfs folder of 35,531 files. Aimed at
+   Android: copying that many small files over MTP or through ImportActivity's per-file SAF copy is slow, and one file
+   copies at full speed; the start-up folder scan (romfs_prescan) would go too. The image has the layout romfs.c already
+   builds, so with no mods romfs_read is a read of the .bin at the same offset. What it takes: romfs.c reads the .bin's
+   tables into its Dir/File tree, each File an offset in the .bin instead of a host path (read_file reads there; merge()
+   layers mods as now); the callers of romfs_host_path that open the game's file by path get an offset-in-the-.bin form
+   (movie.c's FFmpeg open: a custom AVIOContext; arcmerge.c's fopen of the game's own arc; prompts.c, textlayout.c,
+   presence.c; forge.c's plugin scan skips the base layer, hitsync.c only checks the file is there); main.c's checks take
+   the file count from the table (the capital-letters check isn't needed); Android's import and Game files folder accept
+   the file. Catches: it must be the 1.4.0 RomFS with the update applied (hactoolnet can do base + update; Ryujinx and
+   yuzu extract a folder), so a packer that writes a romfs.bin from a romfs folder would help (romfs.c builds the tables
+   already); FAT32 drives can't hold the ~13 GB file, so the folder stays supported; some dumpers write the section with
+   its hash levels, which needs recognising or a clear refusal. Held back as a risk to the loading every player uses.
 ## Build / run
 
 MSYS2 UCRT64 on PATH (`C:\msys64\ucrt64\bin;C:\msys64\usr\bin`):
