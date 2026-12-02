@@ -238,7 +238,8 @@ static int nscript = -1;
 static const char *const button_names[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
                                            "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
 
-// One step: BUTTON (or STICK_<dir> / RSTICK_<dir>) held from presented frame `start` for `len` frames.
+// One step: BUTTON (or STICK_<dir> / RSTICK_<dir>, with @<percent> for less than full tilt: STICK_UP@30) held from
+// presented frame `start` for `len` frames. A scripted stick is what the game gets: no dead zone of ours.
 static bool add_step(const char *name, uint64_t start, uint64_t len) {
     ScriptStep st = {start, len, 0, -1, 0, 0};
     const char *dir = NULL;
@@ -248,6 +249,8 @@ static bool add_step(const char *name, uint64_t start, uint64_t len) {
         // UP, DOWN, LEFT, RIGHT or a diagonal (UPLEFT, DOWNRIGHT...)
         int dx = strstr(dir, "LEFT") ? -1 : strstr(dir, "RIGHT") ? 1 : 0, dy = strstr(dir, "DOWN") ? -1 : strstr(dir, "UP") ? 1 : 0;
         int m = dx && dy ? 23170 : 32767;  // (diagonals: full deflection, not beyond the circle)
+        const char *at = strchr(dir, '@');
+        if (at) m = (int)((double)m * atof(at + 1) / 100.0);
         st.x = dx * m, st.y = dy * m;
     } else {
         int b = -1;
@@ -1379,6 +1382,25 @@ static void act_update(uint64_t b, uint64_t script_b, bool suppress) {
     input_act_stage(&s);
 }
 
+// A controller stick's dead zone ([Controls] Left/RightStickDeadzone, percent of a full tilt). The game itself ignores
+// either stick below about 39% tilt (a round dead zone, the same on both: measured 2026-12-02 with scripted tilts,
+// the hunter stands still at 39.0% and walks at 39.3%, diagonals too; the camera, 2026-10-23, turns from 40%). So the
+// stick is rescaled: below the setting it is centred, from there the tilt starts just past the game's dead zone and
+// reaches full tilt with the stick, so a smaller setting makes small tilts count and 39 is what the game had alone.
+// Round, not per axis: the old fixed dead zone (each axis below 9% dropped) pulled a slightly slanted stick onto the
+// nearest straight direction.
+#define GAME_STICK_DEADZONE 0.395f
+static void stick_deadzone(int *x, int *y, int percent) {
+    float fx = (float)*x / 32767.0f, fy = (float)*y / 32767.0f, d = (float)percent / 100.0f;
+    float m = sqrtf(fx * fx + fy * fy);
+    if (m <= d || m <= 0.0f) {
+        *x = *y = 0;
+        return;
+    }
+    float tilt = GAME_STICK_DEADZONE + (1.0f - GAME_STICK_DEADZONE) * ((m > 1.0f ? 1.0f : m) - d) / (1.0f - d);
+    *x = (int)lrintf(fx / m * tilt * 32767.0f), *y = (int)lrintf(fy / m * tilt * 32767.0f);
+}
+
 void host_input_update(void) {
     if (nscript < 0) script_parse();
     rumble_update();
@@ -1463,11 +1485,11 @@ void host_input_update(void) {
         overlay_face_positions(menu_positions);
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) b |= B(BTN_ZL);
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) b |= B(BTN_ZR);
-        // sticks: SDL's y is down; a small dead zone against drift
+        // sticks: SDL's y is down; the dead zones of the settings
         int ax[4] = {SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
                      SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)};
-        for (int i = 0; i < 4; i++)
-            if (ax[i] > -3000 && ax[i] < 3000) ax[i] = 0;
+        stick_deadzone(&ax[0], &ax[1], config_live_stick_deadzone(0));
+        stick_deadzone(&ax[2], &ax[3], config_live_stick_deadzone(1));
         lx += ax[0], ly += ax[1], rx += ax[2], ry += ax[3];
         static const char *dbg;  // (MHGU_PAD_DEBUG=1) every raw SDL controller change: finds a button that presses itself
         if (!dbg) dbg = getenv("MHGU_PAD_DEBUG") ? "1" : "";

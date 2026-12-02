@@ -398,6 +398,8 @@ bool equal(const Config &a, const Config &b) {
     SAME(fxaa);
     SAME(fxaa_mode);
     SAME(face_buttons);
+    SAME(stick_deadzone[0]);
+    SAME(stick_deadzone[1]);
     SAME(kbm_prompts);
     SAME(ldn_port);
     SAME(sync_small_monsters);
@@ -2087,6 +2089,8 @@ void reset_section() {
         break;
     case 2:
         c.face_buttons = f.face_buttons;
+        c.stick_deadzone[0] = f.stick_deadzone[0];
+        c.stick_deadzone[1] = f.stick_deadzone[1];
         c.background_input = f.background_input;
         c.kbm_prompts = f.kbm_prompts;
         c.menu_chord = f.menu_chord;
@@ -2701,6 +2705,10 @@ std::vector<Row> main_rows() {
     case 2:
         add_choice(r, "face", "Face buttons", c.face_buttons, {tr("Position"), tr("Label")},
                    [](int v) { c.face_buttons = v; }, ini("FaceButtons"));
+        number(r, "stick.left", "Left stick dead zone (%)", &c.stick_deadzone[0], (int)lo("LeftStickDeadzone"),
+               (int)hi("LeftStickDeadzone"), 1, ini("LeftStickDeadzone"));
+        number(r, "stick.right", "Right stick dead zone (%)", &c.stick_deadzone[1], (int)lo("RightStickDeadzone"),
+               (int)hi("RightStickDeadzone"), 1, ini("RightStickDeadzone"));
         add_bool(r, "background", "Background input", &c.background_input, ini("BackgroundInput"));
         add_bool(r, "kbm.prompts", "Keyboard button prompts", &c.kbm_prompts, ini("KeyboardPrompts"));
         add_choice(r, "combo", "Combo input window", c.combo_window, {tr("Lenient"), tr("Strict")},

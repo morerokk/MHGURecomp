@@ -108,6 +108,7 @@
     .jit = 1,                                                                                       \
     /* [Controls] */                                                                                \
     .face_buttons = FACE_POSITION,                                                                  \
+    .stick_deadzone = {39, 39},                                                                     \
     .menu_confirm = MENU_CONFIRM_ORIGINAL,                                                          \
     .background_input = 1,                                                                          \
     .kbm_prompts = 1,                                                                               \
@@ -403,6 +404,17 @@ static const char DEFAULT_INI[] =
     "; Position, Label\n"
     "; Default: Position\n"
     "FaceButtons = Position\n"
+    "\n"
+    "; How far the left stick (moving) has to be tilted before the game sees it, in percent of a full tilt. Lower lets\n"
+    "; small tilts count. Too low and a stick that doesn't rest exactly in the middle moves the hunter by itself\n"
+    "; Between 0 and 90\n"
+    "; Default: 39 (the game's own)\n"
+    "LeftStickDeadzone = 39\n"
+    "\n"
+    "; The same for the right stick (the camera)\n"
+    "; Between 0 and 90\n"
+    "; Default: 39 (the game's own)\n"
+    "RightStickDeadzone = 39\n"
     "\n"
     "; Confirm button in the settings menu (F1, or Minus + Plus on a controller). The game's own menus are unchanged.\n"
     "; Original, South (bottom button), East (right button)\n"
@@ -948,6 +960,8 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Performance", "JIT", jit, true),
     {"Controls", "FaceButtons", SET_CHOICE, F(face_buttons), 0, 0, 0, "Position|positional|nintendo,Label|labels|xbox",
      NULL, false, ERR_MISC},
+    {"Controls", "LeftStickDeadzone", SET_INT, F(stick_deadzone[0]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
+    {"Controls", "RightStickDeadzone", SET_INT, F(stick_deadzone[1]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
     {"Controls", "MenuConfirm", SET_CHOICE, F(menu_confirm), 0, 0, 0, "Original,South,East", NULL, false, ERR_CONFIRM},
     ON_OFF("Controls", "BackgroundInput", background_input, false),
     ON_OFF("Controls", "KeyboardPrompts", kbm_prompts, false),

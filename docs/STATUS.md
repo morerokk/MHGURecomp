@@ -1898,6 +1898,21 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   SDL 3.4.18. Checked: the game starts and loads libusb-1.0.dll and the new SDL3.dll; no Switch 2 controller here, so
   the controller itself is untested.
 
+## Stick dead zones: [Controls] LeftStickDeadzone / RightStickDeadzone (2026-12-02)
+
+- The game itself ignores either stick below about 39% tilt: a round dead zone, the same on both sticks (the camera
+  measured 2026-10-23; the left stick 2026-12-02 with scripted tilts in Bherna: the hunter stands at 39.0% and walks at
+  39.3%, diagonals the same, so the threshold is about 12800 of 32767). Before this the port added a fixed 9%-per-axis
+  dead zone under it, which mattered only as a pull onto the straight directions; the felt dead zone was the game's 39%.
+- Now each stick has a round dead zone of the settings (percent, 0-90, default 39 = the game's own, live at Save):
+  below it the stick is centred, from it the tilt is rescaled to start just past the game's dead zone (0.395) and
+  reach full tilt with the stick (host_input.c stick_deadzone). The old per-axis dead zone is gone. Keyboard movement,
+  the mouse's right stick and scripted sticks don't go through it (`STICK_UP@30` in MHGU_INPUT / the control file now
+  tilts a scripted stick 30%).
+- Checked with the control file's virtual pad, LeftStickDeadzone = 15: the hunter stands at 14% and walks at 16%, 30%
+  and full tilt. Not checked: a real controller, the right stick in a hunt (same function), menus (they see the
+  rescaled stick, so a stick direction counts at a smaller tilt when the setting is lowered).
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,
