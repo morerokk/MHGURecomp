@@ -1145,6 +1145,36 @@ static void test_sheathe_key(void) {
     act_use_profile(&p);
 }
 
+// ChordRXA: its own input, presses no button; a new press in a hunt with a weapon, out or away, asks once
+static void test_chord_rxa(void) {
+    const uint64_t K = 1ull << ACT_CHORD_RXA;
+    ActSheatheKey s;
+    ActProfile p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nChordRXA = pad:lshoulder\n");
+    act_use_profile(&p);
+    CHECK(p.dev[0].base[ACT_CHORD_RXA].set && act_find("chord rxa") == ACT_CHORD_RXA && !act_default_binding(ACT_CHORD_RXA, 0) &&
+          !act_default_binding(ACT_CHORD_RXA, 1), "parsed, no defaults");
+    CHECK(act_row_of(ACT_CHORD_RXA) == row_named("ChordRXA") && act_ew_bits(ACT_CHORD_RXA, false) == 0, "own row, no button");
+    CHECK(act_view(ACT_VIEW_MB1, 0, K, false) == 0 && act_view(ACT_VIEW_SHEATHED, 0, K, false) == 0, "presses nothing");
+    int yes[] = {ACT_VIEW_MB1, ACT_VIEW_SHEATHED};
+    for (int i = 0; i < 2; i++) {
+        memset(&s, 0, sizeof s);
+        CHECK(!act_chord_rxa(&s, yes[i], 0, 10), "nothing held");
+        CHECK(act_chord_rxa(&s, yes[i], K, 11) && act_chord_rxa(&s, yes[i], K, 11), "view %x: the press (twice in one update)", yes[i]);
+        CHECK(!act_chord_rxa(&s, yes[i], K, 12) && !act_chord_rxa(&s, yes[i], 0, 13) && act_chord_rxa(&s, yes[i], K, 14),
+              "held: once; released and pressed: again");
+    }
+    int no[] = {ACT_VIEW_HUNT_ANY, ACT_VIEW_MB1 | ACT_VIEW_BAR, ACT_VIEW_SHEATHED | ACT_VIEW_BAR, ACT_VIEW_TOWN, ACT_VIEW_MB2};
+    for (int i = 0; i < 5; i++) {
+        memset(&s, 0, sizeof s);
+        CHECK(!act_chord_rxa(&s, no[i], K, 20) && !act_chord_rxa(&s, ACT_VIEW_MB1, K, 21), "view %x: no, nor held on", no[i]);
+    }
+    char text[2048];
+    act_format(&p, text, sizeof text);
+    CHECK(strstr(text, "ChordRXA = pad:lshoulder"), "written: %s", text);
+    p = parse("[Actions]\nEnable=1\n");
+    act_use_profile(&p);
+}
+
 // The confirm key (ConfirmTargets): A is the roll unless the hunter stands by an interactable whose category is listed,
 // and there A confirms while the roll gives the bit up. Interact (the function key) works everywhere, and with the
 // weapon out nothing changes.
@@ -1282,6 +1312,7 @@ int main(void) {
     test_hunter_arts();
     test_sprint_sheathe();
     test_sheathe_key();
+    test_chord_rxa();
     test_confirm_target();
     test_rows();
     test_claim();

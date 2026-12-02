@@ -32,7 +32,8 @@ Every one of the pad's 16 buttons is an action in each of three contexts (50 act
 * **Hunt** (the gameplay view while a hunter plays): `AttackX` (X), `AttackA` (A, weapon out), `ChordXA` (X and A in one
   frame, no default), `Dodge` (B), `ItemUse` (Y), `Interact` (A, weapon away), `Dash` (the R-role: R, or ZR with the second
   Control Type), `FieldZR` (the other one of R / ZR), `FieldL`, `FieldZL`, `CrossUp/Down/Left/Right` (D-pad), `FieldL3`,
-  `FieldR3`, `Pause` (Plus), `Map` (Minus). Besides the buttons, with no default: `Sheathe` (below), `HunterArt1-3`.
+  `FieldR3`, `Pause` (Plus), `Map` (Minus). Besides the buttons, with no default: `Sheathe` and `ChordRXA` (below),
+  `HunterArt1-3`.
 * **Town / Hub** (the gameplay view while the town avatar plays): `TownInteract` (A), `TownCancel` (B), `TownX`, `TownY`,
   `TownRun` (the R-role), `TownZR`, `TownL`, `TownZL`, `TownUp/Down/Left/Right`, `TownL3`, `TownR3`, `TownPlus`, `TownMinus`.
 * **Menus** (the menu view, needs `ManageMenus=1`): `MenuConfirm` (A; also `Confirm`), `MenuCancel` (B; also `Cancel`),
@@ -172,6 +173,29 @@ tap's stance, as Sprint's (above), held or not: holding the stance stays on Y. Y
 with most weapons an item needs the weapon away, so a use-item press (or mashing it) puts it away first, as in the newer
 games. Checked in the game: a tap sheathes (Valor: as a Y tap), Y unchanged.
 
+**R + X + A on one input** (`ChordRXA = <input>`; in the settings its own row after *X + A together on one input*), no
+default. Asked for by a player: with the weapon away, X while moving draws into the moving attack (the Long Sword's
+overhead), and only R + X standing or R + X + A gives the other draw (the Long Sword's spirit draw, a shield weapon's
+guard), so moving it needed all three buttons at once. It presses no button: a new press in a hunt (weapon out or away,
+`ACT_VIEW_MB1` / `ACT_VIEW_SHEATHED`, the bar closed; not the Prowler) leaves in the player what the game's input update
+`f_47ca28` leaves in the update it reads R + X + A together, and nothing else:
+* `f_47ca28`'s two-button window resolves the three into bit `0x400` of the input bits `+0x1444` (`0x80` R + X, `0x40`
+  X + A, bit 0 a window running) and, in that update, holds logical keys `0xf`, `0x10`, `0x12`, `0x13` (`0x47d3a4`;
+  R + X gives only `0xf` / `0x10`, R held + X + A the same four). The class mappers run next and read the bit: the
+  Lance's raises its weapon key 2 (`0x13775ac`, Guild's charge `0010:003` in table T000), the Hammer's key `0xc`
+  (`0x136f48c`). The next update clears bits 1..12 (`0x47d524`).
+* `pl_input` (after `f_47ca28`, before the mapper) sets the bit and the four keys for that one update, as the buttons do:
+  a move that takes no input then lets it go. A window a real press opened is closed (left running, the bit would
+  stay another update). The press is noticed in the gameplay translator (`act_chord_rxa`, host-tested) and dropped where
+  a button press would be: the input wiped, quest state 5, the bar open.
+* R is not held, so nothing of R's own comes with it (with the weapon out a held R guards; sheathed and moving, it runs).
+Checked in the game (240 fps, `scratch-rxa` hidden-window rig, `MHGU_LOG_MOVES`), each against the real R + X + A:
+Long Sword (testsave/save_0, Valor) weapon away standing and moving `0010:021` both (X moving `0010:003`, R + X
+standing `0010:021`); Lance (the same save's box turned into Lances) away standing and moving `0020:007` both, Valor and
+Guild (the style byte poked to 0 in the Pub, `run_guild.sh`); Guild Lance weapon out: the charge `0010:003`, then the
+same updates as an 8-frame real press from the same spot (how long a charge runs varies between runs either way; R
+held through it guards, `0010:012`). Not checked: the Gunlance, the Hammer and the other weapons' R + X + A, online.
+
 Weapon classes for per-class overrides: GreatSword SnS Hammer Lance HBG LBG LongSword SwitchAxe Gunlance Bow DualBlades Horn
 InsectGlaive ChargeBlade Prowler.
 
@@ -307,7 +331,7 @@ internal state we cannot see from the translator. Sources: research docs `INPUTS
 | weapon B-actions (Lance guard, SA, IG, HBG / LBG cancel, Prowler commands) | B | weapon class + move | gate known (class `g_var`, move `act_st:act_no`) | a `WeaponB` action: virtual bit like `WeaponR` + the 15 mappers' B tests (`trig16 0x80`) |
 | dash / sprint | R-role | by caller of `f_85f93c` | **separable now** (`Dash`, `WeaponR` split) | - |
 | weapon R-action: guard, charge, aim | R-role | caller of `f_85f93c` | **separable now** (`WeaponR`); ~80 other callers (prompts / flags) still read the real R | classify the rest of the callers (P16) |
-| X+A chord (tackle / special), R+X, R+X+A | X+A / R+X(+A) | the engine's own two-bit test | `ChordXA` now; R+X, R+X+A not | two more chord actions delivering the bits in one frame |
+| X+A chord (tackle / special), R+X, R+X+A | X+A / R+X(+A) | the engine's own two-bit test | `ChordXA` and `ChordRXA` (sets the game's result, not the buttons) now; R+X not | an R+X action the same way (bit `0x80`, keys `0xf` / `0x10`) |
 | quick action / ammo / coating select | D-pad (RS by Control Type) | weapon class (HBG, LBG, Bow, Prowler read it in the mapper) | **separable now** as `CrossUp..Right` for all; not per use | per-use needs the mapper events (U-5) |
 | camera reset / lock-on, town L action | L-role | none seen | **separable now** (`FieldL`); lock-on vs reset not separable | event names (U-5) |
 | target camera ZL / ZR roles | ZL / ZR | none | **separable now** (`FieldZL/ZR`) | - |

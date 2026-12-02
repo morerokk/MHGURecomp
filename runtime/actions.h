@@ -51,6 +51,10 @@ typedef enum {
     ACT_OPEN_TALK,
     // a hunt: sheathe, apart from Y (no button: hle/input_view.c raises the game's sheathe keys)
     ACT_SHEATHE,
+    // a hunt: R + X + A as the game reads the three pressed together (no button: hle/input_view.c sets what the game's
+    // input update sets for them): with the weapon away the stationary draw (Long Sword spirit draw, a shield's guard)
+    // also while moving, with it out the Lance's charge and the like
+    ACT_CHORD_RXA,
     ACT_COUNT
 } ActId;
 // The contexts. An action belongs to one of the first three. For act_view a hunt is one of three: ACT_VIEW_MB1 with
@@ -275,6 +279,9 @@ bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t
 // The Sheathe action: true in the update of a new press with the weapon out (ACT_VIEW_MB1)
 typedef struct { uint64_t frame; bool held, ask; } ActSheatheKey;
 bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame);
+// ChordRXA: true in the update of a new press in a hunt, weapon out or away (ACT_VIEW_MB1 / ACT_VIEW_SHEATHED), the bar
+// closed
+bool act_chord_rxa(ActSheatheKey *s, int view, uint64_t active, uint64_t frame);
 
 // ---- the view (game thread)
 // The word the translator gets in a context after the actions: the buttons the context's actions own are replaced by

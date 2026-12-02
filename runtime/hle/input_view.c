@@ -96,6 +96,15 @@
 #define PL_WEAPON_INFO 0x13c4u    // *: the hunter's equipment info
 #define INFO_STYLE     0x4d9u     // u8 there: the hunting style, 0 Guild .. 5 Valor (the _m<style> archives; f_6d0788
 #define STYLE_VALOR    5u         // checks it is <= 5 and tells 2 / 3 apart; 5 on the Valor saves here)
+// ChordRXA (docs/GAME-ACTIONS.md). f_47ca28's two-button window resolves R + X + A pressed together into bit 0x400 of the
+// player's input bits (+0x1444; 0x80 is R + X, 0x40 X + A, bit 0 a window running) in one update, and in that update
+// holds logical keys 0xf, 0x10, 0x12 and 0x13 for it (0x47d3a4; R + X gives only 0xf and 0x10: 0x12 / 0x13 are what
+// make it R + X + A, also when R is held and X + A comes). The class mappers then read the bit: the Lance's raises its
+// charge key (0x13775ac), the Hammer's another (0x136f48c). The next update clears bits 1..12 (0x47d524).
+#define PL_INPUT_BITS  0x1444u
+#define BITS_WINDOW    0x1u
+#define BITS_RXA       0x400u
+static const uint8_t rxa_keys[] = {0xf, 0x10, 0x12, 0x13};
 
 // The callers of the R-role getter (return addresses; f_XXXXXX = main + 0x200000) that are the weapon's R-action
 // (guard, charge, aim, special), found with the PadRemap mod (getter log + play) and the research's P16: the
@@ -234,13 +243,30 @@ static void key_held(uint32_t pl, uint32_t key, bool on) {
 }
 static bool g_sheathe_wait;    // asking each update until a sheathe starts (after a move's recovery), while held
 static uint64_t g_sheathe_asked;  // the update the keys were last raised in (0: none)
+static uint64_t g_rxa_frame;   // frame of a pending ChordRXA press (0: none)
+// ChordRXA: what f_47ca28 leaves when it reads R + X + A, without the buttons: the bit for the mapper that runs next and
+// the four keys, for this one update (as the buttons: a move that takes no input now lets it go). A window a real press
+// opened is closed: left running it would keep the bit for another update. Dropped where a button press would be.
+static void chord_rxa(Cpu *c, uint32_t pl) {
+    bool fresh = g_frame - g_rxa_frame <= 1;
+    g_rxa_frame = 0;
+    if (!fresh || g_wiped == pl || g_bar) return;
+    uint32_t q = LD32(G_QUEST);
+    if (q && sane(LD32(q)) && call(c, FN_QUEST_STATE, LD32(q), 5, 0) == 1) return;
+    ST32(pl + PL_INPUT_BITS, (LD32(pl + PL_INPUT_BITS) & ~BITS_WINDOW) | BITS_RXA);
+    for (unsigned i = 0; i < sizeof rxa_keys; i++) key_held(pl, rxa_keys[i], true);
+    if (g_log)
+        LOG("[actions] f%llu R+X+A (weapon %s)\n", (unsigned long long)g_frame, LD8(pl + PL_DRAWN) ? "out" : "away");
+}
 // SprintSheathes and the Sheathe action: the sheathe keys a Y press gives, without Y (in Valor the stance, played out
 // as after a Y tap). Dropped where a button press would be: input wiped, quest state 5, weapon away, bar open.
 static void pl_input(Cpu *c) {
     uint32_t pl = c->r[0];
     fnhook_call_next(c, FN_PL_INPUT);
-    if (!g_on) g_sheathe_frame = 0, g_sheathe_wait = false, g_sheathe_asked = 0;  // (the layer off: no translator)
-    if ((!g_sheathe_frame && !g_sheathe_wait && !g_sheathe_asked) || pl != g_player || g_pl_frame != g_frame) return;
+    if (!g_on) g_sheathe_frame = 0, g_sheathe_wait = false, g_sheathe_asked = 0, g_rxa_frame = 0;  // (no translator)
+    if (pl != g_player || g_pl_frame != g_frame) return;
+    if (g_rxa_frame) chord_rxa(c, pl);
+    if (!g_sheathe_frame && !g_sheathe_wait && !g_sheathe_asked) return;
     bool blocked = g_wiped == pl || g_bar, drawn = LD8(pl + PL_DRAWN) != 0;
     if (!blocked) {
         uint32_t q = LD32(G_QUEST);
@@ -368,6 +394,8 @@ static void tr_view(Cpu *c, int view, int slot, uint32_t fn) {
         static ActSheatheKey key;
         if (act_sprint_sheathe(&sprint, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = false;
         if (act_sheathe_key(&key, view, active, g_frame)) g_sheathe_frame = g_frame, g_sheathe_by_key = true;
+        static ActSheatheKey rxa;  // (ChordRXA: pl_input sets what the game does for it)
+        if (act_chord_rxa(&rxa, view, active, g_frame)) g_rxa_frame = g_frame;
         g_sheathe_held = view != ACT_VIEW_TOWN && (active >> (g_sheathe_by_key ? ACT_SHEATHE : ACT_DASH) & 1);    }
     g_in[slot] = in, g_out[slot] = out;
     c->r[1] = out;

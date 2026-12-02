@@ -113,10 +113,11 @@ static const ActDef defs[ACT_COUNT] = {
     [ACT_ART2] = {"HunterArt2", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 2", ""},
     [ACT_ART3] = {"HunterArt3", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 3", ""},
     [ACT_SHEATHE] = {"Sheathe", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Sheathe weapon", ""},
+    [ACT_CHORD_RXA] = {"ChordRXA", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "R + X + A together on one input", ""},
 };
 // The order a controls screen lists them in
 static const int order[] = {
-    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_SHEATHE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
+    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_CHORD_RXA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_SHEATHE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
     ACT_ITEMBAR_RIGHT, ACT_ITEMBAR_LEFT, ACT_FIELD_ZL, ACT_CROSS_UP, ACT_CROSS_DOWN, ACT_CROSS_LEFT, ACT_CROSS_RIGHT, ACT_FIELD_L3, ACT_FIELD_R3, ACT_PAUSE,
     ACT_MAP, ACT_ART1, ACT_ART2, ACT_ART3,
     ACT_MENU_CONFIRM, ACT_MENU_CANCEL, ACT_MENU_X, ACT_MENU_Y, ACT_MENU_UP, ACT_MENU_DOWN, ACT_MENU_LEFT, ACT_MENU_RIGHT,
@@ -812,6 +813,15 @@ bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame
     }
     return s->ask;
 }
+bool act_chord_rxa(ActSheatheKey *s, int view, uint64_t active, uint64_t frame) {
+    bool held = prof_on && (active >> ACT_CHORD_RXA & 1);
+    if (frame != s->frame) {  // (a hunter with a weapon: not the Prowler or no hunter, ACT_VIEW_HUNT_ANY; nor the bar's)
+        s->frame = frame;
+        s->ask = held && !s->held && (view == ACT_VIEW_MB1 || view == ACT_VIEW_SHEATHED);
+        s->held = held;
+    }
+    return s->ask;
+}
 bool act_target_log(void) { return prof_on && prof.target_log; }
 void act_format_targets(uint64_t mask, char *buf, size_t size) {
     if (!size) return;
@@ -968,6 +978,7 @@ static const ActRow rows[] = {
     {"AttackX", "Attack X / draw weapon (X)", 0, ACT_ATTACK_X, {ACT_TOWN_X, -1, -1}},
     {"AttackA", "Attack A, weapon out (A)", 0, ACT_ATTACK_A, {-1, -1, -1}},
     {"ChordXA", "X + A together on one input", 0, ACT_CHORD_XA, {-1, -1, -1}},
+    {"ChordRXA", "R + X + A together on one input", 0, ACT_CHORD_RXA, {-1, -1, -1}},
     {"Dodge", "Dodge / roll (B)", 0, ACT_DODGE, {-1, -1, -1}},
     {"Crouch", "Crouch, standing still (B)", 0, ACT_CROUCH, {-1, -1, -1}},
     {"ItemBarRight", "Item bar: next item, L held (A)", 0, ACT_ITEMBAR_RIGHT, {-1, -1, -1}},
