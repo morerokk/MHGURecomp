@@ -3644,6 +3644,27 @@ static VkDescriptorBufferInfo zero_buffer(uint64_t size) {
     return (VkDescriptorBufferInfo){s.buf, s.off, size};
 }
 
+// The HUD's pieces are placed at half units of its 1280x720 layout (the Hunters for Hire icon at x 645.5, its figure at
+// 693.5), with whole-unit sizes. At 1080 lines a unit is 1.5 pixels, so their edges fall a quarter pixel from the pixel
+// centres; at 2160 (resolution scaling, or a 2160 window) it is 3, and every such edge runs through a pixel centre. That
+// pixel is drawn with the texture coordinate of the edge itself, and rounding takes the atlas texel beside the piece:
+// #506, a dark line down the Hire icon in the World Map's travel menu and down Meownster Hunters' backdrop, more with HD
+// texture mods (filtered). On such a pixel grid the piece is moved half a pixel, its edges onto pixel borders.
+// Returns whether m changed.
+static bool ui_edge_nudge(float *m) {
+    if (m[3] != 0.0f || m[7] != 0.0f || m[15] != 1.0f || !(fabsf(m[14]) <= 180.0f)) return false;  // (a 2D HUD layer's)
+    float f[2] = {(float)pass_w / 1280.0f, (float)pass_h / 720.0f};  // pixels per unit, sideways and down
+    bool moved = false;
+    for (int a = 0; a < 2; a++) {
+        float s0 = f[a] * m[a], s1 = f[a] * m[4 + a], o = f[a] * m[12 + a];  // (its axes and origin in pixels)
+        if (fabsf(s0 - roundf(s0)) > 0.001f || fabsf(s1 - roundf(s1)) > 0.001f) continue;  // (whole-unit edges off the grid)
+        if (fabsf(o - floorf(o) - 0.5f) > 0.01f) continue;
+        m[12 + a] += 0.5f / f[a];
+        moved = true;
+    }
+    return moved;
+}
+
 // Constant buffer k of a stage: 0 the driver's (storage buffer table, compute group counts), 1 the compiler constants
 // stored after the shader code, 3.. the game's bound uniform buffers. Copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
@@ -3937,6 +3958,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 m[1] *= sy; m[5] *= sy; m[9] *= sy;
                 m[12] = new_pos_x;
                 m[13] = new_pos_y;
+                ui_edge_nudge(m);
 
                 VkSpan sp = vk_transient_copy(G2H((uint32_t)r.addr), size, 256);  // (all of it, the matrix changed)
                 memcpy(sp.ptr, m, 64);
@@ -3954,6 +3976,15 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 }
                 return ubo_span(sp, size);
             }
+        }
+    }
+    if (screen_pass && !st.ds[0] && size >= 64) {
+        float m[16];
+        memcpy(m, G2H((uint32_t)r.addr), 64);
+        if (ui_edge_nudge(m)) {
+            VkSpan sp = vk_transient_copy(G2H((uint32_t)r.addr), size, 256);
+            memcpy(sp.ptr, m, 64);
+            return ubo_span(sp, size);
         }
     }
     return ubo_span(guest_copy(r.addr, size), size);
