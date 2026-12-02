@@ -18,6 +18,12 @@ bool settings_panel_mouse(int button); // Choosing a keybind: takes the mouse bu
 extern "C" {
 #endif
 bool settings_panel_pad_capture(void); // Choosing a controller input for a game action: the host gives the next press.
+// A connected controller as the settings menu lists it: its [Controls] Controller value, its name (numbered when
+// several have it) and whether it is the one in use (runtime/host_input.c).
+typedef struct { char value[160], label[96]; bool in_use; } HostPad;
+int host_input_controllers(HostPad *out, int max); // (runtime/host_input.c) The controllers connected now (any thread).
+bool settings_panel_controller_capture(void); // Choosing the controller: the host gives the next controller pressed.
+void settings_panel_controller(const char *value); // That controller's value (host event thread, C).
 int host_input_last_device(void); // (runtime/host_input.c) 0 the controller, 1 keyboard and mouse: the last one a button was pressed on.
 int host_input_sw_sources(int btn, int dev, int *out, int max); // What Tier 0 reads for a Switch button (dev 0 controller, 1 keyboard).
 int host_input_held(int *out, int max); // (runtime/host_input.c) The inputs down now (scancodes, KEY_MOUSE + button, ACT_PAD + button): the drawing lights them.

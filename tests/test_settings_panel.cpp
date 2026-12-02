@@ -26,6 +26,7 @@ extern "C" bool ui_action_failed(void) { return false; }
 extern "C" int host_input_last_device(void) { return 0; }
 extern "C" int host_input_sw_sources(int, int, int *, int) { return 0; }
 extern "C" int host_input_held(int *, int) { return 0; }
+extern "C" int host_input_controllers(HostPad *, int) { return 0; }
 extern "C" bool input_view_dash_zr(void) { return false; }
 extern "C" void input_view_apply(void) {}  // (the game side of the action layer: nothing to hook here)
 static int import_requested;
@@ -295,7 +296,7 @@ int main() {
     selected("fps");
     assert(!settings_panel_dirty() && opened);
     tab();
-    selected("face");
+    selected("controller");
     // The Keybinds submenu: a key chosen for B, then a mouse button as its second; the recomp's own keys refused
     press(ImGuiKey_Home);
     down_to("keybinds");
@@ -391,7 +392,7 @@ int main() {
     tab();
     selected("port");
     press(ImGuiKey_GamepadL1);
-    selected("face");
+    selected("controller");
     tab();
     tab();
     selected("code.join");  // (the Friends tab: Session code is disabled without a hub)

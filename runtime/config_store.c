@@ -54,6 +54,9 @@ static SDL_AtomicInt live_vsync = {1};
 // [Controls]
 static SDL_AtomicInt live_face;
 static SDL_AtomicInt live_stick_deadzone[2] = {{39}, {39}};
+static SDL_SpinLock live_controller_lock;  // [Controls] Controller (runtime/host_input.c)
+static char live_controller[sizeof saved.controller] = "Auto";
+static int live_controller_gen;
 static SDL_AtomicInt live_kbm_prompts;
 static SDL_AtomicInt live_menu_confirm;
 static SDL_AtomicInt live_background = {1};
@@ -127,6 +130,12 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->face_buttons != saved.face_buttons) SDL_SetAtomicInt(&live_face, c->face_buttons);
     for (int i = 0; i < 2; i++)
         if (all || c->stick_deadzone[i] != saved.stick_deadzone[i]) SDL_SetAtomicInt(&live_stick_deadzone[i], c->stick_deadzone[i]);
+    if (all || strcmp(c->controller, saved.controller)) {
+        SDL_LockSpinlock(&live_controller_lock);
+        SDL_strlcpy(live_controller, c->controller, sizeof live_controller);
+        live_controller_gen++;
+        SDL_UnlockSpinlock(&live_controller_lock);
+    }
     if (all || c->kbm_prompts != saved.kbm_prompts) SDL_SetAtomicInt(&live_kbm_prompts, c->kbm_prompts);
     if (all || c->menu_confirm != saved.menu_confirm) SDL_SetAtomicInt(&live_menu_confirm, c->menu_confirm);
     if (all || c->background_input != saved.background_input) SDL_SetAtomicInt(&live_background, c->background_input);
@@ -240,6 +249,13 @@ int config_live_vsync(void) { return SDL_GetAtomicInt(&live_vsync); }
 int config_live_menu_confirm(void) { return SDL_GetAtomicInt(&live_menu_confirm); }
 int config_live_face_buttons(void) { return SDL_GetAtomicInt(&live_face); }
 int config_live_stick_deadzone(int stick) { return SDL_GetAtomicInt(&live_stick_deadzone[stick != 0]); }
+int config_live_controller(char *buf, size_t size) {
+    SDL_LockSpinlock(&live_controller_lock);
+    SDL_strlcpy(buf, live_controller, size);
+    int gen = live_controller_gen;
+    SDL_UnlockSpinlock(&live_controller_lock);
+    return gen;
+}
 int config_live_kbm_prompts(void) { return SDL_GetAtomicInt(&live_kbm_prompts); }
 int config_live_background_input(void) { return SDL_GetAtomicInt(&live_background); }
 // [Dual Screen] (nvn/vulkan/second_display*.c): kept here so the settings menu needs nothing of the renderer

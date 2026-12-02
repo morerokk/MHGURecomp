@@ -538,12 +538,13 @@ static void control_poll(void) {
             if (!strcmp(cmd, "vpad")) {  // vpad: attach an SDL virtual controller (tests: picking the controller)
                 static SDL_Joystick *vpads[4];
                 static int nv;
-                if (!strcmp(arg, "") && nv < 4) {
+                if ((!strcmp(arg, "") || !strcmp(arg, "same")) && nv < 4) {  // ("vpad same": one just like the first)
+                    bool same = !strcmp(arg, "same");
                     SDL_VirtualJoystickDesc d;
                     SDL_INIT_INTERFACE(&d);
                     d.type = SDL_JOYSTICK_TYPE_GAMEPAD, d.naxes = SDL_GAMEPAD_AXIS_COUNT, d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-                    d.name = nv ? "Virtual pad 2" : "Virtual pad 1";
-                    d.vendor_id = 0x1234, d.product_id = (Uint16)(nv + 1);  // (SDL names it by its mapping: one per id)
+                    d.name = nv && !same ? "Virtual pad 2" : "Virtual pad 1";
+                    d.vendor_id = 0x1234, d.product_id = (Uint16)(same ? 1 : nv + 1);  // (SDL names it by its mapping: one per id)
                     SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
                     vpads[nv] = id ? SDL_OpenJoystick(id) : NULL;
                     LOG("[control] vpad %d: %s\n", nv, vpads[nv] ? "attached" : SDL_GetError());
@@ -722,6 +723,113 @@ static void control_poll(void) {
 // into it, or Steam Input's virtual controller beside the real one). SDL calls other devices a gamepad as well (a
 // Steam Controller's puck, an analog keyboard's mouse interface), which would read as stuck buttons and sticks: so
 // every device and every change is logged, and MHGU_PAD=<part of the name, case-insensitive> says which one to use.
+// [Controls] Controller picks one of them for this window (two copies of the game on one computer, a controller
+// each): only that one is read, its presses alone make it the one in use, and while it isn't connected none is. Each
+// controller's value is "<vendor>:<product> <key> <name>", the key from what tells two of one model apart after a
+// restart: s<hash> its serial number (most Bluetooth and HIDAPI controllers: PlayStation, Switch), else p<hash> its
+// device path (the USB port it is in), else n<k> the k-th open of that model (in the order they were connected).
+// Only vendor:product and key are compared: the name is for people (and for the menu's row of one not connected).
+static char pick[160];   // the value chosen, "" for Auto
+static int pick_gen = -1;
+static bool pick_swallow;  // a press chose the controller in the settings menu: it is no press in the menu
+static uint32_t fnv1a(const char *s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+    return h;
+}
+static void pad_value(SDL_Gamepad *p, char *out, size_t size) {
+    SDL_JoystickID id = SDL_GetGamepadID(p);
+    Uint16 vid = SDL_GetGamepadVendor(p), pid = SDL_GetGamepadProduct(p);
+    const char *serial = SDL_GetGamepadSerial(p), *path = SDL_GetGamepadPath(p), *name = SDL_GetGamepadName(p);
+    char key[16];
+    if (serial && *serial) snprintf(key, sizeof key, "s%08x", fnv1a(serial));
+    else if (path && *path) snprintf(key, sizeof key, "p%08x", fnv1a(path));
+    else {
+        int k = 1;
+        for (int i = 0; i < npads; i++) {
+            SDL_Gamepad *o = pads[i].pad;
+            const char *os = SDL_GetGamepadSerial(o), *op = SDL_GetGamepadPath(o), *on = SDL_GetGamepadName(o);
+            if (o != p && SDL_GetGamepadID(o) < id && SDL_GetGamepadVendor(o) == vid && SDL_GetGamepadProduct(o) == pid &&
+                !(os && *os) && !(op && *op) && !strcmp(on ? on : "", name ? name : ""))
+                k++;
+        }
+        snprintf(key, sizeof key, "n%d", k);
+    }
+    int n = snprintf(out, size, "%04x:%04x %s %s", vid, pid, key, name && *name ? name : "Controller");
+    for (int i = 0; i < n && i < (int)size; i++)
+        if (strchr(";#\r\n", out[i])) out[i] = ' ';  // (one line of the ini, no comment)
+}
+static size_t controller_id_len(const char *v) {  // "<vendor>:<product> <key>": up to the second space
+    const char *s = strchr(v, ' '), *t = s ? strchr(s + 1, ' ') : NULL;
+    return t ? (size_t)(t - v) : strlen(v);
+}
+static bool same_controller(const char *a, const char *b) {
+    size_t n = controller_id_len(a);
+    return n == controller_id_len(b) && !strncmp(a, b, n);
+}
+static bool pad_usable(SDL_Gamepad *p) {
+    if (!*pick) return true;
+    char v[160];
+    pad_value(p, v, sizeof v);
+    return same_controller(v, pick);
+}
+
+// What the settings menu lists (host_input_controllers): rebuilt here as controllers come and go, read on its thread
+static SDL_SpinLock pads_lock;
+static HostPad pads_listed[MAX_PADS];
+static int npads_listed;
+static void pads_publish(void) {
+    HostPad list[MAX_PADS];
+    int n = 0;
+    for (int i = 0; i < npads; i++, n++) {
+        pad_value(pads[i].pad, list[n].value, sizeof list[n].value);
+        const char *name = SDL_GetGamepadName(pads[i].pad);
+        int same = 0, before = 0;
+        for (int j = 0; j < npads; j++) {
+            const char *o = SDL_GetGamepadName(pads[j].pad);
+            if (strcmp(o ? o : "", name ? name : "")) continue;
+            same++;
+            if (SDL_GetGamepadID(pads[j].pad) < SDL_GetGamepadID(pads[i].pad)) before++;
+        }
+        if (same > 1) snprintf(list[n].label, sizeof list[n].label, "%s (%d)", name ? name : "Controller", before + 1);
+        else snprintf(list[n].label, sizeof list[n].label, "%s", name ? name : "Controller");
+        list[n].in_use = pads[i].pad == pad;
+    }
+    SDL_LockSpinlock(&pads_lock);
+    memcpy(pads_listed, list, sizeof list);
+    npads_listed = n;
+    SDL_UnlockSpinlock(&pads_lock);
+}
+int host_input_controllers(HostPad *out, int max) {
+    SDL_LockSpinlock(&pads_lock);
+    int n = npads_listed < max ? npads_listed : max;
+    memcpy(out, pads_listed, sizeof *out * (size_t)n);
+    SDL_UnlockSpinlock(&pads_lock);
+    return n;
+}
+
+static void log_pad(SDL_JoystickID id, const char *tag);
+// The setting's value now (it changes at the settings menu's Save): the controller in use follows it
+static void pick_refresh(void) {
+    static char buf[160];
+    int gen = config_live_controller(buf, sizeof buf);
+    if (gen == pick_gen) return;
+    pick_gen = gen;
+    snprintf(pick, sizeof pick, "%s", SDL_strcasecmp(buf, "Auto") ? buf : "");
+    if (!*pick) {
+        LOG("[input] controller: any (Auto)\n");
+        if (!pad && npads) pad = pads[0].pad, log_pad(SDL_GetGamepadID(pad), "gamepad in use");
+    } else {
+        SDL_Gamepad *was = pad;
+        pad = NULL;
+        for (int i = 0; i < npads && !pad; i++)
+            if (pad_usable(pads[i].pad)) pad = pads[i].pad;
+        LOG("[input] controller: only %s%s\n", pick, pad ? "" : " (not connected: no controller in use until it is)");
+        if (pad && pad != was) log_pad(SDL_GetGamepadID(pad), "gamepad in use (the one chosen in the settings)");
+    }
+    pads_publish();
+}
+
 static bool pad_matches(SDL_JoystickID id) {
     const char *sel = getenv("MHGU_PAD");
     if (!sel || !*sel) return true;
@@ -757,17 +865,40 @@ static void open_pad(SDL_JoystickID id) {
     SDL_Gamepad *p = SDL_OpenGamepad(id);
     if (!p) { LOG("[input] gamepad %u failed to open: %s\n", (unsigned)id, SDL_GetError()); return; }
     pads[npads].pad = p, pads[npads++].opened_ns = plat_now_ns();
-    if (!pad) pad = p, log_pad(id, "gamepad in use");
+    pick_refresh();
+    if (*pick) {
+        char v[160];
+        pad_value(p, v, sizeof v);
+        LOG("[input] gamepad %s: %s\n", pad_usable(p) ? "is the one chosen in the settings" : "is not the one chosen in the settings", v);
+        if (pad_usable(p) && pad != p) pad = p, log_pad(id, "gamepad in use (the one chosen in the settings)");
+    } else if (!pad) pad = p, log_pad(id, "gamepad in use");
     else log_pad(id, "gamepad open too (a button pressed on it makes it the one in use)");
+    pads_publish();
 }
 
-// A button pressed on another open controller: that one is read from now on. Not in the first half second after it
-// opened (a device whose buttons read as held sends their presses then, and would take over at startup).
+// A button pressed on another open controller: that one is read from now on (with a controller chosen in the
+// settings, only that one). Not in the first half second after it opened (a device whose buttons read as held sends
+// their presses then, and would take over at startup). While the settings menu waits for a press to choose the
+// controller, any controller's press is that choice.
 static void pad_pressed(SDL_JoystickID id) {
     int i = find_pad(id);
-    if (i < 0 || pads[i].pad == pad || plat_now_ns() - pads[i].opened_ns < 500000000ull) return;
+    if (i < 0 || plat_now_ns() - pads[i].opened_ns < 500000000ull) return;
+    if (settings_panel_controller_capture()) {
+        char v[160];
+        pad_value(pads[i].pad, v, sizeof v);
+        settings_panel_controller(v);
+        pick_swallow = true;
+        LOG("[input] chosen in the settings menu: %s\n", v);
+        return;
+    }
+    if (pads[i].pad == pad || !pad_usable(pads[i].pad)) return;
     pad = pads[i].pad;
     log_pad(id, "gamepad in use (a button pressed on it)");
+    pads_publish();
+}
+static bool pad_id_usable(SDL_JoystickID id) {
+    int i = find_pad(id);
+    return i >= 0 && pad_usable(pads[i].pad);
 }
 
 static void close_pad(SDL_JoystickID id) {
@@ -778,10 +909,14 @@ static void close_pad(SDL_JoystickID id) {
     LOG("[input] gamepad removed%s: %s\n", was ? " (it was in use)" : "", name ? name : "?");
     SDL_CloseGamepad(pads[i].pad);
     pads[i] = pads[--npads];
-    if (was) {
+    if (was && *pick) {
+        pad = NULL;
+        LOG("[input] the controller chosen in the settings is gone: none in use until it is back\n");
+    } else if (was) {
         pad = npads ? pads[0].pad : NULL;
         if (pad) log_pad(SDL_GetGamepadID(pad), "gamepad in use");
     }
+    pads_publish();
 }
 
 static void pick_pad(void) {  // over every controller SDL sees now: those MHGU_PAD allows (all without it), first in use
@@ -933,8 +1068,12 @@ static bool touch_mouse(const SDL_Event *e) {
 }
 void host_input_event(const SDL_Event *e) {
     bool touch = touch_mouse(e), mouse_on = config_live_mouse_input();
-    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_last_dev = 0, pad_pressed(e->gbutton.which), menu_ptr_idle();
-    else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e->gaxis.value > 16000 || e->gaxis.value < -16000)) menu_ptr_idle();
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        pad_pressed(e->gbutton.which);
+        if (pad_id_usable(e->gbutton.which)) g_last_dev = 0, menu_ptr_idle();  // (not another window's controller)
+    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e->gaxis.value > 16000 || e->gaxis.value < -16000) &&
+               pad_id_usable(e->gaxis.which))
+        menu_ptr_idle();
     else if ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) || (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && !touch && mouse_on))
         g_last_dev = 1;  // (a tap is no keyboard and mouse: the controller's prompts stay)
     if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) {
@@ -1417,6 +1556,7 @@ void host_input_update(void) {
         }
     }
     control_poll();
+    pick_refresh();
     quickhunt_poll();  // (debug, MHGU_QUICKHUNT: runtime/hle/quickhunt.c)
     textinput_update();
     uint64_t b = 0;
@@ -1548,9 +1688,10 @@ void host_input_update(void) {
                         b & B(BTN_LEFT), b & B(BTN_RIGHT), b & B(BTN_L), b & B(BTN_R), b & B(BTN_PLUS),
                         b & B(BTN_MINUS), clamp_axis(lx) / 32767.0f, clamp_axis(ly) / 32767.0f};
         static bool swallow;  // the button chosen stays down for a while: it is not a press in the menu either
-        bool choosing = settings_panel_pad_capture();
-        int chosen = pad_capture_poll(choosing);
+        bool choosing = settings_panel_pad_capture() || settings_panel_controller_capture();
+        int chosen = pad_capture_poll(settings_panel_pad_capture());
         if (chosen) settings_panel_pad(chosen), swallow = true;
+        if (pick_swallow) pick_swallow = false, swallow = true;
         else if (swallow && !pad_any_held()) swallow = false;
         if (choosing || swallow) memset(&p, 0, sizeof p);
         overlay_pad(&p);

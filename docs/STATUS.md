@@ -1913,6 +1913,27 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   and full tilt. Not checked: a real controller, the right stick in a hunt (same function), menus (they see the
   rescaled stick, so a stick direction counts at a smaller tilt when the setting is lowered).
 
+## Controller picker: [Controls] Controller (2026-12-02)
+
+- Asked for by players running two copies of the game on one computer (separate install folders, so separate inis),
+  a controller each: every copy opened every controller and followed the one a button was last pressed on, and with
+  BackgroundInput both windows took both controllers. MHGU_PAD (part of the name, or vendor:product) can't tell two of
+  one model apart.
+- Controls tab, first row: Automatic (as before, the default), each connected controller (two of one name numbered
+  "(1)", "(2)" in the order they connected), the saved one marked "(not connected)" while it isn't, and "Press a button
+  on it": the next press on any controller (View::PadPick; Esc / Cancel leaves it) picks that one, the press swallowed.
+  Live at Save. With one chosen only it is read: other controllers' presses neither take over nor count as the
+  controller being used (prompts, menu pointer), and while it isn't connected none is read (keyboard and F1 still work).
+- Value: "<vendor>:<product> <key> <name>" (host_input.c pad_value), compared on vendor:product and key: s<hash> of the
+  serial number (most Bluetooth / HIDAPI controllers), else p<hash> of the device path (stays while it is in the same
+  USB port), else n<k>, the k-th of that model and name in connection order. No fallback to "the same model": with two
+  of one model that would take the other window's controller. MHGU_PAD still decides which controllers are opened.
+- Steam Input's virtual controllers have no serial: they are told apart by path or order.
+- Tested with two identical SDL virtual controllers (control file `vpad` + `vpad same`, new): the menu lists both,
+  "Press a button on it" with the second picked "1234:0001 n2", after Save the first one's stick and buttons do nothing
+  and the second moves the hunter; after a restart the first is "not the one chosen" and the second is matched again.
+  Not tested: real controllers (serial / path keys), two game windows at once, unplugging the chosen one.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,
