@@ -478,6 +478,7 @@ class Module:
             out.append('}')
             return out
         out.append(f'    FN_ENTER({hx(entry)});')
+        out.append('    RET_FROM();')
 
         def jump(t):
             if entry <= t < end:
@@ -534,7 +535,12 @@ class Module:
         elif k == 'blr':
             body = f'{ins.code} c->r[14] = {hx(a + 4)}; rt_dispatch(c);'
         elif k == 'ret':
-            body = f'{ins.code} return;' if ins.code else 'return;'
+            # (the return goes back to the host caller whatever was popped: RET_CHECK logs a pc / lr that is not the
+            # one the function was called with, the stack under it overwritten - runtime/cpu.h)
+            if ins.code:
+                body = f'{ins.code} RET_CHECK(c->pc, {hx(a)}); return;'
+            else:
+                body = f'RET_CHECK(c->r[14], {hx(a)}); return;'
         elif k == 'br':
             jt = tables.get(a)
             if jt == 'all':

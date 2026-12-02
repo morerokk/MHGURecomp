@@ -488,6 +488,32 @@ void rt_fatal_trace(void) {
     _exit(code);
 }
 
+// A recompiled function returned through a pc / lr that is not the one it was called with (RET_CHECK, cpu.h): what it
+// popped was overwritten on the stack, or its sp was off. It still returns to its caller, as before; the line names
+// the function at the earliest point the damage shows (the crash comes later, elsewhere). Once per return site, at
+// most RET_LINES lines.
+#define RET_LINES 24
+void rt_bad_return(Cpu *c, uint32_t at, uint32_t to, uint32_t want) {
+    static uint32_t seen[RET_LINES];
+    static int nseen;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    bool dup = false;
+    for (int i = 0; i < nseen; i++) dup |= seen[i] == at;
+    bool log = !dup && nseen < RET_LINES;
+    if (log) seen[nseen++] = at;
+    bool last = log && nseen == RET_LINES;
+    pthread_mutex_unlock(&lock);
+    if (!log) return;
+    uint32_t next, fn = dispatch_function_at(at, &next);
+    char callers[160];
+    kernel_stack_callers(c->r[13], callers, sizeof callers);
+    LOG("[stack] f_%x returns at %x to %08x, called with lr %08x: its saved registers on the stack were overwritten "
+        "(sp %08x; r4-r11 %x %x %x %x %x %x %x %x; callers%s)%s\n", fn, at, to, want, c->r[13], c->r[4], c->r[5],
+        c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[11], callers[0] ? callers : " ?",
+        last ? " (no more of these lines)" : "");
+}
+
 void rt_udf(Cpu *c, uint32_t pc) {
     (void)c;
     rt_blame(rt_blame_guest(pc, EXIT_CRASH_RECOMP));
