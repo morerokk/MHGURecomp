@@ -93,11 +93,14 @@ int fnhook_enter(struct Cpu *c, uint32_t addr);
 // Return check (tools/gen.py): a recompiled function returns to its host caller whatever it pops into pc, so saved
 // registers trampled on the guest stack (or an sp left off by a callee) come back as wrong r4-r11 at the right place,
 // and the game falls over later, far from the cause (the console would have jumped to the bad pc there and then).
-// RET_FROM keeps the lr the function was called with; RET_CHECK compares the pc / lr it returns through with it, and
-// rt_bad_return logs the first ones (dispatch.c).
-void rt_bad_return(struct Cpu *c, uint32_t at, uint32_t to, uint32_t want) __attribute__((cold, noinline));
-#define RET_FROM() __attribute__((unused)) const uint32_t lr0_ = c->r[14]
-#define RET_CHECK(to, at) do { if (__builtin_expect((to) != lr0_, 0)) rt_bad_return(c, at, to, lr0_); } while (0)
+// RET_FROM keeps the lr and sp the function was called with; RET_CHECK compares the pc / lr it returns through, and
+// the sp it leaves (AAPCS: the caller's again), with them, and rt_bad_return logs the first ones (dispatch.c). An sp
+// left low by n bytes: a callee pushed and never popped them (its frame abandoned), the trampled registers' cause.
+void rt_bad_return(struct Cpu *c, uint32_t at, uint32_t to, uint32_t want, uint32_t sp0) __attribute__((cold, noinline));
+#define RET_FROM() __attribute__((unused)) const uint32_t lr0_ = c->r[14], sp0_ = c->r[13]
+#define RET_CHECK(to, at) do {                                                                                  \
+        if (__builtin_expect(((to) != lr0_) | (c->r[13] != sp0_), 0)) rt_bad_return(c, at, to, lr0_, sp0_); \
+    } while (0)
 
 // ---- exclusive monitor (emulated with compare-and-swap on the value the exclusive load saw)
 #define EXCL(N, T)                                                                         \

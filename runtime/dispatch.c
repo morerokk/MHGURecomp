@@ -493,7 +493,7 @@ void rt_fatal_trace(void) {
 // the function at the earliest point the damage shows (the crash comes later, elsewhere). Once per return site, at
 // most RET_LINES lines.
 #define RET_LINES 24
-void rt_bad_return(Cpu *c, uint32_t at, uint32_t to, uint32_t want) {
+void rt_bad_return(Cpu *c, uint32_t at, uint32_t to, uint32_t want, uint32_t sp0) {
     static uint32_t seen[RET_LINES];
     static int nseen;
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -508,9 +508,13 @@ void rt_bad_return(Cpu *c, uint32_t at, uint32_t to, uint32_t want) {
     uint32_t next, fn = dispatch_function_at(at, &next);
     char callers[160];
     kernel_stack_callers(c->r[13], callers, sizeof callers);
-    LOG("[stack] f_%x returns at %x to %08x, called with lr %08x: its saved registers on the stack were overwritten "
-        "(sp %08x; r4-r11 %x %x %x %x %x %x %x %x; callers%s)%s\n", fn, at, to, want, c->r[13], c->r[4], c->r[5],
-        c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[11], callers[0] ? callers : " ?",
+    int32_t off = (int32_t)(c->r[13] - sp0);
+    char spnote[64] = "";
+    if (off) snprintf(spnote, sizeof spnote, ", sp %s0x%x off the caller's", off < 0 ? "-" : "+", off < 0 ? -off : off);
+    LOG("[stack] f_%x returns at %x to %08x, called with lr %08x%s: %s (sp %08x; r4-r11 %x %x %x %x %x %x %x %x; "
+        "callers%s)%s\n", fn, at, to, want, spnote,
+        off ? "a callee left the stack pointer moved (its frame never popped)" : "its saved registers on the stack were overwritten",
+        c->r[13], c->r[4], c->r[5], c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[11], callers[0] ? callers : " ?",
         last ? " (no more of these lines)" : "");
 }
 
