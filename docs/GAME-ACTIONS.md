@@ -578,10 +578,13 @@ smithy, equipment box, item box, shop, map, options: hover there is unknown (the
 * Both views are live at once: in a hunt the menu view still reads its own actions (a button moved in the hunt keeps its
   menu meaning until the menu action is moved too; `MenuPlus` / `MenuMinus` follow `Pause` / `Map` for that reason).
 * The sticks are not actions (moving, the camera; the keyboard's are `[Keybinds]`), nor the item bar's keys.
-* The weapon-out flag was checked with the Hammer only; the Prowler is treated as "either" without having been run.
+* The weapon-out flag was checked with the Hammer only; the Prowler is treated as "either" by the views. Its drawn byte stays
+  0, so the R hold timer (f_47e774) counts it as weapon out by class: the boomerang's aim (A held, then R) is the mapper's
+  R-held-past-18-frames test at 0x13e47d8 and read Dash's R while the mapper wanted WeaponR (#499). Checked with a Prowler
+  save: split with WeaponR on ZR, on R, split off; Dash alone does not aim.
 * The weapon R-action callers outside the 15 classes' range and the nine sites above (the other 80-odd callers of the
   getter, mostly hint and flag queries) keep the real role bit: a weapon-move test hiding in one of them would still follow
-  Dash. The Prowler's classes are in the range but it was not run.
+  Dash. The Prowler's mapper callers are in the range; only its boomerang aim was run.
 * The shared Interact input: a weapon whose A with the weapon away starts a weapon move (a draw attack) starts it during the
   first updates of the press (A is what is tried first) and is then not rolled over; the gate reads the hunter's action
   fields, so a hunter that changes action for another reason at that moment (stopping from a run) counts as interacting.
