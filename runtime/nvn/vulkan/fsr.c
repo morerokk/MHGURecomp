@@ -9,7 +9,12 @@
 // gamma) that the game presents.
 //  - H is learnt each frame: the first texture the last draw before a present sampled (P is the presented texture).
 //  - The start of the HUD: the first draw into H that is not a post pass (a draw of <= 6 vertices that samples a
-//    render target other than H), or else the draw into a window texture that samples H. There, before that draw:
+//    render target other than H) nor late 3D, or else the draw into a window texture that samples H. Late 3D: draws
+//    into H that test the scene's depth target (>= 16 depth-writing draws this frame) before any 2D draw into H, the
+//    game's translucent pass after its post passes (Astalos's wing membranes, Glavenus quests' 7b4c0100). They sample
+//    the post-processed picture at FragCoord / the render size (their uniform buffer), so they belong to the scene:
+//    drawn on the output-size stand-in they read it 1.7x off at Balanced (the wings showed the screen shrunk towards
+//    its top-left corner) and lost the scene's depth. There, before that draw:
 //      scene frame (D had >= 16 depth-writing draws this frame and the main camera was captured): prep (D -> R32F
 //        depth, camera motion vectors from it and the current / previous camera: fsr_prep below), then FSR with H as
 //        its colour input, into H' (H's stand-in at the output size);
@@ -1123,7 +1128,7 @@ static FfxVkPortableImage ffx_image(TexBackend *b, VkImageUsageFlags usage) {
 static NvnTexture *g_h;                        // the full-screen image (learnt at the presents)
 static NvnTexture *last_target, *last_src;     // the frame's last draw: its target, the first texture it sampled
 static bool frame_open, redirect, frame_fsr;   // a draw seen since the present; from the start of the HUD on; FSR ran
-static uint32_t h_draws;                       // draws into H so far (post passes)
+static uint32_t h_draws, h_late;               // draws into H so far: post passes, late 3D (see the top)
 static struct { NvnTexture *t; uint32_t n; } depths[4];
 static NvnTexture *mask_first;                 // the first render-size colour target drawn with depth (frame_mask)
 static struct { NvnTexture *t; uint32_t n; } colors[4];  // depth-writing draws per render-size colour target
@@ -1145,7 +1150,7 @@ static uint64_t last_dispatch_ns, frame_id;
 // per-second log (MHGU_FSR_LOG)
 static uint32_t n_fsr, n_scaled, n_none, n_match, n_nomatch, n_reset, lag_hist[4], n_objv_frames, n_react_frames;
 static uint64_t log_t0;
-static char why_last[96];
+static char why_last[128];
 
 static bool is_rt(NvnTexture *t) { return t && t->backend && ((TexBackend *)t->backend)->gpu_owned; }
 
@@ -1371,6 +1376,12 @@ static NvnTexture *scene_depth(uint32_t *draws) {
     return best >= 0 ? depths[best].t : NULL;
 }
 
+// The depth-writing draws into depth target t so far this frame (0: none, or not a render-size target).
+static uint32_t scene_depth_draws(NvnTexture *t) {
+    for (int i = 0; t && i < 4; i++) if (depths[i].t == t) return depths[i].n;
+    return 0;
+}
+
 // The camera capture of this frame (see the top).
 static bool frame_camera(CamRecord *c) {
     if (matched_seq && camjit_get(matched_seq, c)) return true;
@@ -1466,7 +1477,7 @@ static void frame_begin(void) {
     menu_cams_late = menu_cams;
     menu_2d = false, menu_2d_scene = menu_models = menu_cams = 0;
     redirect = frame_fsr = false;
-    h_draws = 0;
+    h_draws = h_late = 0;
     memset(depths, 0, sizeof depths);
     matched_seq = 0;
     match_tries = 0;
@@ -1703,7 +1714,9 @@ static void hud_start(const char *why) {
         vkCmdClearDepthStencilImage(vk_cmd(), b->image, VK_IMAGE_LAYOUT_GENERAL, &far, 1, &rg);
         vk_full_barrier(vk_cmd());
     }
-    if (logging) snprintf(why_last, sizeof why_last, "%s, %u post draws before it, depth draws %u", why, h_draws, dn);
+    if (logging)
+        snprintf(why_last, sizeof why_last, "%s, %u post draws and %u late 3D draws before it, depth draws %u", why, h_draws,
+                 h_late, dn);
 }
 
 void vk_fsr_draw(const FsrDraw *d) {
@@ -1733,6 +1746,7 @@ void vk_fsr_draw(const FsrDraw *d) {
         bool reads_rt = false;
         for (int i = 0; i < d->ntex; i++) reads_rt |= d->tex[i] != g_h && is_rt(d->tex[i]);
         if (post && reads_rt) { h_draws++; return; }
+        if (!menu_2d && d->depth_test && scene_depth_draws(d->depth) >= 16) { h_late++; return; }  // (late 3D, see the top)
         if (!menu_2d) menu_2d = true, scene_depth(&menu_2d_scene);
         bool late = menu_models_late || menu_cams_late;  // (menus: their models first)
         if (late && (menu_models < menu_models_late || menu_cams < menu_cams_late || d->depth_write)) return;
