@@ -141,11 +141,17 @@ static int menu_ptr_hover = MENUPTR_NONE;  // the row the pointer was last over
 static bool menu_ptr_anchored;  // (not live) the pointer was seen at menu_ptr_ax/ay: it is live once it moves away from there
 static float menu_ptr_ax, menu_ptr_ay;
 #define MENU_PTR_WAKE_PX 8.0f
+// A left click held in such a menu is A held, as on a controller: Confirm repeats where the game repeats it (crafting
+// from the Combo List) and the Reward Boxes' Hold A sends the items one after another (hle/rewardbox.c). menu_lmb_down:
+// the left button went down on a cell (or as a click that is Confirm) and is still down; menu_a_hold: its Confirm was
+// pressed, so A stays down until the button is let go (a click let go before its cell is selected is the short press)
+static bool menu_lmb_down, menu_a_hold;
 static void menu_ptr_idle(void) { menu_ptr_live = menu_ptr_anchored = false, menu_ptr_hover = MENUPTR_NONE; }
 static bool menu_ptr_geometry(SDL_Window *w, float *left, float *top, float *sx, float *sy);
 static float mouse_dx, mouse_dy;  // counts moved since the last update
 // (tests: the control file's "mousemove <x> <y> <ms>", a mouse moving at that many counts a second, captured or not)
 static float test_vx, test_vy;
+static float test_btn_x, test_btn_y;  // (tests: where the control file's last "menuat" put the pointer, for "mousebtn")
 static uint64_t test_until;
 // (tests: the control file's "ptr <x> <y> [down]" / "ptr off": a pointer in the 1280x720 UI space, [Actions] Pointer=1)
 static struct { int x, y; bool down, valid; } test_ptr;
@@ -615,6 +621,7 @@ static void control_poll(void) {
                 if (!strcmp(cmd, "menuat") && !menu_ptr_geometry(ui_window(), &left, &top, &sx, &sy)) continue;
                 float wx = left + (float)atof(arg) * sx, wy = top + (float)atof(arg2) * sy;
                 SDL_Event m = {0};
+                test_btn_x = wx, test_btn_y = wy;
                 m.motion.type = SDL_EVENT_MOUSE_MOTION, m.motion.x = wx, m.motion.y = wy, m.motion.xrel = 1;
                 SDL_PushEvent(&m);
                 if (btn > 0) {
@@ -629,8 +636,9 @@ static void control_poll(void) {
                 continue;
             }
             if (!strcmp(cmd, "mousebtn")) {  // mousebtn <1-5> <0|1>: that mouse button pressed / released (tests: SDL's own event)
-                SDL_Event b = {0};
+                SDL_Event b = {0};                   // where the last menuat put the pointer (a held click on a menu's cell)
                 int down = atoi(arg2);
+                b.button.x = test_btn_x, b.button.y = test_btn_y;
                 b.button.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, b.button.button = (Uint8)atoi(arg);
                 b.button.down = down != 0, b.button.clicks = 1;
                 SDL_PushEvent(&b);
@@ -1037,13 +1045,13 @@ static void menu_ptr_click(int btn, float mx, float my, int clicks) {
     if (btn != SDL_BUTTON_LEFT) return;
     if (menu_ptr_slider(mx, my, clicks > 0 ? clicks : 1)) return;
     int hit = menu_ptr_hit(mx, my);
-    if (hit >= 0) menuptr_select_at(hit, true, menu_ptr_gx, menu_ptr_gy);
+    if (hit >= 0) menuptr_select_at(hit, true, menu_ptr_gx, menu_ptr_gy), menu_lmb_down = true;
     else if (hit == MENUPTR_PAGE_LEFT) host_input_press("LEFT", 12);
     else if (hit == MENUPTR_PAGE_RIGHT) host_input_press("RIGHT", 12);
     // (a screen of a hunt's menu with no known cells - an option being changed in Options, Quest Info..., a "how many?"
     // count or a message waiting for Confirm: the click is Confirm there, as a right click is Cancel; a click beside a
     // known menu's rows still does nothing)
-    else if (!menuptr_open() || menuptr_click_confirms()) host_input_press("A", 12);
+    else if (!menuptr_open() || menuptr_click_confirms()) host_input_press("A", 12), menu_lmb_down = menu_a_hold = true;
 }
 static void menu_ptr_wheel(int n) {  // (n > 0 up: a menu of pages turns to the previous one; else the row above)
     if (menuptr_slider_open()) return menuptr_slider_step(n > 0 ? 1 : -1);  // (Skin Tone: a tone a notch)
@@ -1167,7 +1175,7 @@ void host_input_event(const SDL_Event *e) {
         if (btn < 1 || btn > SDL_BUTTON_X2) break;
         if (!e->button.down) {
             mouse_held &= ~(1u << btn);
-            if (btn == SDL_BUTTON_LEFT) menu_ptr_drag = false;
+            if (btn == SDL_BUTTON_LEFT) menu_ptr_drag = menu_lmb_down = menu_a_hold = false;
         } else if (!mouse_on || host_input_mouse_free()) {
             break;  // ([Mouse] MouseInput = Off; a mod's free pointer: the click is the mod's only)
         } else if (menu_ptr && !mouse_captured) {
@@ -1185,6 +1193,7 @@ void host_input_event(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         memset(keys, 0, sizeof keys);
         mouse_held = 0, mouse_grab = false, mouse_released = true;
+        menu_lmb_down = menu_a_hold = false;
         config_window_focus(false);  // ([Audio] MuteInBackground)
         if (config_editable().mute_in_background) LOG("[input] window in the background: sound muted\n");
         break;
@@ -1543,7 +1552,10 @@ static void stick_deadzone(int *x, int *y, int percent) {
 void host_input_update(void) {
     if (nscript < 0) script_parse();
     rumble_update();
-    if (menuptr_take_confirm()) host_input_press("A", 12);  // (a menu's row clicked and now selected)
+    if (menuptr_take_confirm()) {  // (a menu's row clicked and now selected; held on: A held with it)
+        host_input_press("A", 12);
+        menu_a_hold = menu_lmb_down;
+    }
     {   // (a menu that runs its cursor only on a press: a short Down makes it run, and the jump or page goes with it; one
         // whose cursor never runs - a prompt: a step toward the cell, given time to show before the next)
         static uint64_t nudged, wait_ns = 60000000ull;
@@ -1665,6 +1677,7 @@ void host_input_update(void) {
         if (st->stick == 0) lx = st->x, ly = st->y;
         if (st->stick == 1) rx = st->x, ry = st->y;
     }
+    if (menu_a_hold) b |= B(BTN_A), script_b |= B(BTN_A);  // (a menu's left click held: no key behind it, as a press)
 
     // A controller can reach host settings without needing a keyboard.
     static bool settings_chord;

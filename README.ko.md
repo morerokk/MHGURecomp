@@ -314,7 +314,7 @@ Escape, Insert, F1, F7~F12는 리컴프가 사용하므로 지정할 수 없습�
 - `[Village Quests]`: `VillageQuestsInHub` (기본값 On), `HubHP` (기본값 1.6: 집회소에서 수주한 마을 퀘스트는
   몬스터 체력과 부위 내구도에 먼저 이 값을 곱한 뒤 `[Monster HP]` 배율을 곱합니다)
 - `[Quest Rewards]`: `HoldASend` (기본값 On: 퀘스트가 끝날 때 보상 상자의 '아이템 박스로 보내기' 화면에서 A를 길게
-  누르면 아이템을 하나씩 연달아 박스로 보냅니다)
+  누르면 아이템을 하나씩 연달아 박스로 보냅니다. 아이루 상인과 냥터 헌터즈의 상자에서도 마찬가지입니다)
 - `[Discord]`: `RichPresence` (기본값 On: Discord 프로필에 현재 위치, 수렵 중인 몬스터와 맵, 집회소나 퀘스트의
   인원수가 표시됩니다. 같은 컴퓨터에서 Discord가 실행 중이어야 합니다), `ShowHunter`
   (기본값 On: 헌터 이름, HR, 무기 종류도 표시)

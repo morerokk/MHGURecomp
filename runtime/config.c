@@ -654,7 +654,7 @@ static const char DEFAULT_INI[] =
     "HubHP = 1.5\n"
     "\n"
     "[Quest Rewards]\n"
-    "; At the end of a quest, press and hold A on the Reward Box (Send to the Item Box option) to rapidly send items one-by-one, similar to World/Rise/Wilds.\n"
+    "; At the end of a quest, press and hold A on the Reward Box (Send to the Item Box option) to rapidly send items one-by-one, similar to World/Rise/Wilds. The same on the Palico Trader's and the Meownster Hunters' boxes.\n"
     "; Default: On\n"
     "HoldASend = On\n"
     "\n"
