@@ -7,6 +7,9 @@
 
 // Builds the image from base_dir and the given overlay folders (later ones win; files they add are added).
 bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays);
+// The files in the game's romfs folder (main.c's check that it's complete; 0: not readable), from a scan that
+// romfs_open then takes as it is when its base_dir is the same path: the folder is listed once at a start.
+int romfs_prescan(const char *romfs_dir);
 uint64_t romfs_size(void);
 // While romfs_open layers mods (any thread; the loading indicator): their files found so far (total 0, the folders
 // still being read), or applied of total. False otherwise.

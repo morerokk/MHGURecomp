@@ -63,6 +63,14 @@ bool plat_user_dir(char *buf, size_t size);
 // The files in a folder and its subfolders, 0 if it can't be read (main.c: whether the player's romfs is complete;
 // the system's own listing, not a stat per file: ~80 ms for the game's 35531 on Windows).
 int plat_count_files(const char *dir);
+// One folder's entries (not "." or ".."), each with what romfs.c's scan needs: its kind (a link counts as what it
+// points at), size and time of change (seconds since 1970, as stat's st_mtime). Windows has them in the listing
+// itself (no file opened: a stat per file opened every one, slow on a cold start); elsewhere a stat on the folder's
+// own descriptor (fstatat: one lookup, not the whole path's every part, which on Android's FUSE storage are round
+// trips). False: the folder couldn't be read. Safe from several threads at once.
+enum { PLAT_ENT_OTHER = 0, PLAT_ENT_FILE, PLAT_ENT_DIR };
+typedef void (*PlatListFn)(const char *name, int kind, uint64_t size, int64_t mtime, void *arg);
+bool plat_list_dir(const char *dir, PlatListFn fn, void *arg);
 // A folder the player named (UTF-8, as the settings file has it), created if missing, as a path the runtime's file
 // functions can open: Windows' narrow ones take the ANSI code page, so one it can't spell becomes its 8.3 short form.
 bool plat_use_folder(const char *utf8, char *buf, size_t size);

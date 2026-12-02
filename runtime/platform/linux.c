@@ -217,7 +217,7 @@ static void ww_init(void) {
     // Menu's lower half as a UI texture sheet, some players only: a quad drawn with old vertex data, which the vertex
     // cache reuses while the tracking says its pages weren't written. Write protection by page table bit can be lost
     // on older kernels when a page is moved or swapped out (compaction, zram: phones with little RAM do both all the
-    // time), and the writes after it go unseen; mprotect protects whole mappings and survives that (gu-native's way).
+    // time), and the writes after it go unseen; mprotect protects whole mappings and survives that.
     if (!force_sync) { g_ww = -10; return; }
 #endif
     uint64_t want = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
@@ -1028,6 +1028,29 @@ static int count_files(const char *dir, int depth) {
     return n;
 }
 int plat_count_files(const char *dir) { return count_files(dir, 0); }
+
+bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *dd = fd >= 0 ? fdopendir(fd) : NULL;
+    if (!dd) {
+        if (fd >= 0) close(fd);
+        return false;
+    }
+    struct dirent *e;
+    while ((e = readdir(dd))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (e->d_type == DT_DIR) {  // (a folder: nothing else wanted of it)
+            fn(e->d_name, PLAT_ENT_DIR, 0, 0, arg);
+            continue;
+        }
+        struct stat st;  // (a file, a link, a file system without types: stat says, following a link)
+        if (fstatat(dirfd(dd), e->d_name, &st, 0) != 0) continue;
+        fn(e->d_name, S_ISDIR(st.st_mode) ? PLAT_ENT_DIR : S_ISREG(st.st_mode) ? PLAT_ENT_FILE : PLAT_ENT_OTHER,
+           (uint64_t)st.st_size, (int64_t)st.st_mtime, arg);
+    }
+    closedir(dd);
+    return true;
+}
 
 void plat_error_box(const char *msg) {
     fprintf(stderr, "\n*** %s\n", msg);

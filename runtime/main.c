@@ -17,6 +17,7 @@
 #include "engine_module.h"
 #include "app_actions.h"
 #include "net/discord.h"
+#include "romfs.h"
 #ifdef __ANDROID__
 #include <SDL3/SDL_main.h>  // (main becomes SDL_main, which SDL's Java activity calls in libmain.so)
 #endif
@@ -192,7 +193,8 @@ static bool game_files_problem(const char *data, char *msg, size_t size) {
     // merged has 35531; the margin is for dump tools that leave out a few. MHGU_ROMFS_ANY=1 skips the check.
     char romfs[1200];
     snprintf(romfs, sizeof romfs, "%s/romfs", data);
-    int nfiles = getenv("MHGU_ROMFS_ANY") ? -1 : plat_count_files(romfs);
+    // (romfs_prescan: the scan romfs_open then takes as it is, so the folder is listed once at a start)
+    int nfiles = getenv("MHGU_ROMFS_ANY") ? -1 : romfs_prescan(romfs);
     // (spelled out, not stat: Linux's would miss a NativeNX folder, which romfs.c takes as nativeNX)
     char spelled[600];
     int case_check = spelled_on_disk(romfs, "nativeNX/system/app_shader/AppShaderPackage.mfx", true, spelled, sizeof spelled);

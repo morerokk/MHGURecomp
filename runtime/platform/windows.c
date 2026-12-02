@@ -258,6 +258,36 @@ static int count_files(const char *dir, int depth) {
 }
 int plat_count_files(const char *dir) { return count_files(dir, 0); }
 
+bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
+    char pat[MAX_PATH * 2];
+    if (snprintf(pat, sizeof pat, "%s\\*", dir) >= (int)sizeof pat) return false;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileExA(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        const char *n = fd.cFileName;
+        if (!strcmp(n, ".") || !strcmp(n, "..")) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {  // (a link or junction: what it points at, as stat)
+            char p[MAX_PATH * 2];
+            struct stat st;
+            if (snprintf(p, sizeof p, "%s\\%s", dir, n) >= (int)sizeof p || stat(p, &st) != 0) continue;
+            fn(n, S_ISDIR(st.st_mode) ? PLAT_ENT_DIR : S_ISREG(st.st_mode) ? PLAT_ENT_FILE : PLAT_ENT_OTHER,
+               (uint64_t)st.st_size, (int64_t)st.st_mtime, arg);
+            continue;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            fn(n, PLAT_ENT_DIR, 0, 0, arg);
+            continue;
+        }
+        // (the time as stat gives it: UTC seconds since 1970, from 100 ns ticks since 1601)
+        ULARGE_INTEGER t = {.LowPart = fd.ftLastWriteTime.dwLowDateTime, .HighPart = fd.ftLastWriteTime.dwHighDateTime};
+        int64_t mtime = (int64_t)((t.QuadPart - 116444736000000000ull) / 10000000ull);
+        fn(n, PLAT_ENT_FILE, (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow, mtime, arg);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return true;
+}
+
 void plat_error_box(const char *msg) { MessageBoxA(NULL, msg, "MHGU Recomp", MB_OK | MB_ICONERROR); }
 
 void plat_fatal_notice(void) {

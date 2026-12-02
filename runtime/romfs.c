@@ -38,6 +38,7 @@ struct Dir {
     File **files;
     int ndirs, nfiles, cdirs, cfiles;
     uint32_t off;
+    bool gone;  // (scan) it couldn't be listed: left out once the scan is over
 };
 
 static int by_name_dir(const void *a, const void *b) { return strcmp((*(Dir *const *)a)->name, (*(Dir *const *)b)->name); }
@@ -69,35 +70,146 @@ bool romfs_mods_progress(int *done, int *total) {
     return true;
 }
 
-static Dir *scan(const char *path, const char *name, int depth) {
-    if (depth > 32) return NULL;
-    DIR *dd = opendir(path);
-    if (!dd) return NULL;
-    Dir *dir = calloc(1, sizeof *dir);
-    dir->name = strdup(name);
-    struct dirent *e;
-    while ((e = readdir(dd))) {
-        if (e->d_name[0] == '.') continue;
-        size_t n = strlen(path) + strlen(e->d_name) + 2;
-        char *p = malloc(n);
-        snprintf(p, n, "%s/%s", path, e->d_name);
-        struct stat st;
-        if (stat(p, &st) != 0) { free(p); continue; }
-        if (S_ISDIR(st.st_mode)) {
-            Dir *c = scan(p, e->d_name, depth + 1);
-            free(p);
-            if (c) add_dir(dir, c);
-        } else if (S_ISREG(st.st_mode)) {
-            File *f = calloc(1, sizeof *f);
-            f->name = strdup(e->d_name), f->path = p, f->size = (uint64_t)st.st_size, f->mtime = (int64_t)st.st_mtime;
-            add_file(dir, f);
-            if (atomic_load(&g_mods_phase) == MODS_READING) atomic_fetch_add(&g_mods_done, 1);
-        } else {
-            free(p);
-        }
+// ---- the folder tree, read by several threads at once. One folder walked at a time used to list it and stat each
+// file by its whole path: on Android's shared storage each of those is a round trip to the system's FUSE daemon,
+// which answers several at once, and on a Windows start whose files nothing had touched yet each stat opened its
+// file (7.4 s for the game's 35,531 here). A job is one folder: its worker lists it (plat_list_dir: the sizes and
+// times from the listing on Windows, fstatat on the folder elsewhere) and adds its files and folders (each a new job)
+// to that folder's own lists, so no two threads touch one Dir. A folder that can't be listed is left out at the end,
+// as one walk at a time left it out, and so is one deeper than 32. sort_tree orders the entries by name afterwards.
+//   MHGU_SCAN_THREADS=<n>  (tests) how many threads list the folders, 1 to 32 (default 8; 1: one folder at a time)
+#define SCAN_THREADS 8
+static int scan_threads(void) {
+    static int n;
+    if (!n) {
+        const char *e = getenv("MHGU_SCAN_THREADS");
+        n = !e ? SCAN_THREADS : atoi(e) <= 1 ? 1 : atoi(e) > 32 ? 32 : atoi(e);
     }
-    closedir(dd);
-    return dir;
+    return n;
+}
+typedef struct ScanJob { Dir *dir; char *path; int depth; struct ScanJob *next; } ScanJob;
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    ScanJob *head;
+    int busy;  // (folders being listed: they may still add jobs)
+} ScanQueue;
+typedef struct { ScanQueue *q; ScanJob *j; } ScanAt;
+
+static void scan_push(ScanQueue *q, Dir *dir, char *path, int depth) {
+    ScanJob *j = malloc(sizeof *j);
+    j->dir = dir, j->path = path, j->depth = depth;
+    pthread_mutex_lock(&q->lock);
+    j->next = q->head, q->head = j;
+    pthread_cond_signal(&q->cond);
+    pthread_mutex_unlock(&q->lock);
+}
+
+static char *join(const char *dir, const char *name) {
+    size_t n = strlen(dir) + strlen(name) + 2;
+    char *p = malloc(n);
+    snprintf(p, n, "%s/%s", dir, name);
+    return p;
+}
+
+static void scan_entry(const char *name, int kind, uint64_t size, int64_t mtime, void *arg) {
+    ScanAt *at = arg;
+    if (name[0] == '.') return;
+    if (kind == PLAT_ENT_DIR) {
+        if (at->j->depth + 1 > 32) return;
+        Dir *c = calloc(1, sizeof *c);
+        c->name = strdup(name);
+        add_dir(at->j->dir, c);
+        scan_push(at->q, c, join(at->j->path, name), at->j->depth + 1);
+    } else if (kind == PLAT_ENT_FILE) {
+        File *f = calloc(1, sizeof *f);
+        f->name = strdup(name), f->path = join(at->j->path, name), f->size = size, f->mtime = mtime;
+        add_file(at->j->dir, f);
+        if (atomic_load(&g_mods_phase) == MODS_READING) atomic_fetch_add(&g_mods_done, 1);
+    }
+}
+
+static void *scan_worker(void *arg) {
+    ScanQueue *q = arg;
+    for (;;) {
+        pthread_mutex_lock(&q->lock);
+        while (!q->head && q->busy) pthread_cond_wait(&q->cond, &q->lock);
+        ScanJob *j = q->head;
+        if (!j) {  // (nothing queued and nobody listing: the tree is whole)
+            pthread_cond_broadcast(&q->cond);
+            pthread_mutex_unlock(&q->lock);
+            return NULL;
+        }
+        q->head = j->next;
+        q->busy++;
+        pthread_mutex_unlock(&q->lock);
+        ScanAt at = {q, j};
+        if (!plat_list_dir(j->path, scan_entry, &at)) j->dir->gone = true;
+        free(j->path), free(j);
+        pthread_mutex_lock(&q->lock);
+        if (!--q->busy && !q->head) pthread_cond_broadcast(&q->cond);
+        pthread_mutex_unlock(&q->lock);
+    }
+}
+
+static void free_tree(Dir *d) {
+    if (!d) return;
+    for (int i = 0; i < d->nfiles; i++) free(d->files[i]->name), free(d->files[i]->path), free(d->files[i]);
+    for (int i = 0; i < d->ndirs; i++) free_tree(d->dirs[i]);
+    free(d->name), free(d->dirs), free(d->files), free(d);
+}
+
+static void prune_gone(Dir *d) {  // (the folders that couldn't be listed: out, as if never found)
+    int k = 0;
+    for (int i = 0; i < d->ndirs; i++) {
+        if (d->dirs[i]->gone) free_tree(d->dirs[i]);
+        else prune_gone(d->dirs[i]), d->dirs[k++] = d->dirs[i];
+    }
+    d->ndirs = k;
+}
+
+static Dir *scan(const char *path) {
+    Dir *root = calloc(1, sizeof *root);
+    root->name = strdup("");
+    ScanQueue q = {.head = NULL, .busy = 0};
+    pthread_mutex_init(&q.lock, NULL);
+    pthread_cond_init(&q.cond, NULL);
+    scan_push(&q, root, strdup(path), 0);
+    pthread_t th[31];
+    int nt = 0;
+    for (; nt < scan_threads() - 1 && pthread_create(&th[nt], NULL, scan_worker, &q) == 0; nt++) {}
+    scan_worker(&q);  // (this thread too, and alone when no thread could start)
+    for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    pthread_cond_destroy(&q.cond);
+    pthread_mutex_destroy(&q.lock);
+    if (root->gone) {
+        free_tree(root);
+        return NULL;
+    }
+    prune_gone(root);
+    return root;
+}
+
+// ---- main.c's count of the game's files (romfs_prescan): that scan's tree is the one romfs_open takes, so the game's
+// folder is listed once at a start, not twice (the count listed every folder, then romfs_open listed them all again
+// and stat'ed each file: on Android, where each listing is a FUSE round trip.
+static struct { char *dir; Dir *root; double ms; } g_pre;
+
+static int count_tree(const Dir *d) {
+    int n = d->nfiles;
+    for (int i = 0; i < d->ndirs; i++) n += count_tree(d->dirs[i]);
+    return n;
+}
+
+int romfs_prescan(const char *romfs_dir) {
+    free_tree(g_pre.root), free(g_pre.dir);
+    g_pre.root = NULL, g_pre.dir = NULL;
+    uint64_t t = plat_now_ns();
+    Dir *root = scan(romfs_dir);
+    if (!root) return 0;
+    g_pre.ms = (plat_now_ns() - t) / 1e6;
+    g_pre.root = root, g_pre.dir = strdup(romfs_dir);
+    return count_tree(root);
 }
 
 static bool is_arc(const char *name) {
@@ -280,10 +392,17 @@ static char *rel_path(File *f) {
 }
 
 bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays) {
-    uint64_t ts = plat_now_ns();
-    Dir *root = scan(base_dir, "", 0);
-    if (!root) { LOG("[romfs] cannot read %s\n", base_dir); return false; }
-    LOG("[romfs] the game's files read in %.1f s\n", (plat_now_ns() - ts) / 1e9);  // (slow starts without mods: this)
+    Dir *root;
+    if (g_pre.root && !strcmp(g_pre.dir, base_dir)) {  // (main.c's count listed it already: that tree)
+        root = g_pre.root, g_pre.root = NULL;
+        LOG("[romfs] the game's files read in %.2f s (%d threads, at the start's check)\n", g_pre.ms / 1e3, scan_threads());
+    } else {
+        uint64_t ts = plat_now_ns();
+        root = scan(base_dir);
+        if (!root) { LOG("[romfs] cannot read %s\n", base_dir); return false; }
+        LOG("[romfs] the game's files read in %.2f s (%d threads)\n", (plat_now_ns() - ts) / 1e9, scan_threads());
+    }
+    free(g_pre.dir), g_pre.dir = NULL;
     // The game looks its files up by their exact names, and some dump tools (yuzu's) spell the top folder NativeNX:
     // the image calls it nativeNX whatever its spelling on disk (issue #147; main.c's game_files_problem catches
     // wrong capitals further in)
@@ -304,7 +423,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         LOG("[romfs] mod %s: reading its files\n", overlays[i]);
         int before = atomic_load(&g_mods_done);
         uint64_t t = plat_now_ns();
-        ov[i] = scan(overlays[i], "", 0);
+        ov[i] = scan(overlays[i]);
         found[i] = atomic_load(&g_mods_done) - before, read_ns[i] = plat_now_ns() - t;
     }
     if (noverlays) {
