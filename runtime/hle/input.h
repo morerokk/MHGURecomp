@@ -17,6 +17,7 @@ extern volatile uint64_t g_a_pressed_ns;  // when A was last pressed (plat_now_n
 // 0..65535 each, for the window loop to send to the controller (runtime/host_input.c).
 void input_set_rumble(uint16_t low, uint16_t high);
 uint32_t input_rumble(void);  // low << 16 | high
+uint64_t input_rumble_ns(void);  // when the game last sent it (plat_now_ns; 0: never)
 // Game actions (runtime/actions.h): the host stages the set for the next input_set (which publishes both together),
 // the game thread latches the one that was current when it last polled the pad (runtime/hle/input_view.c).
 void input_act_stage(const ActSnap *s);

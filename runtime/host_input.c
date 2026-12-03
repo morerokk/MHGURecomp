@@ -1331,6 +1331,10 @@ static void mouse_update(int *rx, int *ry) {
 // only its stop time moves).
 #define RUMBLE_STEP 0x0C00            // (of 0xFFFF: ~5%; the DualSense's motors take 8 bits)
 #define RUMBLE_CHANGE_NS 50000000ull
+// The game sends its rumble every 5 ms while its vibration thread runs (each target, zero too). A strength it stopped
+// sending is dropped after RUMBLE_STALE_NS: else a rumble the game never sent a zero for runs on (issue 520, a roar
+// cut short), and so does one left when the game is held (paused, in the background).
+#define RUMBLE_STALE_NS 250000000ull
 
 #ifdef __ANDROID__
 // Android: the device's own vibrator for a controller SDL can't rumble. SDL's Android backend rumbles a controller only
@@ -1365,10 +1369,16 @@ static void rumble_update(void) {
     static uint32_t sent, peak, sends;
     static uint64_t sent_ns, on_ns;
     static SDL_Gamepad *sent_pad;
-    static bool wireless, failed_logged;
+    static bool wireless, failed_logged, stale;
     static SDL_Haptic *vib;  // (Android: the device's vibrator stands in for this controller's motors)
     uint32_t v = input_rumble();
-    uint64_t now = plat_now_ns();
+    uint64_t at = input_rumble_ns(), now = plat_now_ns();  // (in that order: a newer `at` than `now` would wrap)
+    if (v && now - at >= RUMBLE_STALE_NS) {
+        if (!stale) LOG("[input] rumble: the game stopped sending (low %u high %u), motors off\n", v >> 16, v & 0xFFFF);
+        stale = true, v = 0;
+    } else if (v) {
+        stale = false;
+    }
     if (v && !on_ns) on_ns = now, peak = 0, sends = 0;  // (the log: each rumble's length, strongest motor values, reports)
     if (v) peak = ((v >> 16) > (peak >> 16) ? v & 0xFFFF0000u : peak & 0xFFFF0000u) | ((v & 0xFFFF) > (peak & 0xFFFF) ? v & 0xFFFF : peak & 0xFFFF);
     if (!v && on_ns) {
