@@ -9,7 +9,8 @@
 //     waits for plugin code)
 //   - the host's main thread passes input on: while the menu is open, keyboard and mouse go to ImGui, and the
 //     controller moves through the menu (runtime/host_input.c then gives the game none)
-// The menu opens and closes with the key of Forge's config (nativeNX/forge/config.ini [menu] key; Insert by default).
+// The menu opens and closes with [Controls] ForgeMenuKey (Insert by default; Numpad 0 with Num Lock off counts as Insert:
+// some keyboards have no Insert key of their own). Forge's own config.ini [menu] key is not used (runtime/forge.c).
 // With a controller alone (an Android TV box): the settings' Mods tab opens it, over the settings, which wait under
 // it (g_forge_over); Cancel in the Forge window (nothing else to cancel) or Start + Back closes it, back to them.
 #include <algorithm>
@@ -89,12 +90,34 @@ static std::atomic<bool> g_enabled, g_ready, g_open, g_wants_text;
 static std::atomic<bool> g_settings_open, g_forge_open;
 static std::atomic<bool> g_forge_over;  // the Forge menu was opened from the settings: they wait under it, not drawn
 static std::mutex g_frame_lock;  // ImGui's frame: the game's thread, or the loading screen's before the game's first
-static int g_menu_key;
 static float g_font_size;
 static ImGuiStyle g_base_style;  // (unscaled; scaled copies follow the window's height)
 static float g_scale;
 
 // ------------------------------------------------------------------ input (main thread -> game thread)
+// Is this key press the Forge menu's key ([Controls] ForgeMenuKey)? Also a keypad key that stands for it with Num Lock
+// off: Numpad 0 is Insert then (on keyboards without an Insert key of their own), Numpad . Delete, 7 Home, 1 End...
+static bool is_menu_key(const SDL_KeyboardEvent &k) {
+    int key = config_live_forge_key();
+    if (!key)
+        return false;
+    if ((int)k.scancode == key)
+        return true;
+    if (k.mod & SDL_KMOD_NUM)
+        return false;
+    static const struct { SDL_Scancode pad, nav; } pads[] = {
+        {SDL_SCANCODE_KP_0, SDL_SCANCODE_INSERT},   {SDL_SCANCODE_KP_PERIOD, SDL_SCANCODE_DELETE},
+        {SDL_SCANCODE_KP_7, SDL_SCANCODE_HOME},     {SDL_SCANCODE_KP_1, SDL_SCANCODE_END},
+        {SDL_SCANCODE_KP_9, SDL_SCANCODE_PAGEUP},   {SDL_SCANCODE_KP_3, SDL_SCANCODE_PAGEDOWN},
+        {SDL_SCANCODE_KP_8, SDL_SCANCODE_UP},       {SDL_SCANCODE_KP_2, SDL_SCANCODE_DOWN},
+        {SDL_SCANCODE_KP_4, SDL_SCANCODE_LEFT},     {SDL_SCANCODE_KP_6, SDL_SCANCODE_RIGHT},
+    };
+    for (const auto &p : pads)
+        if (k.scancode == p.pad)
+            return (int)p.nav == key;
+    return false;
+}
+
 struct Ev {
     enum { POS, BUTTON, WHEEL, KEY, TEXT, FOCUS, CLEAR } kind;
     bool down;
@@ -222,7 +245,7 @@ bool overlay_event(const SDL_Event *e) {
         overlay_toggle_settings();
         return true;
     }
-    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && (int)e->key.scancode == g_menu_key) {
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && is_menu_key(e->key)) {
         set_open(!g_forge_open);
         return true;
     }
@@ -676,16 +699,16 @@ void overlay_init_early(void) {
 #endif
 }
 
-void overlay_init(const char *font_path, const char *cjk_font, float font_size, int menu_key) {
+void overlay_init(const char *font_path, const char *cjk_font, float font_size) {
 #ifdef MHGU_NULL_BACKEND
     return;
 #endif
     std::lock_guard<std::mutex> l(g_frame_lock);
     bool font = context_init(font_path, cjk_font, font_size);
-    g_menu_key = menu_key;
     g_enabled = true;
     LOG("[forge] ImGui %s overlay: %s opens the menu (font %s, %.0f px; mod's Chinese glyphs %s; CJK glyphs %s)\n",
-        IMGUI_VERSION, SDL_GetScancodeName((SDL_Scancode)menu_key), font ? font_path : "ImGui's", g_font_size,
+        IMGUI_VERSION, config_live_forge_key() ? SDL_GetScancodeName((SDL_Scancode)config_live_forge_key()) : "(no key) the settings' Mods tab",
+        font ? font_path : "ImGui's", g_font_size,
         g_ui_cjk.empty() ? "none" : g_ui_cjk.c_str(), g_ui_release ? "the release's" : "none");
 }
 

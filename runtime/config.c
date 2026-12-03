@@ -116,6 +116,7 @@
     .combo_window = COMBO_LENIENT,                                                                  \
     .chat_key = "/",                                                                                \
     .pause_key = "Pause",                                                                           \
+    .forge_key = "Insert",                                                                          \
     .menu_chord = 1,                                                                                \
     .title_back_exit = 1,                                                                           \
     /* [Mouse] */                                                                                   \
@@ -464,6 +465,11 @@ static const char DEFAULT_INI[] =
     "; Default: Pause\n"
     "PauseKey = Pause\n"
     "\n"
+    "; The key that opens and closes the Forge menu (the Forge plugins' settings). Numpad 0 with Num Lock off counts as\n"
+    "; Insert. A key's name as the settings menu shows it, or nothing for none (the settings' Mods tab still opens it)\n"
+    "; Default: Insert\n"
+    "ForgeMenuKey = Insert\n"
+    "\n"
     "[Mouse]\n"
     "; Mouse sensitivity\n"
     "; Default: 1.0\n"
@@ -502,7 +508,7 @@ static const char DEFAULT_INI[] =
     "; (ItemLeft / ItemRight: one item per press, in a hunt, without holding L).\n"
     "; Up to two each, separated by a comma, or None.\n"
     "; Mouse buttons: Mouse Left, Mouse Right, Mouse Middle, Mouse 4, Mouse 5, Wheel Up, Wheel Down.\n"
-    "; Esc, Insert, F1 and F7 to F12 are the recomp's own keys.\n"
+    "; Esc, F1 and F7 to F12 are the recomp's own keys.\n"
     "MoveUp = W\n"
     "MoveDown = S\n"
     "MoveLeft = A\n"
@@ -977,6 +983,7 @@ const ConfigSetting g_settings[] = {
     {"Controls", "ComboInputWindow", SET_CHOICE, F(combo_window), 0, 0, 0, "Lenient,Strict", NULL, false, ERR_MISC},
     {"Controls", "ChatKey", SET_TEXT, F(chat_key), sizeof g_config.chat_key, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Controls", "PauseKey", SET_TEXT, F(pause_key), sizeof g_config.pause_key, 0, 0, NULL, NULL, false, ERR_MISC},
+    {"Controls", "ForgeMenuKey", SET_TEXT, F(forge_key), sizeof g_config.forge_key, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Mouse", "MouseSensitivity", SET_FLOAT, F(mouse_sensitivity), 0, 0.1f, 10.0f, NULL, NULL, false, ERR_VIEW},
     {"Mouse", "MouseSensitivityY", SET_FLOAT, F(mouse_sensitivity_y), 0, 0.1f, 10.0f, NULL, NULL, false, ERR_MOUSE},
     ON_OFF("Mouse", "MouseInvertY", mouse_invert_y, false),

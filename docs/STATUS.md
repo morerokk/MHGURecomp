@@ -1934,6 +1934,25 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   and the second moves the hunter; after a restart the first is "not the one chosen" and the second is matched again.
   Not tested: real controllers (serial / path keys), two game windows at once, unplugging the chosen one.
 
+## Forge menu key: [Controls] ForgeMenuKey (issue #519, 2026-12-03)
+
+- Report: the Forge menu opened only on the Insert key's scancode; keyboards without an Insert key reach Insert as
+  Numpad 0 with Num Lock off, which SDL reports as SDL_SCANCODE_KP_0 (its keycode stays SDLK_KP_0: SDL's hide_numpad
+  keycode option is off by default), so the menu never opened.
+- Now a setting like ChatKey / PauseKey: [Controls] ForgeMenuKey (default Insert, "" none: the Mods tab's Open the Forge
+  menu row still opens it), live (config_live_forge_key), a Forge menu row in Keybinds and in Game actions' Keys
+  (CAPTURE_FORGE = -3, BV_KEY_FORGE = 997; the recomp's own keys refused). Insert left keymap.h's key_reserved list:
+  key_use marks a keybind on the Forge key red, forge_input_setKeybind refuses it, getKeyPressed doesn't report it.
+- overlay.cpp is_menu_key: the scancode, or with Num Lock off (SDL_KMOD_NUM clear: SDL tracks it on Windows, X11 and
+  Wayland) the keypad key standing for it (KP_0 Insert, KP_PERIOD Delete, KP_7 Home, KP_1 End, KP_9/KP_3 Page Up/Down,
+  KP_8/2/4/6 arrows).
+- Forge's own config.ini [menu] key is no longer used (logged when a mod's file sets one other than Insert); its
+  [log] level and font_size still are.
+- Checked (hidden boots, control sdlkey; it now takes num+ for Num Lock on and '_' for a space): Insert opens and
+  closes; Keypad_0 does too; num+Keypad_0 does nothing; with ForgeMenuKey = Home, Insert and Keypad_0 do nothing, Home
+  and Keypad_7 open it, num+Keypad_7 doesn't; with "" nothing opens it. tests/test_settings_panel.cpp: F12 refused,
+  Home saved live, Reset keybinds back to Insert. Not checked on a real keyboard without an Insert key.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,

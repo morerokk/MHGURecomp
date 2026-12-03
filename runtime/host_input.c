@@ -206,7 +206,7 @@ void host_input_mouse_take(HostMouse *out) {
 
 // ---- the key pressed, for a mod's own keybind menu (forge_input_getKeyPressed): the first key, mouse button or wheel
 // notch since the last take, as [Keybinds] codes it, whoever took it. Not the port's own keys (keymap.h), which a row
-// can't have, but Esc: to cancel with, as the settings menu does.
+// can't have, but Esc: to cancel with, as the settings menu does. Nor the Forge menu's key ([Controls] ForgeMenuKey).
 static SDL_AtomicInt mods_key;
 
 static void mods_key_event(const SDL_Event *e) {
@@ -224,7 +224,8 @@ static void mods_key_event(const SDL_Event *e) {
         break;
     }
     }
-    if (code && (code == SDL_SCANCODE_ESCAPE || !key_reserved(code))) SDL_CompareAndSwapAtomicInt(&mods_key, 0, code);
+    if (code && (code == SDL_SCANCODE_ESCAPE || (!key_reserved(code) && code != config_live_forge_key())))
+        SDL_CompareAndSwapAtomicInt(&mods_key, 0, code);
 }
 
 int host_input_key_take(void) { return SDL_SetAtomicInt(&mods_key, 0); }
@@ -524,18 +525,24 @@ static void control_poll(void) {
                 SDL_Event event = {0}; event.type = SDL_EVENT_QUIT; SDL_PushEvent(&event);
                 continue;
             }
-            if (!strcmp(cmd, "sdlkey")) {  // sdlkey [ctrl+]<SDL key name> [down|up]: a key pressed and released, or only one (held)
-                bool ctrl = !SDL_strncasecmp(arg, "ctrl+", 5);
+            if (!strcmp(cmd, "sdlkey")) {  // sdlkey [num+][ctrl+]<SDL key name> [down|up]: a key pressed and released, or only one (held)
+                // (num+: with Num Lock on; '_' in the name is a space: Keypad_0)
+                bool num = !SDL_strncasecmp(arg, "num+", 4);
+                const char *name = arg + (num ? 4 : 0);
+                bool ctrl = !SDL_strncasecmp(name, "ctrl+", 5);
                 bool only_down = !strcmp(arg2, "down"), only_up = !strcmp(arg2, "up");
-                SDL_Scancode sc = SDL_GetScancodeFromName(arg + (ctrl ? 5 : 0));
+                char spaced[64];
+                SDL_strlcpy(spaced, name + (ctrl ? 5 : 0), sizeof spaced);
+                for (char *c = spaced; *c; c++) if (*c == '_') *c = ' ';
+                SDL_Scancode sc = SDL_GetScancodeFromName(spaced);
                 SDL_Event e = {0};
                 e.key.type = SDL_EVENT_KEY_DOWN, e.key.scancode = sc, e.key.key = SDL_GetKeyFromScancode(sc, 0, false);
-                e.key.down = true, e.key.mod = ctrl ? SDL_KMOD_LCTRL : 0;
+                e.key.down = true, e.key.mod = (ctrl ? SDL_KMOD_LCTRL : 0) | (num ? SDL_KMOD_NUM : 0);
                 if (!only_up) SDL_PushEvent(&e);
                 e.key.type = SDL_EVENT_KEY_UP, e.key.down = false;
                 if (!only_down) SDL_PushEvent(&e);
                 if (ctrl) {  // (then Ctrl's own release, as a keyboard sends it: no modifier left)
-                    e.key.scancode = SDL_SCANCODE_LCTRL, e.key.key = SDLK_LCTRL, e.key.mod = 0;
+                    e.key.scancode = SDL_SCANCODE_LCTRL, e.key.key = SDLK_LCTRL, e.key.mod = num ? SDL_KMOD_NUM : 0;
                     SDL_PushEvent(&e);
                 }
                 LOG("[control] key %s (%d)\n", arg, (int)sc);

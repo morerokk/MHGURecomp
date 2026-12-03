@@ -37,7 +37,7 @@
 //      BVResult r = bv_draw("##bindview", w, h, p);   // advances the cursor by w x h
 //      if (r.clicked)  -> bind r.clicked to the selected action (the same path as a captured press)
 //      r.hovered       -> the input under the mouse (0 none), to show its text in the help box if wanted
-//    Clicking a key the recomp keeps for itself (Esc, F1, Insert, F7-F12: key_reserved) is reported in r.reserved
+//    Clicking a key the recomp keeps for itself (Esc, F1, F7-F12: key_reserved) is reported in r.reserved
 //    and never as clicked; those keys are drawn dimmed. p.click_hint is the last line of the tooltip ("Click to bind
 //    it to Dodge", or nullptr when no row is being edited). bv_input_center() gives where an input is drawn.
 // 4. Controller-only menus: nothing is focusable in the drawing (it takes no navigation focus); set p.focus_input

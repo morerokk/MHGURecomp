@@ -415,7 +415,8 @@ RoomPassword =       ; 선택 사항: 룸 비밀번호
   로드되었는지는 로그(`[mods]` 줄)에 기록됩니다.
 - Forge 플러그인(`romfs\nativeNX\plugins\`의 `.nro`)을 로드합니다. Forge 자체 로더(Forge와 Forge 플러그인이 들어 있는
   모드에 포함된 `exefs\subsdk9`)는 필요 없으며 건너뜁니다. 이 포트가 플러그인을 직접 실행하기 때문입니다. 플러그인 설정이 있는 Forge 메뉴는
-  Insert 키(모드에 Forge 파일이 포함되어 있다면 Forge 자체 `config.ini`에 지정된 키. 이 파일로 `[log] level`도 설정할 수 있습니다)로 열거나,
+  Insert 키 또는 조작 > 키 설정에서 **Forge 메뉴**로 지정한 키(`[Controls] ForgeMenuKey`. Num Lock이 꺼져 있으면 숫자 키패드 0도
+  Insert로 쓰입니다. 모드에 포함된 Forge 자체 `config.ini`로는 여전히 `[log] level`을 설정할 수 있습니다)로 열거나,
   컨트롤러만 있을 때는 설정의 모드 탭 맨 아래에 있는 **Forge 메뉴 열기**로 엽니다.
   메뉴 안에서는 마우스, 키보드, 컨트롤러를 사용할 수 있습니다. 컨트롤러에서는 게임 메뉴에서 취소에 쓰는 버튼(Forge 창에서
   더 취소할 것이 없을 때) 또는 Start + Back으로 닫습니다. 열려 있는 동안 게임은 컨트롤러 입력을 받지 않습니다. 창 위치는

@@ -1194,18 +1194,18 @@ static void keys_out(uint32_t out, uint32_t size, const int keys[BIND_KEYS]) {  
 // forge_input_setKeybind(const char *row, const char *keys): the row's keys from now on (up to two); NULL: the settings'
 // again. A row has one mod's keys at a time: the last call wins, and NULL gives it back whoever set it (getModKeybind
 // shows what is set). False, and nothing changed: no such row, an empty string ("None" is no keys), a key without a name
-// or one the port keeps (Esc, Insert, F1...), or the chat key or the pause key.
+// or one the port keeps (Esc, F1...), or the chat key, the pause key or the Forge menu's key.
 HLE_FUNC("forge_input_setKeybind", f_in_set_keybind) {
     int bind = bind_of(ARG(0));
     if (bind < 0) { RET(0); return; }
     if (!ARG(1)) { config_mod_bind(bind, NULL); RET(1); return; }
     const char *text = gstr(ARG(1));
-    int keys[BIND_KEYS], chat = config_live_chat_key(), pause = config_live_pause_key();
+    int keys[BIND_KEYS], chat = config_live_chat_key(), pause = config_live_pause_key(), menu = config_live_forge_key();
     if (!config_parse_keys(text, keys)) { RET(0); return; }
     // (no keys only if it says so: "" is a mod's empty buffer, and would take the button away)
     if (!keys[0] && SDL_strncasecmp(text + strspn(text, " \t"), "none", 4)) { RET(0); return; }
     for (int k = 0; k < BIND_KEYS; k++)
-        if (keys[k] && (keys[k] == chat || keys[k] == pause)) { RET(0); return; }
+        if (keys[k] && (keys[k] == chat || keys[k] == pause || keys[k] == menu)) { RET(0); return; }
     config_mod_bind(bind, keys);
     RET(1);
 }
@@ -1679,8 +1679,8 @@ static void trace(const char *msg) { LOG("[forge] [DEBUG] %s\n", msg); }
 
 // The ImGui overlay and the log, with Forge's settings (its config.ini: [menu] key / font_size, [log] level) and font
 // where a mod has them (Forge's own files: romfs nativeNX/forge/; the topmost layer that has the file wins), else
-// Forge's defaults (info, 12 px; the menu key Insert) and ImGui's font. A level that is not a name is the lowest one
-// (Forge keeps its start-up level, error). MHGU_FORGE_LOG, when it names a level, picks it over the file.
+// Forge's defaults (info, 12 px) and ImGui's font. The menu key is the settings' ([Controls] ForgeMenuKey), not the
+// file's. A level that is not a name is the lowest one (Forge keeps its start-up level, error). MHGU_FORGE_LOG, when it names a level, picks it over the file.
 static void overlay_start(const char **layers, int nl) {
     char path[1400], font[1400] = "", file[1400] = "", cjk[1400] = "";
     for (int l = 0; l < nl; l++) {
@@ -1694,7 +1694,11 @@ static void overlay_start(const char **layers, int nl) {
     if (!file[0] || !forge_config_load(file, &cfg)) trace("Failed to load config, using defaults");
     int level = log_level_of(cfg.level);
     if (!env_level) log_level = level >= 0 ? level : 3;
-    overlay_init(font[0] ? font : NULL, cjk[0] ? cjk : NULL, cfg.font_size, cfg.key);
+    // the menu's key is the player's ([Controls] ForgeMenuKey, in the settings' Keybinds), not a mod's config.ini
+    if (cfg.key != 73 && cfg.key != config_live_forge_key())
+        LOG("[forge] config.ini [menu] key %d (%s) not used: the menu key is [Controls] ForgeMenuKey\n", cfg.key,
+            cfg.key > 0 && cfg.key < SDL_SCANCODE_COUNT ? SDL_GetScancodeName((SDL_Scancode)cfg.key) : "?");
+    overlay_init(font[0] ? font : NULL, cjk[0] ? cjk : NULL, cfg.font_size);
 }
 
 // The trampoline and stub regions of Forge's hooks (once: the test hooks come before the plugins)

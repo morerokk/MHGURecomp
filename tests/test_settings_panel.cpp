@@ -393,6 +393,41 @@ int main() {
     selected("port");
     press(ImGuiKey_GamepadL1);
     selected("controller");
+    // The Forge menu's key (Keybinds; [Controls] ForgeMenuKey): Insert by default, the recomp's own keys refused, the
+    // key chosen live once saved, Reset keybinds gives Insert back
+    assert(config_live_forge_key() == SDL_SCANCODE_INSERT);
+    down_to("keybinds");
+    confirm();
+    down_to("forge.key");
+    confirm();
+    selected("capture.cancel");
+    assert(settings_panel_key(SDL_SCANCODE_F12));
+    idle();
+    selected("capture.cancel");  // (refused: still choosing)
+    assert(settings_panel_key(SDL_SCANCODE_HOME));
+    idle();
+    selected("forge.key");
+    back();
+    selected("keybinds");
+    press(ImGuiKey_End);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("save");
+    confirm();
+    assert(config_live_forge_key() == SDL_SCANCODE_HOME);
+    press(ImGuiKey_Home);
+    down_to("keybinds");
+    confirm();
+    down_to("bind.reset");
+    confirm();
+    back();
+    selected("keybinds");
+    press(ImGuiKey_End);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("save");
+    confirm();
+    assert(config_live_forge_key() == SDL_SCANCODE_INSERT && !settings_panel_dirty());
+    press(ImGuiKey_Home);
+    selected("controller");
     tab();
     tab();
     selected("code.join");  // (the Friends tab: Session code is disabled without a hub)
