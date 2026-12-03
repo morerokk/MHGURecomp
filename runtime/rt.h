@@ -165,6 +165,7 @@ extern const char *g_backup_dir;          // host folder for save backups, NULL:
 extern const char *g_save_dir;            // host folder for save data (services/fs.c; MHGU_SAVE_DIR overrides)
 void rt_unwind_point(void);
 extern volatile int g_rt_unwind;
+double rt_uptime(void);                   // seconds since the game started (kernel.c): a time for the log lines that order events
 
 // guest strings / pointers
 static inline const char *gstr(uint32_t a) { return (const char *)G2H(a); }

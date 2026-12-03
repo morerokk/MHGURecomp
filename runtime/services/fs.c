@@ -519,7 +519,7 @@ static void save_backup(const char *save) {
         delete_backup(part, 0);
         step[0] = 0;
     } else {
-        LOG("[fs] save backup: %s\n", path);
+        LOG("[fs] save backup: %s (%.1f s)\n", path, rt_uptime());
         if (replace) {
             if (strcmp(name, names[n - 1])) delete_backup(old, 1);
             LOG("[fs] (it replaces %s, the same save's first step)\n", names[n - 1]);

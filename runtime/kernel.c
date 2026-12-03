@@ -76,6 +76,12 @@ void kernel_signal(KObject *o) {
 }
 
 // ------------------------------------------------------------------ time
+static uint64_t uptime_base;  // (set as the main thread is made: before the game's own code runs)
+double rt_uptime(void) {
+    uint64_t now = plat_now_ns(), b = __atomic_load_n(&uptime_base, __ATOMIC_RELAXED);
+    return b ? (double)(now - b) / 1e9 : 0;
+}
+
 uint64_t rt_ticks(void) {  // 19.2 MHz system tick
     uint64_t ns = pause_clock_ns();  // (stopped while paused: runtime/pause.h. ns * 12 / 625 without a 128-bit division: called all the time)
     return ns / 625 * 12 + ns % 625 * 12 / 625;
@@ -235,6 +241,7 @@ static void thread_start(KThread *t) {
 }
 
 KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio) {
+    __atomic_store_n(&uptime_base, plat_now_ns(), __ATOMIC_RELAXED);
     stack_size = (stack_size + 0xFFFF) & ~0xFFFFu;
     uint32_t stack = STACK_BASE + STACK_SIZE - stack_size;
     region_add(stack, stack_size, 0xB, 3);
