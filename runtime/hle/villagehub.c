@@ -241,6 +241,10 @@ static void quest_lookup(Cpu *c) {
         said = q;
         return;
     }
+    // (while the list job still runs, after reload_list's wait, it may list the quest yet, and an entry added now
+    // races its own: with Definitive Edition's ~520 Village quests on a cold start, a 9-star quest the counter asked
+    // for went in 84 times, as the job went on writing the list. Asked again every frame: added once it's done.)
+    if (!call1(c, FN_LIST_DONE, sel)) return;
     uint32_t list = LD32(sel + SEL_LIST), n = LD32(sel + SEL_COUNT), mgr = LD32(G_RESOURCES);
     if (!list || n >= LIST_MAX || !mgr) return;
     uint32_t group = q / 10000 % 100;

@@ -1487,6 +1487,17 @@ static uint32_t code_word(uint32_t pc) {
     return w;
 }
 
+// A call, or a jump from outside the function, to a hooked function's entry (fnhook_set) runs the hook as it does from
+// recompiled code: through rt_dispatch, not on in this run, even when the function is interpreted too. Without this a
+// mod's patched function calling another patched one skipped the port's hook on it (#522: Definitive Edition patches
+// both 0x5ba8fc and 0x5bb318, and Village quests at the Hub all went on the 7-star board). from: the branch's own
+// address (0: not known, an indirect jump: a call). A loop back to the function's first instruction is not a call.
+static bool hooked_entry(uint32_t next, int link, uint32_t from) {
+    if (next >= HLE_BASE || !((g_fnhook[next >> 5] >> ((next >> 2) & 7)) & 1) || !fnhook_diverts(next)) return false;
+    uint32_t end;
+    return link || !from || dispatch_function_at(from, &end) != next;
+}
+
 // Calls out of the interpreted code run the callee through rt_dispatch (recompiled code returns by returning, not
 // through r14): a call continues after the call instruction, a jump out (a tail call) returns to the r14 the jump
 // left, which ends the run when that is the caller of the run. The run also ends at its return address when that is
@@ -1998,7 +2009,7 @@ static void interp_run_inner(Cpu *c) {
                 continue;
             }
         }
-        if (interp_owns(next)) {
+        if (interp_owns(next) && !hooked_entry(next, link, pc)) {
             pc = next;
             if (b) {  // link b to the block at next (unless finding it dropped the blocks)
                 uint32_t epoch = t_blocks->epoch;

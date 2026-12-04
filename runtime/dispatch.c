@@ -285,6 +285,16 @@ static uint32_t fnhook_outer(uint32_t addr) {
     return 0;
 }
 
+// Interpreted code calling or jumping to addr, a hooked entry inside interpreted code (interp.c): the call must go
+// through rt_dispatch (the function's FN_ENTER) for its hook to run, unless the hook is only its interpreted function's
+// own stub (dispatch_interpret), which would just come back to the code the run is about to go on with.
+bool fnhook_diverts(uint32_t addr) {
+    uint32_t d = fnhook_outer(addr);
+    if (!d) d = fnhook_get(addr);
+    uint32_t stubs = __atomic_load_n(&interp_stubs, __ATOMIC_ACQUIRE);
+    return d && !(stubs && d - stubs < MAX_INTERP_FNS * 8);
+}
+
 int fnhook_enter(Cpu *c, uint32_t addr) {
     if (t_hook_bypass == addr) {
         t_hook_bypass = 0;
