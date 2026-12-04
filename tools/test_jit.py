@@ -64,7 +64,7 @@ def main():
     print(f'{len(words)} instruction words, {min(args.prog, 2 * len(starts))} whole runs', file=sys.stderr)
 
     rt = os.path.join(ROOT, 'runtime')
-    srcs = [os.path.join(HERE, 'test_jit.c')] + [os.path.join(rt, f) for f in ('interp.c', 'jit_mem.c', 'neon.c', 'simd_int.c')]
+    srcs = [os.path.join(HERE, 'test_jit.c')] + [os.path.join(rt, f) for f in ('interp.c', 'jit_mem.c', 'neon.c', 'simd_int.c', 'log.c')]
     linux = bool(args.wsl) or os.name != 'nt'
     conv = wslpath if args.wsl else (lambda p: p)
     exe = (work + '/test_jit' if not args.wsl else '/tmp/mhgu_test_jit') + ('.exe' if os.name == 'nt' and not args.wsl else '')

@@ -55,7 +55,7 @@ static const char *g_port_version;
 static void host_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    rt_vlog(fmt, ap);
     va_end(ap);
 }
 

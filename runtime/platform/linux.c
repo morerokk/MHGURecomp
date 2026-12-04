@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "../exitcode.h"
+#include "../log.h"
 #include "../platform.h"
 
 #ifndef MAP_FIXED_NOREPLACE
@@ -518,7 +519,7 @@ static void wt_arm(uint64_t rb, uint64_t re, uint64_t lo, uint64_t hi) {
         wt_runs++;
         atomic_fetch_add_explicit(&wt_n_armed, re - rb, memory_order_relaxed);
     } else if (!dead && !atomic_exchange(&g_wt_full, 1)) {  // (ENOMEM: out of map entries; anything else: no use retrying)
-        fprintf(stderr, "[plat] write tracking: mprotect failed (%s) at ~%d read-only runs: no more blocks watched\n",
+        rt_log("[plat] write tracking: mprotect failed (%s) at ~%d read-only runs: no more blocks watched\n",
                 strerror(err), wt_runs);
     }
 }
@@ -537,11 +538,11 @@ static void wt_decide(void) {
     wt_max_runs = (mmc - 25000) / 2;
     long pg = sysconf(_SC_PAGESIZE);
     if (pg <= 0 || (uint64_t)pg > WT_BLOCK || !g_lo || (g_lo & (WT_BLOCK - 1)) || g_hi - g_lo > WT_BLOCKS * WT_BLOCK)
-        fprintf(stderr, "[plat] page write tracking (mprotect) off: page size %ld\n", pg);
+        rt_log("[plat] page write tracking (mprotect) off: page size %ld\n", pg);
     else if (wt_max_runs < 1024)
-        fprintf(stderr, "[plat] page write tracking (mprotect) off: vm.max_map_count %d\n", mmc);
+        rt_log("[plat] page write tracking (mprotect) off: vm.max_map_count %d\n", mmc);
     else {
-        fprintf(stderr, "[plat] page write tracking with mprotect (userfaultfd: %d): 16 KB blocks, up to %d read-only "
+        rt_log("[plat] page write tracking with mprotect (userfaultfd: %d): 16 KB blocks, up to %d read-only "
                         "runs (vm.max_map_count %d)\n", g_ww, wt_max_runs, mmc);
         atomic_store(&g_wt, 1);
     }
@@ -589,12 +590,12 @@ static void wt_tick(uint64_t now) {
     wt_runs = runs;
     if (atomic_load(&g_wt_dead) && !said_dead) {
         said_dead = 1;
-        fprintf(stderr, "[plat] write tracking: out of map entries (vm.max_map_count) where a write needed its page: "
+        rt_log("[plat] write tracking: out of map entries (vm.max_map_count) where a write needed its page: "
                         "stopped, every page counts as written from now on\n");
     }
     if (!stats || now < next_log) return;
     next_log = now + 2000000000ull;
-    fprintf(stderr, "[plat] 2s write tracking: %llu queries, %llu blocks armed, %llu write faults, %llu host writes, "
+    rt_log("[plat] 2s write tracking: %llu queries, %llu blocks armed, %llu write faults, %llu host writes, "
                     "%llu unwatched (idle) | %d armed in %d runs (budget %d), %d hot, %d dirty%s%s\n",
             (unsigned long long)atomic_exchange(&wt_n_query, 0), (unsigned long long)atomic_exchange(&wt_n_armed, 0),
             (unsigned long long)atomic_exchange(&wt_n_fault, 0), (unsigned long long)atomic_exchange(&wt_n_host, 0),
@@ -675,7 +676,7 @@ static int written_mprotect(uint64_t addr, uint64_t size, uint64_t *pages, int m
     static bool said_over;
     if (over && !said_over) {  // (here: no block busy)
         said_over = true;
-        fprintf(stderr, "[plat] write tracking: budget of %d read-only runs (vm.max_map_count) reached: more blocks are "
+        rt_log("[plat] write tracking: budget of %d read-only runs (vm.max_map_count) reached: more blocks are "
                         "armed only as others are written or go idle\n", wt_max_runs);
     }
     pthread_mutex_unlock(&wt_qlock);
@@ -708,7 +709,7 @@ void plat_commit(uint64_t addr, uint64_t size) {
     uint64_t a = addr & ~(COMMIT_CHUNK - 1), e = (addr + size + COMMIT_CHUNK - 1) & ~(COMMIT_CHUNK - 1);
     for (uint64_t c = a; c < e && c < g_hi; c += COMMIT_CHUNK) lazy_commit(c);
     if (e > g_hi)
-        fprintf(stderr, "[plat] commit %llx+%llx past the guest window\n", (unsigned long long)addr,
+        rt_log("[plat] commit %llx+%llx past the guest window\n", (unsigned long long)addr,
                 (unsigned long long)size);
     wt_disarm(addr, size);  // (mprotect tracking: the host writes there next, maybe through the kernel)
 }
@@ -1053,7 +1054,7 @@ bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
 }
 
 void plat_error_box(const char *msg) {
-    fprintf(stderr, "\n*** %s\n", msg);
+    rt_log("\n*** %s\n", msg);
 #ifdef __ANDROID__
     android_error_box(msg);
     return;
@@ -1109,7 +1110,7 @@ static int x11_error(void *display, XErrorEvent_ *e) {
     if (e->request_code == xi_opcode && e->error_code == xi_first_error + XI_BADDEVICE) {
         static int logged;
         if (logged++ < 8)
-            fprintf(stderr, "[ui] X: an input device was gone when asked about (XInput request %u), ignored\n",
+            rt_log("[ui] X: an input device was gone when asked about (XInput request %u), ignored\n",
                     e->minor_code);
         return 0;
     }
@@ -1168,8 +1169,8 @@ void plat_print_backtrace(void) {
         uint64_t pc = (uint64_t)(uintptr_t)bt[i], off = 0;
         const char *s = rt_host_fn_name(pc, &off);
         if (!s) s = plat_symbol(pc, &off);
-        if (s) fprintf(stderr, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, s, (unsigned long long)off);
-        else fprintf(stderr, "  #%-2d %016llx mhgurecomp+%llx\n", i, (unsigned long long)pc,
+        if (s) rt_log("  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, s, (unsigned long long)off);
+        else rt_log("  #%-2d %016llx mhgurecomp+%llx\n", i, (unsigned long long)pc,
                      (unsigned long long)(exe ? pc - exe : 0));
     }
 }
@@ -1211,14 +1212,14 @@ static void fault_handler(int sig, siginfo_t *si, void *uc) {
     if (sig == SIGBUS && g_gamelib_loading) {
         const char *path = g_gamelib_loading, *name = strrchr(path, '/');
         name = name ? name + 1 : path;
-        fprintf(stderr, "\n*** SIGBUS (code %d, addr %llx) while loading %s: the file couldn't be read\n",
+        rt_log("\n*** SIGBUS (code %d, addr %llx) while loading %s: the file couldn't be read\n",
                 si ? si->si_code : 0, (unsigned long long)fa, path);
         char msg[600];
         snprintf(msg, sizeof msg, "The game's file %s couldn't be read from the disk (the file is damaged, or the "
                  "drive it is on has a read error), so the game can't start. Download the release again and unpack it "
                  "over the game folder; if this keeps happening, move the game folder to another drive.", name);
         plat_error_box(msg);
-        fprintf(stderr, "[exit] code %d (%s)\n", EXIT_CANT_START, rt_exit_meaning(EXIT_CANT_START));
+        rt_log("[exit] code %d (%s)\n", EXIT_CANT_START, rt_exit_meaning(EXIT_CANT_START));
         _exit(EXIT_CANT_START);
     }
 #endif

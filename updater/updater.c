@@ -58,11 +58,16 @@ static char root[1024];  // the game folder (this executable's), with the separa
 static SDL_IOStream *logf;
 static SDL_Mutex *lock;
 
-void ulog(const char *fmt, ...) {
+void ulog(const char *fmt, ...) {  // (each call one whole line: stamped with the local time, as the game's log is)
     char buf[1024];
+    SDL_Time now;
+    SDL_DateTime t;
+    int n = 0;
+    if (SDL_GetCurrentTime(&now) && SDL_TimeToDateTime(now, &t, true))
+        n = snprintf(buf, sizeof buf, "[%02d:%02d:%02d.%03d] ", t.hour, t.minute, t.second, t.nanosecond / 1000000);
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    vsnprintf(buf + n, sizeof buf - n, fmt, ap);
     va_end(ap);
     SDL_LockMutex(lock);
     fputs(buf, stderr);

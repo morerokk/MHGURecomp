@@ -490,8 +490,7 @@ out:
 
 // ------------------------------------------------------------------ SVC dispatch
 static void debug_string(uint32_t p, uint32_t len) {
-    fprintf(stderr, "[guest] %.*s", (int)len, gstr(p));
-    if (len && gstr(p)[len - 1] != '\n') fputc('\n', stderr);
+    LOG("[guest] %.*s%s", (int)len, gstr(p), len && gstr(p)[len - 1] != '\n' ? "\n" : "");
 }
 
 static uint64_t get_info(uint32_t id0, uint32_t handle, uint64_t id1, uint32_t *res) {

@@ -20,6 +20,7 @@
 
 #include "config.h"
 #include "keymap.h"
+#include "log.h"
 
 // ---- the Switch buttons (hle/input.h BTN_*) and their bits in the engine word (INPUTS-MASTER B.1)
 enum { S_A, S_B, S_X, S_Y, S_LSTICK, S_RSTICK, S_L, S_R, S_ZL, S_ZR, S_PLUS, S_MINUS, S_LEFT, S_UP, S_RIGHT, S_DOWN };
@@ -232,7 +233,7 @@ static void say(const char *fmt, ...) {
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
     if (log_fn) log_fn(line);
-    else fprintf(stderr, "%s\n", line);
+    else rt_log("%s\n", line);
 }
 
 // ---- inputs

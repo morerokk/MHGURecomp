@@ -484,20 +484,20 @@ const char *rt_host_fn_name(uint64_t pc, uint64_t *offset) {
 }
 
 void rt_fatal_trace(void) {
-    fprintf(stderr, "host backtrace (guest functions are f_<addr>):\n");
+    LOG("host backtrace (guest functions are f_<addr>):\n");
     plat_print_backtrace();
     Cpu *c = kernel_current_cpu();
     if (c) {
         uint32_t off = 0;
         const char *s = loader_symbol_at(c->r[14], &off);
-        fprintf(stderr, "guest: sp=%08x lr=%08x (%s+%x) pc=%08x\n", c->r[13], c->r[14], s ? s : "?", off, c->pc);
+        LOG("guest: sp=%08x lr=%08x (%s+%x) pc=%08x\n", c->r[13], c->r[14], s ? s : "?", off, c->pc);
         for (int i = 0; i < 16; i += 4)
-            fprintf(stderr, "  r%-2d %08x  r%-2d %08x  r%-2d %08x  r%-2d %08x\n", i, c->r[i], i + 1, c->r[i + 1], i + 2,
+            LOG("  r%-2d %08x  r%-2d %08x  r%-2d %08x  r%-2d %08x\n", i, c->r[i], i + 1, c->r[i + 1], i + 2,
                     c->r[i + 2], i + 3, c->r[i + 3]);
     }
     // The exit code says whose code it was (exitcode.h); _exit, as abort() did: no exit handlers after a crash
     int code = rt_blamed() ? rt_blamed() : EXIT_CRASH_RECOMP;
-    fprintf(stderr, "[exit] code %d (%s)\n", code, rt_exit_meaning(code));
+    LOG("[exit] code %d (%s)\n", code, rt_exit_meaning(code));
     fflush(stderr);
     plat_fatal_notice();
     _exit(code);
@@ -559,9 +559,9 @@ void rt_fault_report(const char *what, uint64_t fa, uint64_t pc, uint64_t lr) {
     if (ps) ps = strcpy(pbuf, ps[0] && strlen(ps) < sizeof pbuf ? ps : "?");
     const char *ls = rt_host_fn_name(lr, &lo);
     if (!ls) ls = plat_symbol(lr, &lo);
-    fprintf(stderr, "\n*** %s accessing %#llx", what, (unsigned long long)fa);
-    if (fa >= GUEST_BASE && fa < GUEST_BASE + GUEST_SPACE) fprintf(stderr, " (guest %08llx)", (unsigned long long)(fa - GUEST_BASE));
-    fprintf(stderr, "\n    host pc %llx (%s+%llx)\n    host lr %llx (%s)\n", (unsigned long long)pc, ps ? ps : "?",
+    LOG("\n*** %s accessing %#llx", what, (unsigned long long)fa);
+    if (fa >= GUEST_BASE && fa < GUEST_BASE + GUEST_SPACE) LOG(" (guest %08llx)", (unsigned long long)(fa - GUEST_BASE));
+    LOG("\n    host pc %llx (%s+%llx)\n    host lr %llx (%s)\n", (unsigned long long)pc, ps ? ps : "?",
             (unsigned long long)po, (unsigned long long)lr, ls ? ls : "?");
     engine_modules_report();
     rt_blame(rt_blame_host(pc));

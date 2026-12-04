@@ -58,6 +58,7 @@ static void ImGui_ImplVulkan_UpdateTexture(ImTextureData *) {}
 #endif
 #include "hdr_stats.h"
 #include "forge.h"
+#include "log.h"
 #include "menu_confirm.h"
 #include "overlay.h"
 #include "pause.h"
@@ -67,7 +68,7 @@ static void ImGui_ImplVulkan_UpdateTexture(ImTextureData *) {}
 
 extern "C" volatile uint64_t g_present_count;  // (runtime/rt.h: frames the game presented)
 
-#define LOG(...) fprintf(stderr, __VA_ARGS__)
+#define LOG(...) rt_log(__VA_ARGS__)  // (log.c: each line stamped with the local time)
 
 extern "C" {
 void vk_lock(void);

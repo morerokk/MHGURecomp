@@ -8,6 +8,8 @@
 
 #include "engine_module.h"
 
+volatile uint64_t g_present_count;  // (runtime/ui.c's frame counter: config.c reads it)
+
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 
