@@ -215,6 +215,15 @@ MHGU_SECOND_DISPLAY_WINDOW=640x480 opens it as an ordinary window instead. Teste
 a touch (control file), closing either window. Not tested: a real second monitor (placement, Wayland's full screen),
 real touch and real clicks (a click posted as a window message carries no position SDL uses), Linux beyond compiling.
 
+[Dual Screen] Window = Windowed (2026-12-04, issue #518: portrait desktop monitors left big bars round it): an ordinary
+resizable window on any monitor, no second monitor needed, focusable (keys pressed on it go on to the game; F11 /
+Alt+Enter on it toggle borderless full screen on its monitor). Place, size and full screen kept in bottom_window.txt.
+The picture follows the window: 150 ms after the size settles the panel asks bottom_hud.c for the new size, which makes
+its images again (old ones deferred; the views must be dropped from the view cache with vk_views_forget, which knows them
+by the TexBackend's address: reusing it handed out the old image's view = device lost) and its host slots (marked
+pending, waited for while the panel reads one). Tested on one monitor with the windowed mode (resized tall, wide, a
+quick series of sizes, F11 both ways, Wallpaper, the kept place). MHGU_SECOND_DISPLAY_WINDOW is now this mode at a size.
+
 ## Open questions
 
 - Minimum device: arm64; Android 10+, Vulkan 1.1 with shaderInt64; a Shield TV (3 GB RAM) runs it; other devices roughly Snapdragon 865 /

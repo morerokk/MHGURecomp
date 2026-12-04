@@ -173,6 +173,7 @@
     .bottom_panels = BOTTOM_PANELS_DEFAULT,                                                         \
     .bottom_background = BOTTOM_BG_DARK,                                                            \
     .bottom_wallpaper = "",                                                                         \
+    .bottom_window = BOTTOM_WINDOW_FULL,                                                            \
 
 Config g_config = {CONFIG_DEFAULT_VALUES};
 Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES}; return c; }
@@ -787,6 +788,14 @@ static const char DEFAULT_INI[] =
     "; Empty: each BMP of the folder in turn, 30 seconds each\n"
     "; Default: (empty)\n"
     "Wallpaper =\n"
+#ifndef __ANDROID__
+    "\n"
+    "; The bottom screen's window: FullScreen (it fills the first monitor the game isn't on and never takes the focus from\n"
+    "; the game: a small touch screen, a dual-screen handheld's second panel) or Windowed (an ordinary window you move and\n"
+    "; size on any monitor, the panels kept in shape; click it and press F11 for full screen on its monitor and back)\n"
+    "; Default: FullScreen\n"
+    "Window = FullScreen\n"
+#endif
 #endif
     ;
 
@@ -1005,6 +1014,7 @@ const ConfigSetting g_settings[] = {
     {"Dual Screen", "Panels", SET_TEXT, F(bottom_panels), sizeof g_config.bottom_panels, 0, 0, NULL, NULL, false, ERR_PANELS},
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
+    {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},
 #endif
     {"Multiplayer", "Join", SET_TEXT, F(ldn_join), sizeof g_config.ldn_join, 0, 0, NULL, NULL, false, ERR_NET},
     {"Multiplayer", "Server", SET_TEXT, F(ldn_server), sizeof g_config.ldn_server, 0, 0, NULL, NULL, false, ERR_SERVER},

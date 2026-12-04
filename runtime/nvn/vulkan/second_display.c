@@ -89,16 +89,19 @@ const uint32_t *second_display_wallpaper(uint32_t w, uint32_t h, bool *changed) 
     static char name[sizeof g_config.bottom_wallpaper];
     static uint64_t shown_at;
     static uint32_t *faded;  // (the picture between the two while they fade)
+    static uint32_t lw, lh;  // (the size they were loaded at: a window the player resizes loads them again)
     uint64_t now = SDL_GetTicks();
     *changed = false;
-    if (background != g_config.bottom_background || strcmp(name, g_config.bottom_wallpaper)) {
-        background = g_config.bottom_background;
+    if (background != g_config.bottom_background || strcmp(name, g_config.bottom_wallpaper) || w != lw || h != lh) {
+        bool resized = background == g_config.bottom_background && !strcmp(name, g_config.bottom_wallpaper);
+        background = g_config.bottom_background, lw = w, lh = h;
         snprintf(name, sizeof name, "%s", g_config.bottom_wallpaper);
         for (int i = 0; i < nwallpapers; i++) free(wallpapers[i]);
         nwallpapers = load_wallpapers(w, h, wallpapers, WALLPAPERS_MAX);
         free(faded);
         faded = nwallpapers > 1 ? malloc((size_t)w * h * 4) : NULL;
-        shown = 0, from = -1, shown_at = now, *changed = true;  // (a setting change shows the new one at once)
+        if (!resized || shown >= nwallpapers) shown = 0, shown_at = now;  // (a setting change shows the new one at once;
+        from = -1, *changed = true;                                         // a resize keeps the one shown)
     } else if (nwallpapers > 1 && faded && now - shown_at >= WALLPAPER_SECONDS * 1000u) {
         from = shown, shown = (shown + 1) % nwallpapers, shown_at = now;
     }
@@ -119,12 +122,14 @@ typedef struct {
     uint32_t *frame, w, h;
     const uint32_t *wallpaper;
     bool quest;  // (a quest picture: its panels kept, the wallpaper round them; else all wallpaper)
+    bool done;  // (the frame was written: the picture was of the frame's size)
 } Copy;
 
 // The game's bottom picture (RGBA8, w x h: bottom_hud.c) into the frame, opaque, with the wallpaper round the panels.
 static void hud_copy(const uint32_t *rgba, uint32_t w, uint32_t h, void *ctx) {
-    const Copy *c = ctx;
-    if (w != c->w || h != c->h) return;
+    Copy *c = ctx;
+    if (w != c->w || h != c->h) return;  // (made before the panel's last resize: the next one fits)
+    c->done = true;
     for (uint32_t v = 0; v < h; v++)
         for (uint32_t u = 0; u < w; u++) {
             uint32_t p = rgba[v * w + u];
@@ -135,9 +140,9 @@ static void hud_copy(const uint32_t *rgba, uint32_t w, uint32_t h, void *ctx) {
 
 bool second_display_compose(uint32_t *frame, uint32_t w, uint32_t h, SecondDisplayState *st) {
     bool had_hud = st->hud_seq != 0, changed;
-    Copy c = {frame, w, h, second_display_wallpaper(w, h, &changed), true};
+    Copy c = {frame, w, h, second_display_wallpaper(w, h, &changed), true, false};
     if (changed) st->empty_shown = false;
-    if (bottom_hud_take(hud_copy, &c, &st->hud_seq)) {
+    if (bottom_hud_take(hud_copy, &c, &st->hud_seq) && c.done) {
         if (!had_hud) SD_LOG("showing the game's bottom picture\n");
         st->empty_shown = false;
         return true;

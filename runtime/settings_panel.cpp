@@ -465,7 +465,7 @@ bool equal(const Config &a, const Config &b) {
         return false;
 #ifdef MHGU_DUAL_SCREEN
     if (a.second_display != b.second_display || strcmp(a.bottom_panels, b.bottom_panels) || a.bottom_background != b.bottom_background ||
-        strcmp(a.bottom_wallpaper, b.bottom_wallpaper))
+        strcmp(a.bottom_wallpaper, b.bottom_wallpaper) || a.bottom_window != b.bottom_window)
         return false;
 #endif
     for (int n = 0; n < 4; ++n)
@@ -2142,6 +2142,7 @@ void reset_section() {
         SDL_strlcpy(c.bottom_panels, f.bottom_panels, sizeof c.bottom_panels);
         c.bottom_background = f.bottom_background;
         SDL_strlcpy(c.bottom_wallpaper, f.bottom_wallpaper, sizeof c.bottom_wallpaper);
+        c.bottom_window = f.bottom_window;
 #endif
         break;
     case 1:
@@ -2567,7 +2568,8 @@ void dual_screen_rows(std::vector<Row> &r) {
     r.back().help = tr("MHXX's bottom screen on this device's second screen: the item bar, the map, the Hunter Arts and the other panels you pick leave the main screen and show there, and touching them works like on the 3DS (use a Hunter Art, the item, switch the target). For dual-screen handhelds such as the AYN Thor; needs a device with a second screen.");
 #else
     add_bool(r, "dual", "Bottom screen (second monitor)", &c.second_display, ini("SecondDisplay"));
-    r.back().help = tr("MHXX's bottom screen on another monitor than the game's: the item bar, the map, the Hunter Arts and the other panels you pick leave the game's window and fill that monitor, and touching or clicking them works like on the 3DS (use a Hunter Art, the item, switch the target). For a small touch screen or a dual-screen handheld's second panel; needs a second monitor.");
+    r.back().help = tr("MHXX's bottom screen in a window of its own: the item bar, the map, the Hunter Arts and the other panels you pick leave the game's window and show there, and touching or clicking them works like on the 3DS (use a Hunter Art, the item, switch the target). Full screen it fills another monitor than the game's (a small touch screen, a dual-screen handheld's second panel); windowed it goes on any monitor.");
+    there = there || c.bottom_window == BOTTOM_WINDOW_WINDOWED;  // (a window needs no second monitor)
 #endif
     if (!there) {  // (no second display: greyed out, the setting kept as it is)
         r.back().enabled = false;
@@ -2576,8 +2578,17 @@ void dual_screen_rows(std::vector<Row> &r) {
 #else
         r.back().value = tr("No second monitor");
 #endif
-        return;
     }
+#ifndef __ANDROID__
+    // (with the options while it is on, and also while it is greyed out: Windowed is how a PC with one monitor gets it)
+    if (c.second_display || !there) {
+        add_choice(
+            r, "dual.window", "Bottom screen window", c.bottom_window, {tr("Full screen"), tr("Windowed")},
+            [](int v) { s.draft.bottom_window = v; }, ini("Window"));
+        r.back().help = tr("Full screen: the bottom screen fills the first monitor the game isn't on and never takes the focus from the game (for a touch screen or a handheld's second panel). Windowed: an ordinary window you move and size on any monitor, the panels keeping their shape; click it and press F11 for full screen on its monitor and back.");
+    }
+#endif
+    if (!there) return;
     if (!c.second_display) return;  // (its options only while it is on)
     constexpr int n = (int)(sizeof bottom_layouts / sizeof bottom_layouts[0]);
     std::vector<std::string> names;
@@ -3152,6 +3163,7 @@ bool save() {
     SDL_strlcpy(g_config.bottom_panels, s.draft.bottom_panels, sizeof g_config.bottom_panels);
     g_config.bottom_background = s.draft.bottom_background;
     SDL_strlcpy(g_config.bottom_wallpaper, s.draft.bottom_wallpaper, sizeof g_config.bottom_wallpaper);
+    g_config.bottom_window = s.draft.bottom_window;
     config_second_display_request();  // (applied by the UI thread: nvn/vulkan/second_display*.c)
 #endif
     s.saved_notice = true;

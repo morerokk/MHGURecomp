@@ -12,6 +12,7 @@
 #include "../../config.h"  // (MHGU_DUAL_SCREEN)
 #ifdef MHGU_DUAL_SCREEN
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,34 +199,56 @@ static VkImageAspectFlags depth_aspect(VkFormat f) {
          : f == VK_FORMAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
 }
 
-// The attachments for these formats at the panel's size, made once (the HUD pass keeps its formats).
+// The images of the last size, let go (after the submissions that use them: vk_defer_*). Their views too: the view
+// cache knows them by the TexBackend's address, which the next image of that attachment has again.
+static void free_images(void) {
+    for (uint32_t i = 0; i < natt; i++) {
+        vk_views_forget(&att[i].b);
+        vk_defer_image(att[i].b.image, att[i].b.mem);
+    }
+    if (rgba.image) vk_views_forget(&rgba), vk_defer_image(rgba.image, rgba.mem);
+    memset(att, 0, sizeof att), memset(&rgba, 0, sizeof rgba);
+    natt = 0;
+}
+
+// The attachments for these formats at the panel's size, made again when the panel asks for another size (a window
+// the player resizes: second_display_desktop.c); the HUD pass keeps its formats.
 static bool ensure_images(const VkFormat *color, uint32_t ncolor, VkFormat depth) {
     VkFormat want[9];
     uint32_t n = 0;
     for (uint32_t i = 0; i < ncolor; i++) if (color[i] != VK_FORMAT_UNDEFINED) want[n++] = color[i];
     if (depth != VK_FORMAT_UNDEFINED) want[n++] = depth;
-    bool same = n == natt && img_w;
-    for (uint32_t i = 0; same && i < n; i++) same = att[i].format == want[i];
-    if (same) return true;
-    if (natt) {
+    bool formats = n == natt;
+    for (uint32_t i = 0; formats && i < n; i++) formats = att[i].format == want[i];
+    uint32_t w = atomic_load(&want_w), h = atomic_load(&want_h);
+    if (formats && img_w == w && img_h == h) return true;
+    if (natt && !formats) {
         static bool told;
         if (!told) told = true, LOG("[bottom-hud] a HUD pass of other formats: not drawn\n");
         return false;
     }
-    img_w = atomic_load(&want_w), img_h = atomic_load(&want_h);
+    free_images();
+    img_w = w, img_h = h;
     static const VkComponentMapping id = {0};
     for (uint32_t i = 0; i < n; i++) {
         bool is_depth = depth != VK_FORMAT_UNDEFINED && i == n - 1;
         VkImageAspectFlags a = is_depth ? depth_aspect(want[i]) : VK_IMAGE_ASPECT_COLOR_BIT;
         VkImageUsageFlags u = is_depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                                        : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (!make_image(&att[i].b, want[i], a, u)) { LOG("[bottom-hud] could not make a %ux%u image\n", img_w, img_h); return false; }
+        if (!make_image(&att[i].b, want[i], a, u)) {
+            LOG("[bottom-hud] could not make a %ux%u image\n", img_w, img_h);
+            natt = i, free_images(), img_w = img_h = 0;
+            return false;
+        }
         att[i].format = want[i];
         att[i].view = vk_image_view(&att[i].b, VK_IMAGE_VIEW_TYPE_2D, want[i], 0, 1, 0, 1, id, a);
     }
-    if (!make_image(&rgba, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
-                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
     natt = n;
+    if (!make_image(&rgba, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+        free_images(), img_w = img_h = 0;
+        return false;
+    }
     LOG("[bottom-hud] %ux%u, %u attachments, colour format %d\n", img_w, img_h, n, att[0].format);
     return true;
 }
@@ -233,12 +256,26 @@ static bool ensure_images(const VkFormat *color, uint32_t ncolor, VkFormat depth
 // ---- host copies: the panel reads one slot while the game fills another
 #define SLOTS 3
 #define PENDING UINT64_MAX
-static struct { VkBuffer buf; VmaAllocation mem; uint32_t *px; _Atomic uint64_t seq; } slot[SLOTS];
+static struct { VkBuffer buf; VmaAllocation mem; uint32_t *px, w, h; _Atomic uint64_t seq; } slot[SLOTS];
 static _Atomic int reading = -1;
 static int last_slot;
 
+// The slots of another size let go: each marked pending first (the panel then never starts on it, see take_slot),
+// waited for while the panel is still copying out of it (a copy of one picture: a millisecond or so), then freed after
+// the submissions that write it.
+static void free_slots(void) {
+    for (int i = 0; i < SLOTS; i++) {
+        if (!slot[i].px) continue;
+        atomic_store(&slot[i].seq, PENDING);
+        while (atomic_load(&reading) == i) sched_yield();
+        vk_defer_buffer(slot[i].buf, slot[i].mem);
+        slot[i].buf = VK_NULL_HANDLE, slot[i].mem = NULL, slot[i].px = NULL, slot[i].w = slot[i].h = 0;
+    }
+}
+
 static bool ensure_slots(void) {
-    if (slot[0].px) return true;
+    if (slot[SLOTS - 1].px && slot[0].w == img_w && slot[0].h == img_h) return true;
+    free_slots();
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)img_w * img_h * 4,
                              .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO,
@@ -247,10 +284,12 @@ static bool ensure_slots(void) {
         VmaAllocationInfo info;
         if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &slot[i].buf, &slot[i].mem, &info) != VK_SUCCESS) {
             LOG("[bottom-hud] no host memory for the copies\n");
+            slot[i].buf = VK_NULL_HANDLE, slot[i].mem = NULL;
+            free_slots();
             return false;
         }
-        slot[i].px = info.pMappedData;
-        atomic_store(&slot[i].seq, 0);
+        slot[i].px = info.pMappedData, slot[i].w = img_w, slot[i].h = img_h;
+        atomic_store(&slot[i].seq, 0);  // (after its size: the panel reads those once it sees a number here)
     }
     return true;
 }
@@ -527,7 +566,7 @@ bool bottom_hud_take(void (*copy)(const uint32_t *rgba, uint32_t w, uint32_t h, 
         return false;
     }
     vmaInvalidateAllocation(g_vk.vma, slot[best].mem, 0, VK_WHOLE_SIZE);
-    copy(slot[best].px, img_w, img_h, ctx);
+    copy(slot[best].px, slot[best].w, slot[best].h, ctx);  // (its own size: the panel may have asked for another since)
     atomic_store(&reading, -1);
     *seq = best_seq;
     return true;
