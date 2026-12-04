@@ -287,11 +287,16 @@ static uint32_t fnhook_outer(uint32_t addr) {
 
 // Interpreted code calling or jumping to addr, a hooked entry inside interpreted code (interp.c): the call must go
 // through rt_dispatch (the function's FN_ENTER) for its hook to run, unless the hook is only its interpreted function's
-// own stub (dispatch_interpret), which would just come back to the code the run is about to go on with.
-bool fnhook_diverts(uint32_t addr) {
+// own stub (dispatch_interpret), which would just come back to the code the run is about to go on with. at: the code
+// that branched. A stub's own jump to its function never does: a stub is the function unhooked. A hook set over it
+// later keeps it as its original (Forge's hook_install: prev), and that original going through the hook again
+// recursed until the stack ran out (0.21.3: a plugin's hook inside a function, which makes it interpreted, and
+// another's at its entry; skin_loader, Definitive Edition).
+bool fnhook_diverts(uint32_t addr, uint32_t at) {
+    uint32_t stubs = __atomic_load_n(&interp_stubs, __ATOMIC_ACQUIRE);
+    if (stubs && at - stubs < MAX_INTERP_FNS * 8) return false;
     uint32_t d = fnhook_outer(addr);
     if (!d) d = fnhook_get(addr);
-    uint32_t stubs = __atomic_load_n(&interp_stubs, __ATOMIC_ACQUIRE);
     return d && !(stubs && d - stubs < MAX_INTERP_FNS * 8);
 }
 

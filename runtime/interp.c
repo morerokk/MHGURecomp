@@ -1492,8 +1492,9 @@ static uint32_t code_word(uint32_t pc) {
 // mod's patched function calling another patched one skipped the port's hook on it (#522: Definitive Edition patches
 // both 0x5ba8fc and 0x5bb318, and Village quests at the Hub all went on the 7-star board). from: the branch's own
 // address (0: not known, an indirect jump: a call). A loop back to the function's first instruction is not a call.
-static bool hooked_entry(uint32_t next, int link, uint32_t from) {
-    if (next >= HLE_BASE || !((g_fnhook[next >> 5] >> ((next >> 2) & 7)) & 1) || !fnhook_diverts(next)) return false;
+// at: the block that branched (the JIT: the one the run loop entered; a stub's block ends at its jump, unchained).
+static bool hooked_entry(uint32_t next, int link, uint32_t from, uint32_t at) {
+    if (next >= HLE_BASE || !((g_fnhook[next >> 5] >> ((next >> 2) & 7)) & 1) || !fnhook_diverts(next, at)) return false;
     uint32_t end;
     return link || !from || dispatch_function_at(from, &end) != next;
 }
@@ -2009,7 +2010,7 @@ static void interp_run_inner(Cpu *c) {
                 continue;
             }
         }
-        if (interp_owns(next) && !hooked_entry(next, link, pc)) {
+        if (interp_owns(next) && !hooked_entry(next, link, pc, pc)) {
             pc = next;
             if (b) {  // link b to the block at next (unless finding it dropped the blocks)
                 uint32_t epoch = t_blocks->epoch;

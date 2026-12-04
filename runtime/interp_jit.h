@@ -277,7 +277,7 @@ static void jit_run(Cpu *c, JitTls *t) {
             retpc = last + 4;
         }
         if (next == ret && !link && c->r[13] >= sp) break;
-        if (interp_owns(next) && !hooked_entry(next, link, retpc ? retpc - 4 : 0)) {
+        if (interp_owns(next) && !hooked_entry(next, link, retpc ? retpc - 4 : 0, pc)) {
             if (site && t->epoch == ep) {  // chain the exit to the next block
                 uint8_t *nb = jit_get(t, next, ret);
                 if (nb && t->epoch == ep) jit_patch_site(t, site, nb);
