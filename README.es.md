@@ -512,6 +512,11 @@ confianza**. No se carga nada si no lo pides: pon la carpeta del módulo en `eng
 una línea propia de `engine_modules\enabled.txt`. `log.txt` indica los que se han cargado. Detalles para quienes los programan:
 [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
 
+Para quienes crean mods: los mods del juego deberían ser siempre plugins de Forge (o mods de datos), no módulos del motor. Forge
+ya puede hacer casi cualquier cosa con el juego, y sus plugins también funcionan en una Switch y en emuladores. Los módulos del
+motor son para lo que solo tiene sentido en el port, como otro escalador o la integración con los amigos de Steam
+([más](docs/ENGINE-MODULES.md#use-forge-for-game-mods)).
+
 ## Trucos
 
 Puedes configurar los trucos en el menú F1. También puedes configurarlos a mano poniendo archivos .txt en la

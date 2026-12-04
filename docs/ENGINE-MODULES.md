@@ -17,6 +17,31 @@ be mixed up; "plugin" on its own means a Forge plugin.
   same with or without modules. (A module that wants to work with mods would need an explicit API for it; there is none.)
 * `MHGU_ENGINE_MODULES_DIR` moves the folder, like `MHGU_MODS_DIR`. Not available on Android.
 
+## Use Forge for game mods
+
+**Mods of the game should always be Forge plugins (or data mods), never engine modules.** Forge can already do just about
+anything with the game: hook and replace its functions, read and write its memory, add menus and settings. A Forge plugin runs
+on a Switch, on emulators and here alike; a module that changes the game runs only here, and only on the releases its author
+has checked. "It's easier as native code" is not a reason: the port runs Forge plugins too.
+
+Engine modules are for what only makes sense in the port: things the Switch and emulators don't have, or that change how the
+port itself works. For example:
+
+* another upscaler (FSR 4), or a change to the port's renderer, audio output, window or input;
+* tying the port to the PC around it, such as Steam Friends integration;
+* changing or extending a feature that belongs to the port rather than the game.
+
+If a mod would make sense on a Switch or an emulator, it is a Forge plugin. Besides reaching more players:
+
+* **The game's code is not an interface.** It is generated (`generated/`, built into `mhgugame.dll` / `.so`) and built again for
+  every release: functions are inlined or split differently, and the port replaces some with its own (`tools/gen.py`). A
+  module that hooks or patches it can break with any release, without notice.
+* **Forge plugins already get the port's extras.** The port adds to Forge's API for the mouse and its keybinds
+  (`forge_input_*`, see the README's Mods section and `runtime/forge.c`), so a plugin can use those here without becoming an
+  engine module.
+* **Ask first.** If a change to the game really can't be made as a Forge plugin, open an issue: it may belong in the port, as a
+  setting, rather than in a module that works only here.
+
 ## The port has no hooks for any module
 
 The port knows nothing of what a module does. There is no "upscaler provider" or any other feature-specific seam in

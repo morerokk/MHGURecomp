@@ -445,6 +445,10 @@ RoomPassword =       ; 선택 사항: 룸 비밀번호
 않습니다. 모듈 폴더를 `engine_modules\`에 넣고, `engine_modules\enabled.txt`에 그 폴더 이름을 한 줄에 하나씩
 추가하세요. 로드된 항목은 `log.txt`에 기록됩니다. 모듈 제작자를 위한 자세한 내용: [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
 
+모드 제작자분들께: 게임 모드는 엔진 모듈이 아니라 항상 Forge 플러그인(또는 데이터 모드)으로 만들어 주세요. Forge로 게임에서
+거의 모든 것을 할 수 있고, Forge 플러그인은 Switch와 에뮬레이터에서도 동작합니다. 엔진 모듈은 다른 업스케일러나 Steam 친구
+연동처럼 포트에서만 의미가 있는 기능을 위한 것입니다([자세히](docs/ENGINE-MODULES.md#use-forge-for-game-mods)).
+
 ## 치트
 
 치트는 F1 메뉴에서 설정할 수 있습니다. `cheats/` 하위 폴더에 .txt 파일을 넣어 직접 설정할 수도 있습니다.

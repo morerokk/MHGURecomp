@@ -327,6 +327,8 @@ RoomPassword =       ; optional: a password for the room
 
 引擎模块是扩展本移植版本身（而不是游戏）的原生程序（例如另一种超分辨率方案）。它们不是模组，也不是 Forge 插件，而且**它们以与游戏相同的权限运行，所以只安装你信任的模块**。除非你主动要求，否则不会加载任何模块：把模块的文件夹放进 `engine_modules\`，并在 `engine_modules\enabled.txt` 中单独一行写上它的文件夹名。`log.txt` 会列出加载了哪些模块。面向模块作者的详细说明：[docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md)。
 
+致模组作者：游戏模组应该始终做成 Forge 插件（或数据模组），而不是引擎模块。Forge 几乎可以对游戏做任何修改，而且 Forge 插件在 Switch 和模拟器上同样能运行。引擎模块用于只在本移植版中才有意义的功能，例如另一种超分辨率方案或 Steam 好友集成（[详情](docs/ENGINE-MODULES.md#use-forge-for-game-mods)）。
+
 ## 金手指
 
 你可以在 F1 菜单中配置金手指。也可以手动配置：把 .txt 文件放进 `cheats/` 子文件夹。

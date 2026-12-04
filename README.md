@@ -464,6 +464,10 @@ mods or Forge plugins, and **they run with the same rights as the game, so only 
 you ask for it: put the module's folder in `engine_modules\` and add its folder name on a line of its own in
 `engine_modules\enabled.txt`. `log.txt` lists what was loaded. Details for module authors: [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
 
+For mod makers: mods of the game should always be Forge plugins (or data mods), not engine modules. Forge can already do just
+about anything with the game, and its plugins also run on a Switch and on emulators. Engine modules are for what only makes
+sense in the port, such as another upscaler or Steam Friends integration ([more](docs/ENGINE-MODULES.md#use-forge-for-game-mods)).
+
 Launchers and mod managers can tell from the game's exit code whether it closed normally or crashed, and whether the crash
 was in the game, the port, a Forge plugin, a subsdk mod or an engine module: [docs/EXIT-CODES.md](docs/EXIT-CODES.md).
 
