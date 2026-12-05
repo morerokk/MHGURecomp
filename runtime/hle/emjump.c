@@ -58,3 +58,50 @@ void emjump_launch(Cpu *c) {
     if (!off && t > 0.0f && t < 2.0f) v = (2.0f * v + 2.0f * a - 0.5f * t * t * a) / t;
     STF(b + 0x14, v);
 }
+
+// Plesioth's hop out of the water (em010, action 6:14): launched from under the water (vertical speed +0x14 = 144,
+// gravity +0x24 = -6 a frame), each update it moves with 0x27d7c4 (pos += v t + a t^2 / 2, v += a t; t its step,
+// monster +0x1c) and is lifted to the ground (0x2bf0f4, where that move ends: below the ground's height, status +0x5b4
+// and a term, it is set there and returns 1; the hop's own code, 0xf69f78, ignores that while it still rises). The
+// first move from under the water ends below the ground, so the arc starts from the ground one update into the hop:
+// 2 frames at 30 fps, with the speed those 2 frames left (132), 1 frame at 60 (138): it peaked 2009 at 30 fps and
+// 2144 at 60 (landing the same). Here, while less than 2 frames of the hop have gone by, the lift leaves the monster
+// as far under the ground as the arc still rises by frame 2 (or where the move left it, when that is higher), so it
+// is where the 30 fps game has it at frame 2 (at the ground, speed 132), and on the 30 fps arc from there.
+// The frames since the launch: the first call of a hop is one step into it; a call whose speed isn't the last one
+// plus a t is a new hop. MHGU_NO_EMJUMP=1: the original; MHGU_LOG_EMJUMP=1: each lift in the first 2 frames.
+#include <math.h>
+
+#define FN_GROUND    0x2bf0f4u  // (monster, s0): the monster's height kept at or above the ground; 1 when lifted
+#define LR_HOP_MOVE  0xf69f78u  // the hop's update, after its move (0x27d7c4 ends in a tail call of FN_GROUND)
+#define EN_STATUS    0x1428u    // monster: its status block (+0x14 vertical speed, +0x24 gravity, +0x44 height)
+#define HOP_SLOTS    4
+
+static struct { uint32_t st; float t, v; } g_hop[HOP_SLOTS];  // hops seen: status block, frames into it, last speed
+static int g_hop_log;
+
+static void ground(Cpu *c) {
+    uint32_t en = c->r[0];
+    if (c->r[14] != LR_HOP_MOVE) { fnhook_call_original(c, FN_GROUND); return; }
+    uint32_t st = LD32(en + EN_STATUS);
+    float step = LDF(en + 0x1cu), v = LDF(st + 0x14), a = LDF(st + 0x24), y0 = LDF(st + 0x44);
+    int k = 0;
+    while (k < HOP_SLOTS - 1 && g_hop[k].st && g_hop[k].st != st) k++;
+    bool cont = g_hop[k].st == st && fabsf(v - (g_hop[k].v + a * step)) <= 0.001f + 0.01f * fabsf(a * step);
+    float t = cont ? g_hop[k].t + step : step;
+    g_hop[k].st = st, g_hop[k].t = t, g_hop[k].v = v;
+    fnhook_call_original(c, FN_GROUND);
+    if (c->r[0] != 1 || !(step > 0.0f && step < 2.0f) || t >= 2.0f - 0.01f || !(v > 0.0f)) return;
+    float y = LDF(st + 0x44), left = 2.0f - t, rise = v * left + 0.5f * a * left * left;  // (the arc to frame 2)
+    if (!(rise > 0.0f)) return;
+    float y1 = y0 + rise <= y ? y - rise : y0;
+    if (g_hop_log) LOG("[emjump] hop %08x: %.2f frames in, %.1f lifted to %.1f, left at %.1f (rises %.1f by frame 2)\n", st,
+                       (double)t, (double)y0, (double)y, (double)y1, (double)rise);
+    STF(st + 0x44, y1);
+}
+
+void emjump_init(void) {
+    if (getenv("MHGU_NO_EMJUMP") && *getenv("MHGU_NO_EMJUMP") == '1') return;
+    g_hop_log = getenv("MHGU_LOG_EMJUMP") && *getenv("MHGU_LOG_EMJUMP") == '1';
+    fnhook_set(FN_GROUND, hle_register("emjump:ground", ground));
+}
