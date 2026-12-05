@@ -266,7 +266,7 @@ static void create_device(void) {
         g_vk.bias_sync = dp.driverID == VK_DRIVER_ID_MESA_RADV;
     }
     if (getenv("MHGU_VK_BIAS_SYNC")) g_vk.bias_sync = atoi(getenv("MHGU_VK_BIAS_SYNC")) != 0;
-    if (g_vk.bias_sync) LOG("[vk] depth-only passes: a barrier where the polygon offset changes (RADV)\n");
+    if (g_vk.bias_sync) LOG("[vk] depth-only passes: a barrier where the program or polygon offset changes (RADV)\n");
     if (g_vk.no_poll) {
         g_vk.fences = true;
         LOG("[vk] no completion checks: a fence per submission, waited for by a thread of its own\n");

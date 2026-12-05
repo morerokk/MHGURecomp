@@ -4510,20 +4510,26 @@ static void draw(CmdRec *r, bool indexed) {
     if (in_pass && pass_models && !pass_msaa && ms_want_depth && !pass_want_depth) st.rt_dirty = true;
     if (in_pass && pass_models && pass_msaa && !ms_want_depth && !models_2d_in_samples()) st.rt_dirty = true;
     models_fxaa_track(ms_want_depth);  // (FXAA: the same, models_fxaa_end)
-    // RADV (g_vk.bias_sync, device.c): in a depth-only pass a draw whose polygon offset or polygon state (offset enable,
-    // culling, winding) differs from the draw before starts a new pass, behind a full barrier. Without it the Steam Deck's
-    // shadow cascades came out wrong one at a time (the terrain and its decals flickering black, mostly with shadow
-    // casters at ground level: small monsters, the area 6 rock sunk into the ground). Found on the Deck: RADV_DEBUG=
-    // syncshaders hid it; barriers in colour passes, or the state sent again without a barrier, did not; these did, at
-    // about 0.6 ms of a 5.3 ms frame there. Within a pass draws get no barrier otherwise.
+    // RADV (g_vk.bias_sync, device.c): in a depth-only pass a draw whose program, polygon offset or polygon state (offset
+    // enable, culling, winding) differs from the draw before starts a new pass, behind a full barrier. Without it the
+    // Steam Deck's shadow cascades came out wrong one at a time (the terrain and its decals flickering black, or all but a
+    // square around the hunter: the near cascade; mostly with shadow casters at ground level: small monsters, the area 6
+    // rock sunk into the ground; Deserted Island harvest tours). Found on the Deck: RADV_DEBUG=syncshaders hid it;
+    // barriers in colour passes, the state sent again without a barrier, RADV_DEBUG=nobinning, or barriers where the
+    // depth / stencil state changes did not; a barrier before every draw of a depth-only pass did. Bisected live (paused,
+    // flickering): offset / polygon changes alone (0.20.3 - 0.21.4) left it in the harvest tours; with program changes
+    // it went, at about 0.75 ms of a 15 ms frame (1920x1080) there. Within a pass draws get no barrier otherwise.
     if (g_vk.bias_sync) {
         static float last_offset[3];
         static uint8_t last_poly[4];
+        static NvnProgram *last_prog;
         if (in_pass && pass_ncolor == 0 &&
-            (memcmp(last_offset, st.poly_offset, sizeof last_offset) || memcmp(last_poly, st.poly, sizeof last_poly)))
+            (last_prog != st.program || memcmp(last_offset, st.poly_offset, sizeof last_offset) ||
+             memcmp(last_poly, st.poly, sizeof last_poly)))
             st.rt_dirty = true;
         memcpy(last_offset, st.poly_offset, sizeof last_offset);
         memcpy(last_poly, st.poly, sizeof last_poly);
+        last_prog = st.program;
     }
     if (st.rt_dirty) vk_end_pass();  // (MSAA: the ending pass marks its targets for resolving before they are read)
     ms_resolve_sampled(0, pr->vi);

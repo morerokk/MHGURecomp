@@ -1878,7 +1878,7 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   fwprintf before and so never reached log.txt or logcat. The Makefile now rebuilds the FSR C++ objects when those
   forced headers change (header dependencies aren't tracked). Next: that log from the reporter.
 
-## Steam Deck: terrain flickering black in Deserted Island area 6 (issue #232, fixed 2026-11-25)
+## Steam Deck: terrain flickering black in Deserted Island area 6 (issue #232, fixed 2026-11-25, again 2026-12-05)
 
 - Symptom (RADV only: Steam Deck, Mesa 26.0.0-devel VANGOGH): terrain and its decals, sometimes parts of monsters,
   flicker black for a frame, two or three times every few seconds. Either a square around the hunter or everything but
@@ -1905,6 +1905,14 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   MHGU_VK_BIAS_SYNC=1 / 0 turns it on / off on any driver. Cost on the Deck (paused in area 6, gpuprof): GPU busy
   5.34 -> 5.92 ms a frame, 60 fps unchanged. Off on the R9 (AMD's Windows driver). Checked on the Deck: rock broken,
   small monsters around, the pause screen: no flicker.
+- Still there in 0.20.3 - 0.21.4 (2026-12-05), with the workaround on: reports from Deserted Island harvest tours (Hub
+  10201 on an LCD Deck with Mesa 26.1.99; on the user's Deck in area 6 after a while, no rock needed). Repro now:
+  MHGU_QUICKHUNT=822 (Harvest Tour: Deserted Island, Village high rank) MHGU_START_AREA=6, pause where it flickers.
+  Bisected live again (MHGU_CONTROL "biassync" modes, temporary): a barrier before every draw and clear of a depth-only
+  pass hid it; the 0.20.3 rule didn't (switching back brought it straight back); adding depth / stencil state changes
+  didn't; adding program changes (st.program differs from the draw before) did. RADV_DEBUG=nobinning didn't (this
+  Mesa has no switch for out-of-order rasterization). So the workaround now also starts a new pass where a depth-only
+  pass's program changes. Cost (paused, gpuprof, 3D at 1920x1080): GPU busy 15.0 -> 15.75 ms a frame.
 
 ## Switch 2 controllers on Windows: SDL3 built with libusb (2026-11-26)
 
