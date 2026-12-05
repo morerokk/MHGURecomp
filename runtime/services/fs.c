@@ -15,6 +15,7 @@
 #include "../kernel.h"
 #include "../mods.h"
 #include "../romfs.h"
+#include "../datafix.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
 #define FS_PATH_EXISTS MAKE_RESULT(2, 2)
@@ -50,8 +51,12 @@ static Service *open_romfs_storage(void) {
     if (!opened) {
         char base[1024];
         snprintf(base, sizeof base, "%s/romfs", g_game_dir);
-        const char *layers[64];
-        int n = mods_romfs_layers(layers, 64);
+        const char *layers[65];
+        // (the game's own data fixed, first: the mods go over it, runtime/datafix.c)
+        const char *fixes = datafix_layer(base);
+        int n = fixes ? 1 : 0;
+        if (fixes) layers[0] = fixes;
+        n += mods_romfs_layers(layers + n, 64);
         if (!romfs_open(base, layers, n)) {
             rt_blame(EXIT_CANT_START);  // (the game files: missing, or not readable)
             FATAL("cannot read the game's romfs folder (%s)\n", base);
