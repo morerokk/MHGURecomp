@@ -741,8 +741,9 @@ static void control_poll(void) {
 // [Controls] Controller picks one of them for this window (two copies of the game on one computer, a controller
 // each): only that one is read, its presses alone make it the one in use, and while it isn't connected none is. Each
 // controller's value is "<vendor>:<product> <key> <name>", the key from what tells two of one model apart after a
-// restart: s<hash> its serial number (most Bluetooth and HIDAPI controllers: PlayStation, Switch), else p<hash> its
-// device path (the USB port it is in), else n<k> the k-th open of that model (in the order they were connected).
+// restart: v<slot> Steam Input's slot for its virtual controller, else s<hash> its serial number (most Bluetooth and
+// HIDAPI controllers: PlayStation, Switch), else p<hash> its device path (the USB port it is in), else n<k> the k-th
+// open of that model (in the order they were connected).
 // Only vendor:product and key are compared: the name is for people (and for the menu's row of one not connected).
 static char pick[160];   // the value chosen, "" for Auto
 static int pick_gen = -1;
@@ -752,12 +753,24 @@ static uint32_t fnv1a(const char *s) {
     for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
     return h;
 }
+// Steam Input's virtual controller (Steam reads the real one, hides it from the game and feeds this one instead).
+// SDL gives it the real controller's name and vendor:product; only its GUID still says Valve's virtual gamepad,
+// 28de:11ff. It has no serial, and its device path (/dev/input/event<n>) can differ at the next start, but SDL makes
+// its player index Steam's slot for it.
+static bool steam_virtual_id(SDL_JoystickID id) {
+    Uint16 vid = 0, pid = 0;
+    SDL_GetJoystickGUIDInfo(SDL_GetJoystickGUIDForID(id), &vid, &pid, NULL, NULL);
+    return vid == 0x28de && pid == 0x11ff;
+}
+static bool pad_steam_virtual(SDL_Gamepad *p) { return steam_virtual_id(SDL_GetGamepadID(p)); }
 static void pad_value(SDL_Gamepad *p, char *out, size_t size) {
     SDL_JoystickID id = SDL_GetGamepadID(p);
     Uint16 vid = SDL_GetGamepadVendor(p), pid = SDL_GetGamepadProduct(p);
     const char *serial = SDL_GetGamepadSerial(p), *path = SDL_GetGamepadPath(p), *name = SDL_GetGamepadName(p);
     char key[16];
-    if (serial && *serial) snprintf(key, sizeof key, "s%08x", fnv1a(serial));
+    int slot = pad_steam_virtual(p) ? SDL_GetGamepadPlayerIndex(p) : -1;
+    if (slot >= 0) snprintf(key, sizeof key, "v%d", slot);
+    else if (serial && *serial) snprintf(key, sizeof key, "s%08x", fnv1a(serial));
     else if (path && *path) snprintf(key, sizeof key, "p%08x", fnv1a(path));
     else {
         int k = 1;
@@ -806,8 +819,10 @@ static void pads_publish(void) {
             same++;
             if (SDL_GetGamepadID(pads[j].pad) < SDL_GetGamepadID(pads[i].pad)) before++;
         }
-        if (same > 1) snprintf(list[n].label, sizeof list[n].label, "%s (%d)", name ? name : "Controller", before + 1);
-        else snprintf(list[n].label, sizeof list[n].label, "%s", name ? name : "Controller");
+        const char *via = pad_steam_virtual(pads[i].pad) ? " (Steam Input)" : "";  // (named after the real one)
+        if (same > 1)
+            snprintf(list[n].label, sizeof list[n].label, "%s (%d)%s", name ? name : "Controller", before + 1, via);
+        else snprintf(list[n].label, sizeof list[n].label, "%s%s", name ? name : "Controller", via);
         list[n].in_use = pads[i].pad == pad;
     }
     SDL_LockSpinlock(&pads_lock);
@@ -862,8 +877,9 @@ static bool pad_can_rumble(SDL_Gamepad *p) {
 static void log_pad(SDL_JoystickID id, const char *tag) {
     const char *name = SDL_GetGamepadNameForID(id);
     SDL_Gamepad *open = SDL_GetGamepadFromID(id);  // (rumble is known once it's open; skipped ones aren't)
-    LOG("[input] %s: %s (%04x:%04x), SDL mapping %s%s\n", tag, name ? name : "?", SDL_GetGamepadVendorForID(id),
-        SDL_GetGamepadProductForID(id), SDL_GetGamepadMappingForID(id) ? "known" : "NONE (SDL guesses the buttons)",
+    LOG("[input] %s: %s (%04x:%04x)%s, SDL mapping %s%s\n", tag, name ? name : "?", SDL_GetGamepadVendorForID(id),
+        SDL_GetGamepadProductForID(id), steam_virtual_id(id) ? " via Steam Input" : "",
+        SDL_GetGamepadMappingForID(id) ? "known" : "NONE (SDL guesses the buttons)",
         !open ? "" : pad_can_rumble(open) ? ", rumble yes" : ", rumble NO (SDL can't rumble it)");
 }
 

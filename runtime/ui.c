@@ -362,7 +362,24 @@ void ui_init(void) {
     // core, with no syscalls). Without the sentinel it blocks until an event arrives or the timeout is up.
     SDL_SetHint(SDL_HINT_POLL_SENTINEL, "0");
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Steam Input on a Wayland desktop. SDL 3.4 opens a Wayland window when the compositor has fifo-v1 (KDE Plasma 6),
+    // but Steam tells whether the game is in front from X11 focus and can't see a Wayland window: it keeps its Desktop
+    // layout and the virtual pad it made for the game sends nothing (reported on CachyOS and SteamOS desktop mode).
+    // Started by Steam with an X server there (XWayland): X11 first, Wayland if X11 fails. Not inside gamescope (Game
+    // Mode works as it is), and not when the player chose a driver (SDL_VIDEO_DRIVER=wayland keeps Wayland).
+    bool steam_x11 = (getenv("SteamGameId") || getenv("SteamAppId") ||
+                      getenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD")) &&
+                     getenv("WAYLAND_DISPLAY") && getenv("DISPLAY") && !getenv("GAMESCOPE_WAYLAND_DISPLAY") &&
+                     !getenv("SDL_VIDEO_DRIVER");
+    if (steam_x11) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) FATAL("SDL_Init: %s\n", SDL_GetError());
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (steam_x11)
+        LOG("[ui] started by Steam on a Wayland desktop: X11 first, so Steam Input sees the window in front "
+            "(SDL_VIDEO_DRIVER=wayland for Wayland)\n");
+#endif
     int sdl = SDL_GetVersion();
 #ifdef MHGU_SDL_BUNDLED
     extern char g_sdl_choice[];  // (runtime/platform/linux_sdl.c)
