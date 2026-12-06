@@ -9,6 +9,11 @@
 // in the neighbour. The game truncates the turn to an integer per update; above 30 fps the fraction is carried to the
 // next update (per monster), so the turn adds up to the 30 fps one. step / 2 is at most 1 (below 30 fps as the
 // original). MHGU_NO_EMTURN=1: the original (for comparing).
+// Akantor (em033), actions 7:0 / 7:36 (the tail swipe, 0x103e054 sub-state 1): each update it turns by
+//     16384 / (motion length / 2)
+// a quarter turn spread over the motion's 30 fps updates (the length +0x504 in 60 fps frames), with no frame step:
+// at 240 fps 8x the turn per update, 730 degrees over the swipe instead of 91 (a slow spin). The patch on its vdiv
+// multiplies the quotient by step / 2 (the monster's +0x1c), the fraction carried as above.
 #include <math.h>
 #include <stdlib.h>
 
@@ -40,4 +45,11 @@ float emturn_div(uint32_t en, float a, float b, float half_step) {
     float q = a / b;
     if (off() || !(half_step > 0.0f && half_step < 1.0f)) return carry_for(en, q, false);
     return carry_for(en, q * half_step * half_step, true);
+}
+
+// The vdiv `q = a / b` of a turn made once per update (en: the monster, its frame step at +0x1c).
+float emturn_per_update(uint32_t en, float a, float b) {
+    float q = a / b, half_step = LDF(en + 0x1cu) * 0.5f;
+    if (off() || !(half_step > 0.0f && half_step < 1.0f)) return carry_for(en, q, false);
+    return carry_for(en, q * half_step, true);
 }

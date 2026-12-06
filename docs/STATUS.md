@@ -917,6 +917,16 @@ shared 0x277114 (heading) and 0x2c2864 (root motion), both stepped; his own unsc
 0x107d9c8, 0x1079b00, 0x1079da8) are one-off offsets when a motion starts. Not covered: actions the sweep plays with
 the hunter straight ahead, so a bite that homes in on a hunter at its side was not seen turning; enraged vs calm
 variants were not told apart.
+Akantor's tail swipe (2026-12-07): fixed. Reported (issue #442): Akantor's "Attack ID 0700" tail swipe does a slow spin at
+high frame rates, normal at 30 fps. That ID is action 7:0 (7:36 is the same move). Quest 1017 (Akantor alone, Ingle Isle),
+emsweep 7 0 60 at 30 and 240 fps: everything matches except 7:0 / 7:36, 91 degrees turned at 30 fps and 730 at 240
+(no movement, 6.7 s). Writer (interpwatch on status +0x54): 0x103e0e8 in 0x103e054 (sub-state 1), every update
+`heading -= (int)(16384 / (motion length / 2))`, a quarter turn spread over the motion's 30 fps updates (length +0x504
+in 60 fps frames, via 0x2b09f0) with no frame step. Fix (emturn.c emturn_per_update, tools/gen.py PATCHES 0x103e0d0, its
+vdiv): the quotient times step / 2, the fraction carried. Checked: 91 / 91 / 92 degrees at 30 / 60 / 240 fps, both
+actions. Scan of main for the motion-length getters (0x2b09f0 / 0x2b09e4) followed by a vdiv and a heading store: the
+other hits (0x1181204, 0x1183e64) set the heading from the motion frame (absolute), not per update. Rig (scratchpad,
+C:\MHGURecompile\scratch-akan): run.sh <tag> 1017 <fps>, ana.py, scan.py.
 
 Hellblade Glavenus' tail slam (2026-11-25): no frame-rate difference found. Reported (the Pierce reporter, recomp at 60
 fps, a GIF): in the black-tail state, the overhead tail slam (rears back, pivots ~90 degrees, tail down beside the
