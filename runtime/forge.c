@@ -1498,6 +1498,14 @@ static void app_run(Cpu *c) {
             p->active = false;
             continue;
         }
+        // The emulators' Partial Archives plugin (merges nativeNX/partial/<mod>/ archives over the game's when they
+        // are read): romfs.c merges that folder itself when the mods load. MHGU_FORGE_PARTIAL=1 starts it anyway
+        // (tests: romfs.c then leaves the folder as plain files)
+        if (!strcmp(gstr(p->param + 6), "Partial Archives") && !(getenv("MHGU_FORGE_PARTIAL") && *getenv("MHGU_FORGE_PARTIAL") == '1')) {
+            LOG("[forge] plugin %s (Partial Archives) not started: built into the port\n", p->name);
+            p->active = false;
+            continue;
+        }
         if (p->on_init) {
             flog(0, "Initializing plugin app:/nativeNX/plugins/%s", p->name);
             gcall(c, p->on_init, 0, 0, 0, 0);

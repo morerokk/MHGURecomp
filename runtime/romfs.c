@@ -29,7 +29,8 @@ typedef struct {
     uint32_t off;
     Dir *parent;
     char *rpath;        // path inside the RomFS
-    int8_t partial;     // (a mod's archive) arc_partial against the file it replaces, found ahead: 1 yes, 2 no, 0 not yet
+    int8_t partial;     // (a mod's archive) arc_partial against the file it replaces, found ahead: 1 yes, 2 no, 0 not
+                        // yet; 3 from nativeNX/partial/ (merged over the file, never in its place)
 } File;
 struct Dir {
     char *name;
@@ -288,7 +289,8 @@ static int merge(Dir *dst, Dir *src) {
             // (merged on an earlier start: its cache file, found with one stat - not arc_merge's five)
             uint64_t msize;
             ArcFile ao = {d->path, d->size, d->mtime}, am = {f->path, f->size, f->mtime};
-            if (arc && !d->orig && f->partial == 1 && arc_merge_cached(&ao, &am, merged, sizeof merged, &msize)) {
+            bool part = f->partial == 1 || f->partial == 3;
+            if (arc && !d->orig && part && arc_merge_cached(&ao, &am, merged, sizeof merged, &msize)) {
                 g_arcs_merged++;
                 d->orig = strdup(d->path);
                 free(d->path);
@@ -297,7 +299,7 @@ static int merge(Dir *dst, Dir *src) {
                 changed++;
                 continue;
             }
-            if (arc && (d->orig || (f->partial ? f->partial == 1 : arc_partial(d->path, f->path))) &&
+            if (arc && (d->orig || (f->partial ? part : arc_partial(d->path, f->path))) &&
                 arc_merge(d->orig ? d->orig : d->path, d->path, f->path, merged, sizeof merged)) {
                 struct stat st;
                 if (!stat(merged, &st)) {
@@ -309,6 +311,10 @@ static int merge(Dir *dst, Dir *src) {
                     changed++;
                     continue;
                 }
+            }
+            if (f->partial == 3) {  // (a damaged archive, or one of another version: the game's left as it was)
+                LOG("[mods] %s could not be merged over %s: left out\n", f->path, d->path);
+                continue;
             }
             if (!d->orig) d->orig = strdup(d->path);
             free(d->path);
@@ -333,6 +339,86 @@ static int merge(Dir *dst, Dir *src) {
         changed += merge(dst->dirs[k], s);
     }
     return changed;
+}
+
+// ---- nativeNX/partial/<folder>/<path under nativeNX>: archives a mod ships beside the game's, never in their place,
+// merged over nativeNX/<path> after the mod's other files. The layout the emulators' "Partial Archives" Forge plugin
+// reads (C:\MHGURecompile\partial-forge): an emulator's LayeredFS puts a mod's file in the game's place, where the
+// game's own copy can't be read any more, so a partial archive at the game's path only works here. One package then
+// works on both. The folders apply in alphabetical order (case ignored), as the plugin applies them; files that aren't
+// archives, and archives the game hasn't, are left out (the plugin can't use them either).
+//   MHGU_FORGE_PARTIAL=1  (tests) nativeNX/partial/ is left as plain files, and forge.c starts the plugin
+static bool partial_folders(void) {
+    const char *e = getenv("MHGU_FORGE_PARTIAL");
+    return !(e && *e == '1');
+}
+
+static Dir *find_dir(const Dir *d, const char *name) {
+    for (int i = 0; d && i < d->ndirs; i++)
+        if (!strcasecmp(d->dirs[i]->name, name)) return d->dirs[i];
+    return NULL;
+}
+
+static int by_name_dir_nocase(const void *a, const void *b) {
+    return strcasecmp((*(Dir *const *)a)->name, (*(Dir *const *)b)->name);
+}
+
+// The archives of src with a file of the same name in dst kept (partial = 3), the rest dropped (counted); folders
+// left empty go too. 1: something kept
+static bool keep_partial(Dir *dst, Dir *src, int *dropped) {
+    int k = 0;
+    for (int i = 0; i < src->nfiles; i++) {
+        File *f = src->files[i];
+        bool base = false;
+        for (int j = 0; dst && is_arc(f->name) && j < dst->nfiles && !base; j++) base = !strcasecmp(dst->files[j]->name, f->name);
+        atomic_fetch_add(&g_mods_done, 1);
+        if (base) {
+            f->partial = 3;
+            src->files[k++] = f;
+        } else {
+            if (*dropped < 3) LOG("[mods] %s: left out (only archives the game has merge from nativeNX/partial/)\n", f->path);
+            (*dropped)++;
+            free(f->name), free(f->path), free(f);
+        }
+    }
+    src->nfiles = k;
+    int kd = 0;
+    for (int i = 0; i < src->ndirs; i++) {
+        if (keep_partial(find_dir(dst, src->dirs[i]->name), src->dirs[i], dropped)) src->dirs[kd++] = src->dirs[i];
+        else free_tree(src->dirs[i]);
+    }
+    src->ndirs = kd;
+    return src->nfiles || src->ndirs;
+}
+
+// The mod's nativeNX/partial/ taken out of its tree (to apply after the rest of it), or NULL
+static Dir *take_partial(Dir *mod) {
+    Dir *nx = find_dir(mod, "nativeNX"), *p = find_dir(nx, "partial");
+    if (!p) return NULL;
+    int k = 0;
+    for (int i = 0; i < nx->ndirs; i++)
+        if (nx->dirs[i] != p) nx->dirs[k++] = nx->dirs[i];
+    nx->ndirs = k;
+    return p;
+}
+
+static void apply_partial(Dir *root, Dir *p, const char *mod) {
+    Dir *nx = find_dir(root, "nativeNX");
+    for (int i = 0; i < p->nfiles; i++) {
+        atomic_fetch_add(&g_mods_done, 1);
+        LOG("[mods] %s: left out (nativeNX/partial/ holds folders, one per mod: nativeNX/partial/<mod>/<path under "
+            "nativeNX>)\n", p->files[i]->path);
+    }
+    if (p->ndirs) qsort(p->dirs, p->ndirs, sizeof *p->dirs, by_name_dir_nocase);
+    for (int i = 0; i < p->ndirs; i++) {
+        int dropped = 0;
+        uint64_t t = plat_now_ns();
+        int n = keep_partial(nx, p->dirs[i], &dropped) ? merge(nx, p->dirs[i]) : 0;
+        LOG("[romfs] mod %s: nativeNX/partial/%s: %d archive(s) merged over the game's in %.1f s%s\n", mod,
+            p->dirs[i]->name, n, (plat_now_ns() - t) / 1e9, dropped ? "; some files left out" : "");
+        if (dropped > 3) LOG("[mods] (%d files left out of nativeNX/partial/%s in all)\n", dropped, p->dirs[i]->name);
+    }
+    free_tree(p);
 }
 
 static void sort_tree(Dir *d) {
@@ -437,10 +523,12 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         LOG("[romfs] mod %s: %d files found in %.1f s, applying them\n", overlays[i], found[i], read_ns[i] / 1e9);
         g_arcs_compared = g_arcs_merged = 0;
         uint64_t t = plat_now_ns();
+        Dir *part = partial_folders() ? take_partial(ov[i]) : NULL;  // (applied after the mod's other files)
         check_ahead(root, ov[i]);  // (after the mods before it: those it layers over)
         int n = merge(root, ov[i]);
         LOG("[romfs] mod %s: %d files in %.1f s (%d archive(s) checked against the game's, %d merged)\n", overlays[i],
             n, (plat_now_ns() - t) / 1e9, g_arcs_compared, g_arcs_merged);
+        if (part) apply_partial(root, part, overlays[i]);
     }
     if (noverlays) arc_check_save();
     atomic_store(&g_mods_phase, MODS_IDLE);

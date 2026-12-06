@@ -2157,6 +2157,17 @@ of them reached the hunt, the same 88 arcs read as without mods, a weapon textur
 full size in cache/arcmerge, and old ones aren't removed. A start with the merges cached reads only the entry tables,
 unless a second mod changes the same arc (then all three files are read again, to report overlaps).
 
+nativeNX/partial/ (romfs.c take_partial / keep_partial / apply_partial, 2026-12-05, uncommitted): a mod's
+romfs/nativeNX/partial/<folder>/<path under nativeNX> archives merge over nativeNX/<path>, after the mod's other files,
+folders in alphabetical order (case ignored), and never take the file's place (File.partial = 3; one that can't be
+merged is logged and left out; files that aren't archives, or archives the game hasn't, are dropped with a log line).
+It's the layout of the emulators' "Partial Archives" Forge plugin (C:\MHGURecompile\partial-forge, no repo, notes in
+its NOTES.md): an emulator's LayeredFS puts a mod's file in the game's place, so a trimmed archive at the game's own
+path can't be completed there. forge.c doesn't start a plugin named "Partial Archives"; MHGU_FORGE_PARTIAL=1 starts
+it and leaves nativeNX/partial/ as plain files (tests). Checked: the user's four trimmed mods moved into partial/
+folders (7929 archives) give the same 7927 merges in cache/arcmerge, byte for byte, as an independent Python merge;
+quest 101 reached (scratch-partial).
+
 Forge plugins (runtime/forge.c, interp.c; 2026-10-21): Forge (github.com/Fexty12573/forge) is a loader for code mods:
 its own module (exefs subsdk9) loads .nro plugins from the RomFS folder nativeNX/plugins/ and gives them hooks,
 patches, singletons, save data, log and input. The port doesn't use Forge's module (it patches the console's code);
