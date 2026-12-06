@@ -18,8 +18,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../config.h"
 #include "../../engine_module.h"
 #include "../../overlay.h"
+#include "../../settings_locale.h"
 #include "fsr.h"
 #include "hdr.h"
 #include "vk.h"
@@ -873,7 +875,8 @@ static bool frame_begin(bool direct) {
 }
 
 // A screenshot being written: the window image's pixels (B8G8R8A8 or R8G8B8A8), made RGBA and saved as PNG.
-typedef struct { char path[300]; uint8_t *px; uint32_t w, h; bool bgr; uint16_t *half; } ShotJob;
+// notify: the screenshot key's, "Screenshot saved" shown when it is written.
+typedef struct { char path[300]; uint8_t *px; uint32_t w, h; bool bgr, notify; uint16_t *half; } ShotJob;
 static float half_to_float(uint16_t h) {
     uint32_t e = (h >> 10) & 31, m = h & 1023;
     float v = e == 0 ? ldexpf((float)m, -24) : e == 31 ? 65504.0f : ldexpf((float)(m | 1024), (int)e - 25);
@@ -893,7 +896,10 @@ static void *shot_thread(void *arg) {
         uint64_t n = (uint64_t)j->w * j->h;
         for (uint64_t i = 0; j->bgr && i < n; i++) { uint8_t t = j->px[i * 4]; j->px[i * 4] = j->px[i * 4 + 2]; j->px[i * 4 + 2] = t; }
         for (uint64_t i = 0; i < n; i++) j->px[i * 4 + 3] = 255;
-        vk_save_png(j->path, j->px, j->w, j->h);
+        if (vk_save_png(j->path, j->px, j->w, j->h) && j->notify) {
+            int lang = config_language();
+            overlay_notice_replace(settings_text(lang, "Screenshot saved"), j->path);  // (path: shots/<name>.png)
+        }
     } else {
         LOG("[vk] saving %s failed: out of memory\n", j->path);
     }
@@ -902,8 +908,9 @@ static void *shot_thread(void *arg) {
     return NULL;
 }
 
-// End the window image's render pass and present it. shot_path: also save the window image as PNG.
-static void frame_end(const char *shot_path) {
+// End the window image's render pass and present it. shot_path: also save the window image as PNG (shot_notify:
+// with a notice on screen once it is written).
+static void frame_end(const char *shot_path, bool shot_notify) {
     if (!cur_frame.ok) return;
     VkCommandBuffer cb = vk_cmd();
     vkCmdEndRenderPass(cb);
@@ -980,6 +987,7 @@ static void frame_end(const char *shot_path) {
         j->px = malloc((size_t)j->w * j->h * 4);
         j->half = hdr ? malloc((size_t)j->w * j->h * 8) : NULL;
         snprintf(j->path, sizeof j->path, "%s", shot_path);
+        j->notify = shot_notify;
         pthread_t th;
         if (hdr && !j->half) { free(j->px); j->px = NULL; }
         if (j->half) memcpy(j->half, shot.ptr, (size_t)j->w * j->h * 8);
@@ -989,15 +997,17 @@ static void frame_end(const char *shot_path) {
     }
 }
 
-void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
+bool vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
     SDL_Surface *s = SDL_CreateSurfaceFrom((int)w, (int)h, SDL_PIXELFORMAT_ABGR8888, (void *)rgba, (int)w * 4);
 #ifdef __ANDROID__
     char abs[1400], cwd[1024];  // (Android's SDL opens a relative path inside the APK's assets: from the app's folder)
     if (path[0] != '/' && getcwd(cwd, sizeof cwd)) snprintf(abs, sizeof abs, "%s/%s", cwd, path), path = abs;
 #endif
-    if (!s || !SDL_SavePNG(s, path)) LOG("[vk] saving %s failed: %s\n", path, SDL_GetError());
+    bool ok = s && SDL_SavePNG(s, path);
+    if (!ok) LOG("[vk] saving %s failed: %s\n", path, SDL_GetError());
     else LOG("[vk] saved %s (%ux%u)\n", path, w, h);
     SDL_DestroySurface(s);
+    return ok;
 }
 
 // ================================================================== presentation (nvnQueuePresentTexture)
@@ -1041,6 +1051,7 @@ void backend_present(NvnTexture *t) {
     overlay_user_textures_prepare(user_tex_view);  // (Forge plugins' textures for ImGui, drawn by overlay_draw)
     if (g_hdr_out) vk_hdr_analyze(vk_cmd(), b);  // ([HDR] Analysis: measured before it is drawn, hdr.c)
     extern char g_shot_request[256];  // (runtime/host_input.c: MHGU_CONTROL "shot <name>")
+    extern bool g_shot_notify;        // (runtime/host_input.c: the screenshot key's)
     extern char g_burst_name[200];
     extern int g_burst_left, g_burst_index;
     // HDR: a frame nothing is drawn over (no overlay, no screenshot, which reads the composition image) goes straight
@@ -1073,13 +1084,22 @@ void backend_present(NvnTexture *t) {
             g_burst_left--;
             snprintf(g_shot_request, sizeof g_shot_request, "shots/%s_%d.png", g_burst_name, g_burst_index++);
         }
-        bool shot = shot_frame(g_frames + 1) || g_shot_request[0];
+        // The screenshot key's: not while a notice is drawn (the last one's "Screenshot saved"), as the window shows
+        // it. Held until a frame built without notices (a few frames at most, then taken as it is).
+        static int shot_held;
+        bool hold = g_shot_request[0] && g_shot_notify && shot_held < 8 && overlay_notice_drawn();
+        if (hold) shot_held++, overlay_notice_hold(true);
+        bool shot = !hold && (shot_frame(g_frames + 1) || g_shot_request[0]), notify = false;
         if (shot) {
             mkdir("shots", 0755);
-            if (g_shot_request[0]) { snprintf(path, sizeof path, "%s", g_shot_request); g_shot_request[0] = 0; }
-            else snprintf(path, sizeof path, "shots/frame_%05llu.png", (unsigned long long)(g_frames + 1));
+            if (g_shot_request[0]) {
+                snprintf(path, sizeof path, "%s", g_shot_request);
+                g_shot_request[0] = 0;
+                notify = g_shot_notify, g_shot_notify = false;
+                if (shot_held) shot_held = 0, overlay_notice_hold(false);
+            } else snprintf(path, sizeof path, "shots/frame_%05llu.png", (unsigned long long)(g_frames + 1));
         }
-        frame_end(shot ? path : NULL);
+        frame_end(shot ? path : NULL, notify);
     } else {
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
@@ -1231,7 +1251,7 @@ static void *loading_thread(void *arg) {
             OverlayTarget ot = {g_vk.inst, g_vk.phys, g_vk.dev, g_vk.qfam, g_vk.queue, g_vk.pcache, sc_pass,
                                 g_vk.sc_extent.width, g_vk.sc_extent.height};
             overlay_loading(vk_cmd(), &ot);
-            frame_end(NULL);
+            frame_end(NULL, false);
             n++;
         }
         vk_unlock();

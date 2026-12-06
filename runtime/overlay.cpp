@@ -736,6 +736,23 @@ void overlay_notice(const char *title, const char *text) {
     g_notices.push_back(std::move(n));
 }
 
+// As overlay_notice, but a notice with the same title is replaced (screenshots taken one after another: the latest
+// one's, not a queue of them). One on screen keeps its place and shows the new text for a full NOTICE_NS again.
+void overlay_notice_replace(const char *title, const char *text) {
+    std::lock_guard<std::mutex> l(g_notice_lock);
+    Notice n{title ? title : "", text ? text : "", 0};
+    if (!g_notices.empty() && g_notices.front().title == n.title && g_notices.front().shown) {
+        Notice &f = g_notices.front();
+        uint64_t now = SDL_GetTicksNS(), in = 150000000ull;  // (already faded in: no new fade-in)
+        f.text = n.text, f.shown = std::max<uint64_t>(now > in ? now - in : 1, 1);
+        return;
+    }
+    for (auto it = g_notices.begin(); it != g_notices.end();)
+        it = it->title == n.title ? g_notices.erase(it) : it + 1;
+    if (g_notices.size() >= NOTICES_MAX) g_notices.erase(g_notices.begin() + 1);
+    g_notices.push_back(std::move(n));
+}
+
 static bool notice_due(uint64_t now) {
     std::lock_guard<std::mutex> l(g_notice_lock);
     if (!g_notices.empty() && g_notices.front().shown && now - g_notices.front().shown >= NOTICE_NS) g_notices.pop_front();
@@ -1040,6 +1057,8 @@ static void draw_loading(uint64_t now, float scale, float alpha) {
 // ------------------------------------------------------------------ frames (game thread)
 static std::mutex g_snap_lock;  // the copy the render thread draws
 static ImDrawData g_snap;
+static bool g_snap_notice;  // (under g_snap_lock) g_snap draws a notice
+static std::atomic<bool> g_notice_hold;  // notices left out of the frames built (overlay_notice_hold)
 static std::atomic<uint32_t> g_disp_w, g_disp_h;
 static bool g_plugins_init;
 static uint64_t g_last_ns;
@@ -1066,6 +1085,15 @@ static void snap_clear(void) {
     g_snap.CmdLists.resize(0);
     g_snap.CmdListsCount = g_snap.TotalIdxCount = g_snap.TotalVtxCount = 0;
     g_snap.Valid = false;
+    g_snap_notice = false;
+}
+
+// The screenshot key's picture is taken without a notice on it (the last one's "Screenshot saved"): device.c holds
+// the shot while the frame drawn has one, and asks for the frames built from now on to leave notices out.
+void overlay_notice_hold(bool hold) { g_notice_hold = hold; }
+bool overlay_notice_drawn(void) {
+    std::lock_guard<std::mutex> l(g_snap_lock);
+    return g_snap.Valid && g_snap_notice;
 }
 
 // A texture ImGui wants made whose descriptor set could not be had (VK_ERROR_OUT_OF_POOL_MEMORY: the backend's pool
@@ -1099,7 +1127,7 @@ void overlay_frame(void *cpu) {
     if (!g_settings_open) { bool closed = false; settings_panel(&closed); }
     bool open = g_open, free_render = forge_plugins_have(FORGE_IMGUI_FREE_RENDER);
     uint64_t now = SDL_GetTicksNS();
-    bool notice = notice_due(now);
+    bool notice = notice_due(now) && !g_notice_hold;
     char line[256];
     bool chat = chat_composing(line, sizeof line);
     ImGuiIO &io = ImGui::GetIO();
@@ -1214,6 +1242,7 @@ void overlay_frame(void *cpu) {
     g_snap.FramebufferScale = dd->FramebufferScale;
     g_snap.Textures = nullptr;  // (done above)
     g_snap.Valid = true;
+    g_snap_notice = notice;
 }
 
 // ------------------------------------------------------------------ drawing (render thread)

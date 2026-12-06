@@ -315,6 +315,7 @@ static void script_parse(void) {
 //   menuat <x> <y> [btn]   the free pointer moved to that point of the 1280x720 screen (placed as the menu in focus is),
 //                          then that mouse button (1 left, 3 right) clicked there
 char g_shot_request[256];  // (runtime/nvn/vulkan/device.c saves it)
+bool g_shot_notify;        // the screenshot key's: "Screenshot saved" on screen once it is written (device.c)
 char g_burst_name[200];
 int g_burst_left, g_burst_index;
 volatile int g_dump_request;
@@ -707,6 +708,7 @@ static void control_poll(void) {
                 continue;
             }
             if (!strcmp(cmd, "shot")) {
+                g_shot_notify = false;
                 snprintf(g_shot_request, sizeof g_shot_request, "shots/%s.png", arg[0] ? arg : "control");
             } else if (!strcmp(cmd, "frame")) {
                 LOG("[control] frame %llu\n", (unsigned long long)g_present_count);
@@ -1155,9 +1157,10 @@ void host_input_event(const SDL_Event *e) {
             } else if (e->key.scancode == SDL_SCANCODE_ESCAPE) {
                 if (mouse_grab || mouse_captured) LOG("[input] mouse released\n");
                 mouse_grab = false, mouse_released = true;
-            } else if (e->key.scancode == SDL_SCANCODE_F12 && !(e->key.mod & SDL_KMOD_SHIFT))
+            } else if (e->key.scancode == SDL_SCANCODE_F12 && !(e->key.mod & SDL_KMOD_SHIFT)) {
+                g_shot_notify = true;
                 snprintf(g_shot_request, sizeof g_shot_request, "shots/shot_%llu_%d.png", (unsigned long long)t, nshot++);
-            else if (e->key.scancode == SDL_SCANCODE_F11) {
+            } else if (e->key.scancode == SDL_SCANCODE_F11) {
                 ui_toggle_fullscreen();
             } else if (e->key.scancode == SDL_SCANCODE_F12) {
                 snprintf(g_burst_name, sizeof g_burst_name, "burst_%llu_%d", (unsigned long long)t, nshot++);

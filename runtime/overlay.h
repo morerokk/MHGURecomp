@@ -29,6 +29,11 @@ void overlay_toggle_settings(void); // host main thread: F1 (one level back whil
 void overlay_menu_chord(void); // host main thread: Start + Back. As F1, but Forge's menu open by itself closes
 // Any thread: a notice shown over the game for a few seconds (title on its own line; the latest replaces any other).
 void overlay_notice(const char *title, const char *text);
+void overlay_notice_replace(const char *title, const char *text);  // as it, replacing any with the same title
+// Render thread: the overlay frame being drawn has a notice; hold: frames built from now on leave notices out (a
+// screenshot taken without one)
+bool overlay_notice_drawn(void);
+void overlay_notice_hold(bool hold);
 
 // Host main thread: an event for ImGui while the menu is open (true: taken, not for the game) - and the menu key.
 bool overlay_event(const SDL_Event *e);

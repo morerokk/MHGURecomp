@@ -206,4 +206,4 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 const char *vk_builtin_source(const char *name);     // (the GLSL of one)
 
 // ---- device / window (device.c)
-void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
+bool vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);  // true: written
