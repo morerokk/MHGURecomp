@@ -1782,19 +1782,18 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   (player\mot\co\lco_3 in arc/player/lobby/com.arc, codec 4) moves the hunter 2.73 units a frame until frame 103 of
   the loop (36..110), then 2.87 3.15 4.71 3.89 2.56 2.56 2.38: the keys from frame 103 to 109 are dense and uneven.
   Player snapshots (the hunter's +0x40 at every update) matched the decoded keys to 0.05.
-- runtime/datafix.c fixes it at start, from the player's own files: the entry is read from the game's RomFS and changed
-  only when its size and FNV-1a hash are those of the data the fix was made for, and the result must hash to the data
-  that was tested. The keys at frames 103-107 and 109 go onto the straight line between the keys at frames 96 and 110,
-  which are kept: 2.95 units a frame to the loop's end, the loop's displacement (212.3) and so the walking speed
-  unchanged, the same keys and bytes. The changed entry is a partial archive (arcmerge.h) in cache/datafix/romfs,
-  layered over the game's files before the mods (services/fs.c), so a mod that changes the same entry still wins. Made
-  on the first start; a stamp file (the fixes' version, which are on, the source's size and time) lets later starts
-  take it as it is. Nothing of the game's data is shipped.
+- runtime/hle/walkcycle.c fixes it in memory as the game loads a motion list (rMotionList::load 0xd49e78, after the
+  file's offsets are made pointers): only a root track whose 30 keys and bounds hash (FNV-1a) to the game's data is
+  changed, and the result must hash to the data that was tested, or the keys are put back. The keys at frames 103-107
+  and 109 go onto the straight line between the keys at frames 96 and 110, which are kept: 2.95 units a frame to the
+  loop's end, the loop's displacement (212.3) and so the walking speed unchanged, the same keys and bytes. A mod that
+  changes the walk is left as it is. (The first version, PR #532, wrote the fixed entry to cache/datafix as a partial
+  archive under the mods at start; the in-memory one gives the same keys, checked against that version's tested file
+  hash, with no files and no RomFS layer.)
 - [Graphics] FixWalkCycle (default On, in the settings menu's Graphics tab, after a restart; MHGU_FIX_WALK=0/1
   overrides it).
 - Checked in the game: no lurch left in 600 updates (16 before). A scan of every motion in lobby/com.arc found no other
-  root track like it. Not checked: other regions' or versions' data (a different hash is logged and the entry left as
-  it is).
+  root track like it. Not checked: other regions' or versions' data (a different hash leaves the track as it is).
 
 ## 5.1 surround output: [Audio] Output (2026-11-14)
 

@@ -88,6 +88,7 @@ static void boot(const char *root) {
     emjump_init();  // (Plesioth's hop out of the water on the 30 fps arc: runtime/hle/emjump.c)
     atkstep_init();  // (monster attack windows' last hit test where the 30 fps game makes it: runtime/hle/atkstep.c)
     inflate_init();  // (zlib's inflate_fast as host code, for loading: runtime/hle/inflate.c)
+    walkcycle_init();  // ([Graphics] FixWalkCycle: the village walk's root motion evened out: runtime/hle/walkcycle.c)
     fastload_init();  // (shorter transitions when not in a network session: runtime/hle/fastload.c)
     limiter_init();  // (the frame limiter sleeps instead of turning on the clock, MHGU_SLEEP_LIMITER: runtime/hle/limiter.c)
     movelog_init();  // (debug, MHGU_LOG_MOVES: runtime/hle/movelog.c)

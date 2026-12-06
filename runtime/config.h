@@ -121,7 +121,7 @@ typedef struct {
                               // the game's mipmapped textures (nvn/vulkan/textures.c vk_sampler)
     int smooth_gradients;     // [Graphics] SmoothGradients: the game's RGBA8 render targets as RGBA16 (nvn/vulkan/textures.c)
     int fix_kerning;          // [Graphics] FixKerning: UI text at exact places, even margins, kerning (hle/textlayout.c)
-    int fix_walk_cycle;       // [Graphics] FixWalkCycle: the village walk's root motion evened out, at start (datafix.c)
+    int fix_walk_cycle;       // [Graphics] FixWalkCycle: the village walk's root motion evened out as it loads (hle/walkcycle.c)
     int bold_text;            // [Graphics] BoldText: UI letters stretched by the texture inset, as the game draws them
                               // (default on on Android, off elsewhere)
     int hdr;                  // [HDR] HDR: HDR10 / scRGB output on an HDR display (nvn/vulkan/hdr.c), 0 SDR

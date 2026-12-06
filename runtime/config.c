@@ -289,7 +289,7 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "FixKerning = On\n"
     "\n"
-    "; Evens out the lurch forward the village walk makes once every stride (made at start from your game files)\n"
+    "; Evens out the lurch forward the village walk makes once every stride\n"
     "; Default: On\n"
     "FixWalkCycle = On\n"
     "\n"
