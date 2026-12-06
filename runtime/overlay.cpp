@@ -715,36 +715,42 @@ void overlay_init(const char *font_path, const char *cjk_font, float font_size) 
 
 // ------------------------------------------------------------------ notices (any thread -> game thread)
 // A few seconds at the top of the screen, menus open or not (runtime/net/ldn.c: the hub server's failures, friends).
-// Drawn on the foreground draw list: over every window, taking no input or focus. They queue: one at a time, each its
-// NOTICE_NS from when it is first drawn (a loading screen doesn't use its time up), the same one not twice in the queue,
-// at most NOTICES_MAX waiting (the oldest waiting one goes).
+// Drawn on the foreground draw list: over every window, taking no input or focus. They queue: one at a time, each for
+// its own time from when it is first drawn (NOTICE_MS unless given; a loading screen doesn't use it up), the same one
+// not twice in the queue, at most NOTICES_MAX waiting (the oldest waiting one goes).
 struct Notice {
     std::string title, text;
     uint64_t shown;  // when it was first drawn (SDL_GetTicksNS); 0: not yet
+    uint64_t ns;     // how long it stays, fade-out included
 };
 static std::mutex g_notice_lock;
 static std::deque<Notice> g_notices;
-static const uint64_t NOTICE_NS = 7000000000ull;
+static const uint32_t NOTICE_MS = 7000;
 static const size_t NOTICES_MAX = 6;
 
-void overlay_notice(const char *title, const char *text) {
+static Notice notice_make(const char *title, const char *text, uint32_t ms) {
+    return Notice{title ? title : "", text ? text : "", 0, (uint64_t)std::max<uint32_t>(ms, 1000) * 1000000ull};
+}
+
+void overlay_notice(const char *title, const char *text) { overlay_notice_for(title, text, NOTICE_MS); }
+void overlay_notice_for(const char *title, const char *text, uint32_t ms) {
     std::lock_guard<std::mutex> l(g_notice_lock);
-    Notice n{title ? title : "", text ? text : "", 0};
+    Notice n = notice_make(title, text, ms);
     for (const Notice &q : g_notices)
         if (q.title == n.title && q.text == n.text) return;
     if (g_notices.size() >= NOTICES_MAX) g_notices.erase(g_notices.begin() + 1);  // (not the one on screen)
     g_notices.push_back(std::move(n));
 }
 
-// As overlay_notice, but a notice with the same title is replaced (screenshots taken one after another: the latest
-// one's, not a queue of them). One on screen keeps its place and shows the new text for a full NOTICE_NS again.
-void overlay_notice_replace(const char *title, const char *text) {
+// As overlay_notice_for, but a notice with the same title is replaced (screenshots taken one after another: the
+// latest one's, not a queue of them). One on screen keeps its place and shows the new text for its full time again.
+void overlay_notice_replace(const char *title, const char *text, uint32_t ms) {
     std::lock_guard<std::mutex> l(g_notice_lock);
-    Notice n{title ? title : "", text ? text : "", 0};
+    Notice n = notice_make(title, text, ms);
     if (!g_notices.empty() && g_notices.front().title == n.title && g_notices.front().shown) {
         Notice &f = g_notices.front();
         uint64_t now = SDL_GetTicksNS(), in = 150000000ull;  // (already faded in: no new fade-in)
-        f.text = n.text, f.shown = std::max<uint64_t>(now > in ? now - in : 1, 1);
+        f.text = n.text, f.ns = n.ns, f.shown = std::max<uint64_t>(now > in ? now - in : 1, 1);
         return;
     }
     for (auto it = g_notices.begin(); it != g_notices.end();)
@@ -755,21 +761,22 @@ void overlay_notice_replace(const char *title, const char *text) {
 
 static bool notice_due(uint64_t now) {
     std::lock_guard<std::mutex> l(g_notice_lock);
-    if (!g_notices.empty() && g_notices.front().shown && now - g_notices.front().shown >= NOTICE_NS) g_notices.pop_front();
+    if (!g_notices.empty() && g_notices.front().shown && now - g_notices.front().shown >= g_notices.front().ns)
+        g_notices.pop_front();
     return !g_notices.empty();
 }
 
 static void draw_notice(uint64_t now, float scale) {
     std::string title, text;
-    uint64_t at;
+    uint64_t at, ns;
     {
         std::lock_guard<std::mutex> l(g_notice_lock);
         if (g_notices.empty()) return;
         Notice &n = g_notices.front();
         if (!n.shown) n.shown = std::max<uint64_t>(now, 1);
-        title = n.title, text = n.text, at = n.shown;
+        title = n.title, text = n.text, at = n.shown, ns = n.ns;
     }
-    float age = (now - at) / 1e9f, alpha = std::clamp(std::min(age / .15f, (NOTICE_NS / 1e9f - age) / .5f), 0.f, 1.f);
+    float age = (now - at) / 1e9f, alpha = std::clamp(std::min(age / .15f, (ns / 1e9f - age) / .5f), 0.f, 1.f);
     auto color = [alpha](float r, float g, float b, float a) {
         return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a * alpha));
     };

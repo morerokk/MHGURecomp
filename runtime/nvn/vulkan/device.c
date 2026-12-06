@@ -898,7 +898,7 @@ static void *shot_thread(void *arg) {
         for (uint64_t i = 0; i < n; i++) j->px[i * 4 + 3] = 255;
         if (vk_save_png(j->path, j->px, j->w, j->h) && j->notify) {
             int lang = config_language();
-            overlay_notice_replace(settings_text(lang, "Screenshot saved"), j->path);  // (path: shots/<name>.png)
+            overlay_notice_replace(settings_text(lang, "Screenshot saved"), j->path, 3000);  // (path: shots/<name>.png)
         }
     } else {
         LOG("[vk] saving %s failed: out of memory\n", j->path);
