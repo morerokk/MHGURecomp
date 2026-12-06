@@ -48,6 +48,16 @@ static struct {
     _Atomic uint64_t others;
 } S;
 
+// (runtime/nvn/vulkan/device.c, present pacing) When the limiter last let the game's update thread go: the end of its
+// sleep or its loop's last turn, whichever came last (its start when it did neither: a late frame). 0 before the
+// first frame. Read on the same thread (the game presents from the thread its limiter runs on).
+uint64_t limiter_release_ns(void) {
+    uint64_t r = L.start;
+    if (L.wake > r) r = L.wake;
+    if (L.spin1 > r) r = L.spin1;
+    return r;
+}
+
 // How much sooner than the frame's time a sleep ends: the loop turns for it. Past the latest wake-ups seen lately, not
 // only their average: a sleep that ends after the frame's time makes the frame late, and the next one starts from there
 // (a desktop's timer, waking 0.2 ms late on average and more now and then, made 144 FPS 141 with the average alone)

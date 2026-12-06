@@ -277,7 +277,8 @@ Every setting is also in `mhgurecomp.ini`, with a comment above each one that ex
 
 - `[Display]`: `Mode` (Borderless / Fullscreen / Windowed), `Resolution`, `RenderResolution` (the 3D resolution),
   `AspectRatio` (Auto follows the window: 16:10 and anything wider fill it, narrower gets 16:10 with bars), `FOV`
-  (1.0 = the game's), `UIAnchor` (Center keeps the HUD in the middle 16:9 on an ultrawide screen, Edges spreads it
+  (1.0 = the game's), `CameraSmoothing` (milliseconds the view takes to catch up over sudden jumps of the camera,
+  0 = off), `UIAnchor` (Center keeps the HUD in the middle 16:9 on an ultrawide screen, Edges spreads it
   to the sides). The window opens where it was when the game last closed, at that size (until `Resolution` changes) and on
   the same monitor (full screen too), windowed or full screen as it was left with F11 / Alt+Enter (until `Mode`
   changes),
@@ -294,7 +295,9 @@ Every setting is also in `mhgurecomp.ini`, with a comment above each one that ex
   `UIBrightness` (nits), `ToneMapper` (Vanilla / None / RenoDRT), `GammaCorrection` (Off / 2.2 / BT.1886),
   `Exposure`, `Highlights`, `Shadows`, `Contrast`, `Saturation`, `HighlightSaturation`, `Flare`, `Bloom`,
   `UnclampedScene`, `HDRFormat` (ini only). Use it with FSR off. Details: [docs/HDR.md](docs/HDR.md)
-- `[Performance]`: `FPS` (30 to 240), `VSync` (On / Off; above your monitor's refresh rate, turn VSync off), `ShaderPrewarm`
+- `[Performance]`: `FPS` (30 to 240), `VSync` (On / Off; above your monitor's refresh rate, turn VSync off), `VRRCap`
+  (On / Off: run a little under `FPS`, so a FreeSync / G-Sync display stays in its range), `FramePacing` (On / Off:
+  frames shown at an even rhythm, about 2 ms more input latency), `ShaderPrewarm`
   (On / Off: translate all of the game's shaders in the background at startup, so fewer things are drawn black the
   first time they appear; the first start takes about 20 s for it, during the logos, and the cache folder needs about
   340 MB). `pipelines.list` next to the exe lists the shader combinations the common areas use; with the prewarm on,

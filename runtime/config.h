@@ -49,6 +49,8 @@ typedef struct {
     int render_w, render_h;   // the game's 3D resolution (16:9)
     int fps;                  // frame rate cap: 30..240
     int vsync;                // 1: present without tearing (mailbox / FIFO, at most the refresh rate), 0: immediate
+    int vrr_cap;              // [Performance] VRRCap: run at fps - fps^2/3600 (240 -> 224), under a VRR display's top
+    int frame_pacing;         // [Performance] FramePacing: presents held to the frame limiter's rhythm (nvn/vulkan/device.c)
     int msaa;                 // samples of the 3D scene: 1 (off), 2, 4, 8
     int fxaa;                 // the game's own FXAA pass: 1 on, 0 off
     int face_buttons;         // FACE_*: controller face buttons by position (the Switch layout) or by their labels
@@ -79,6 +81,7 @@ typedef struct {
                               // which come as a mouse): no camera, no clicks, no menu pointer (Forge's menu still has it)
     float aspect_ratio;       // the picture's shape (width / height), 0: the window's; never below 16:10 (config.c)
     float fov;                // 3D camera field of view factor (1: the game's)
+    int camera_smoothing;     // [Display] CameraSmoothing: ms the view's camera eases over jumps, 0 off (hle/camera_jitter.c)
     int ui_anchor;            // where the HUD goes on a picture wider than 16:9: UI_*
     int background_input;     // the controller keeps working while the window is in the background (runtime/ui.c)
     int volume;               // host master volume, 0..100; independent of the game's music / SFX settings
@@ -279,6 +282,9 @@ float config_live_draw_distance(void);
 int config_live_fxaa(void);
 int config_live_msaa(void);
 int config_live_vsync(void);
+int config_live_vrr_cap(void);           // [Performance] VRRCap (config_live_fps already applies it)
+int config_live_frame_pacing(void);      // [Performance] FramePacing (any thread)
+int config_live_camera_smoothing(void);  // [Display] CameraSmoothing, ms (any thread)
 int config_live_face_buttons(void);
 int config_live_stick_deadzone(int stick);  // [Controls] Left/RightStickDeadzone (0 left, 1 right; percent)
 int config_live_controller(char *buf, size_t size);  // [Controls] Controller (any thread): its value, and a number that

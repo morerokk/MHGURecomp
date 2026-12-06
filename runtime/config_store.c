@@ -51,6 +51,7 @@ static SDL_AtomicInt show_battery;
 static SDL_AtomicInt show_temperature;
 static SDL_AtomicInt live_fps;
 static SDL_AtomicInt live_vsync = {1};
+static SDL_AtomicInt live_vrr_cap, live_frame_pacing, live_camera_smoothing;
 // [Controls]
 static SDL_AtomicInt live_face;
 static SDL_AtomicInt live_stick_deadzone[2] = {{39}, {39}};
@@ -128,6 +129,9 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->fxaa != saved.fxaa) SDL_SetAtomicInt(&live_fxaa, c->fxaa);
     if (all || c->msaa != saved.msaa) SDL_SetAtomicInt(&live_msaa, c->msaa);
     if (all || c->vsync != saved.vsync) SDL_SetAtomicInt(&live_vsync, c->vsync);
+    if (all || c->vrr_cap != saved.vrr_cap) SDL_SetAtomicInt(&live_vrr_cap, c->vrr_cap);
+    if (all || c->frame_pacing != saved.frame_pacing) SDL_SetAtomicInt(&live_frame_pacing, c->frame_pacing);
+    if (all || c->camera_smoothing != saved.camera_smoothing) SDL_SetAtomicInt(&live_camera_smoothing, c->camera_smoothing);
     if (all || c->face_buttons != saved.face_buttons) SDL_SetAtomicInt(&live_face, c->face_buttons);
     for (int i = 0; i < 2; i++)
         if (all || c->stick_deadzone[i] != saved.stick_deadzone[i]) SDL_SetAtomicInt(&live_stick_deadzone[i], c->stick_deadzone[i]);
@@ -234,7 +238,14 @@ void config_runtime_init(const Config *effective) {
         set_float(&live_fps, f);
     }
 }
-float config_live_fps(void) { return get_float(&live_fps); }
+// The frame rate the game runs at: the cap, or with [Performance] VRRCap a little under it (fps - fps^2 / 3600: 240 ->
+// 224, 144 -> 138.2, 120 -> 116, 60 -> 59), so every frame stays inside a VRR display's range (Special K's formula;
+// NVIDIA Reflex picks 224-225 at 240 Hz too)
+float config_live_fps(void) {
+    float f = get_float(&live_fps);
+    if (SDL_GetAtomicInt(&live_vrr_cap)) f -= f * f / 3600.0f;
+    return f;
+}
 void config_set_live_hdr(int on) { SDL_SetAtomicInt(&live_hdr, on != 0); }  // (debug: the control file's "hdr")
 void config_set_live_fps(float f) { set_float(&live_fps, f < 30 ? 30 : f > 240 ? 240 : f); }  // (debug: the control file's "fps")
 float config_live_fov(void) { return get_float(&live_fov); }
@@ -249,6 +260,9 @@ float config_live_draw_distance(void) { return get_float(&live_draw); }
 int config_live_fxaa(void) { return runtime_fsr ? 0 : SDL_GetAtomicInt(&live_fxaa); }
 int config_live_msaa(void) { return runtime_fsr ? 1 : SDL_GetAtomicInt(&live_msaa); }
 int config_live_vsync(void) { return SDL_GetAtomicInt(&live_vsync); }
+int config_live_vrr_cap(void) { return SDL_GetAtomicInt(&live_vrr_cap); }
+int config_live_frame_pacing(void) { return SDL_GetAtomicInt(&live_frame_pacing); }
+int config_live_camera_smoothing(void) { return SDL_GetAtomicInt(&live_camera_smoothing); }
 int config_live_menu_confirm(void) { return SDL_GetAtomicInt(&live_menu_confirm); }
 int config_live_face_buttons(void) { return SDL_GetAtomicInt(&live_face); }
 int config_live_stick_deadzone(int stick) { return SDL_GetAtomicInt(&live_stick_deadzone[stick != 0]); }

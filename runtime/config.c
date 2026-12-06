@@ -59,6 +59,7 @@
     .render_w = 0,                                                                                  \
     .render_h = 0,                                                                                  \
     .aspect_ratio = 0.0f,                                                                           \
+    .camera_smoothing = 0,                                                                          \
     .fov = 1.0f,                                                                                    \
     .ui_anchor = UI_CENTER,                                                                         \
     /* [Anti-aliasing] */                                                                           \
@@ -102,6 +103,8 @@
     .show_battery = BATTERY_OFF,                                                                    \
     .show_temperature = TEMP_OFF,                                                                   \
     .fps = 60,                                                                                      \
+    .vrr_cap = 0,                                                                                   \
+    .frame_pacing = 0,                                                                              \
     .vsync = 1,                                                                                     \
     .shader_prewarm = 1,                                                                            \
     .loading_indicator = 1,                                                                         \
@@ -211,6 +214,13 @@ static const char DEFAULT_INI[] =
     "; Between 0.5 and 2\n"
     "; Default: 1.0\n"
     "FOV = 1.0\n"
+    "\n"
+    "; Eases the camera over sudden jumps in its movement, for a steadier picture while moving: the time in\n"
+    "; milliseconds the view takes to catch up. Only the view changes, never the hunter or the game. 0 is off;\n"
+    "; 40 to 80 is a good range\n"
+    "; Between 0 and 200\n"
+    "; Default: 0\n"
+    "CameraSmoothing = 0\n"
     "\n"
     "; At resolutions wider than 16:9, determines where the HUD goes\n"
     "; Center, Edges\n"
@@ -386,6 +396,17 @@ static const char DEFAULT_INI[] =
     "\n"
     "; VSync\n"
     "VSync = On\n"
+    "\n"
+    "; For FreeSync / G-Sync displays: run a little under the frame rate cap (FPS - FPS x FPS / 3600: 240 runs at 224,\n"
+    "; 144 at 138, 120 at 116), so every frame stays inside the display's variable refresh range\n"
+    "; Default: Off\n"
+    "VRRCap = Off\n"
+    "\n"
+    "; Hold each frame until a steady moment after the frame limiter let it go, so frames reach the screen evenly\n"
+    "; (the time the game takes to hand a frame to the GPU varies by 1 to 4 ms). Best at 120 fps or below; adds about\n"
+    "; 2 ms of input latency\n"
+    "; Default: Off\n"
+    "FramePacing = Off\n"
     "\n"
     "; Translate all of the game's shaders in the background at startup, so fewer things are drawn black the first time\n"
     "; they appear. The first start does this in about 20 seconds while the logos play; it needs about 340 MB in the cache folder.\n"
@@ -935,6 +956,7 @@ const ConfigSetting g_settings[] = {
     {"Display", "RenderResolution", SET_SIZE, F(render_w), F(render_h), 0, 0, "Auto", NULL, true, ERR_SIZE},
     {"Display", "AspectRatio", SET_ASPECT, F(aspect_ratio), 0, 0.5f, 10.0f, NULL, NULL, true, ERR_ASPECT},
     {"Display", "FOV", SET_FLOAT, F(fov), 0, 0.5f, 2.0f, NULL, NULL, false, ERR_VIEW},
+    {"Display", "CameraSmoothing", SET_INT, F(camera_smoothing), 0, 0, 200, NULL, NULL, false, ERR_VIEW},
     {"Display", "UIAnchor", SET_CHOICE, F(ui_anchor), 0, 0, 0, "Center|1|16:9,21:9|2,32:9|3,Edges", anchor_values, true,
      ERR_MISC},
     {"Anti-aliasing", "MSAA", SET_CHOICE, F(msaa), 0, 0, 0, "Off|none|0|1|1x,2x|2,4x|4,8x|8", msaa_values, false, ERR_MISC},
@@ -976,6 +998,8 @@ const ConfigSetting g_settings[] = {
     {"Performance", "ShowTemperature", SET_CHOICE, F(show_temperature), 0, 0, 0, "Off,Celsius|C,Fahrenheit|F", NULL, false, ERR_MISC},
     {"Performance", "FPS|FrameRate", SET_INT, F(fps), 0, 30, 240, NULL, NULL, false, ERR_MISC},
     ON_OFF("Performance", "VSync", vsync, false),
+    ON_OFF("Performance", "VRRCap", vrr_cap, false),
+    ON_OFF("Performance", "FramePacing", frame_pacing, false),
     ON_OFF("Performance", "ShaderPrewarm", shader_prewarm, true),
     ON_OFF("Performance", "LoadingIndicator", loading_indicator, true),  // (ini only: not in the settings menu)
     ON_OFF("Performance", "JIT", jit, true),
@@ -1573,6 +1597,9 @@ void config_load(void) {
     if ((e = getenv("MHGU_LDN_ROOM"))) snprintf(g_config.ldn_room_server, sizeof g_config.ldn_room_server, "%s", e);
     if ((e = getenv("MHGU_ASPECT"))) parse_aspect(e, &g_config.aspect_ratio);
     if ((e = getenv("MHGU_FOV")) && strtof(e, NULL) >= 0.5f && strtof(e, NULL) <= 2.0f) g_config.fov = strtof(e, NULL);
+    if ((e = getenv("MHGU_CAM_SMOOTH")) && *e && atoi(e) >= 0 && atoi(e) <= 200) g_config.camera_smoothing = atoi(e);  // (test runs)
+    if ((e = getenv("MHGU_PRESENT_PACE")) && *e) g_config.frame_pacing = atoi(e) != 0;
+    if ((e = getenv("MHGU_VRR_CAP")) && *e) g_config.vrr_cap = atoi(e) != 0;
     if ((e = getenv("MHGU_UI_ANCHOR"))) config_parse(config_setting("UIAnchor"), e, &g_config);
     e = getenv("MHGU_RENDER");
     if (e && parse_size(e, &w, &h)) render_auto = false, g_config.render_w = w, g_config.render_h = h;

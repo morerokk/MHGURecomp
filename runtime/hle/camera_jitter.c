@@ -130,9 +130,101 @@ void camjit_menu_viewport(int i, float w, float h) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// Camera follow smoother. The game's cameras follow the hunter rigidly, so an animation whose movement is uneven
+// shows as a lurch of the whole picture (the village walk's loop made one every 1.23 s of game time, a frame moving
+// 1.4x (30 fps) to 1.7x (240 fps) as far as its neighbours, measured with MHGU_CAM_TRACE). [Display] CameraSmoothing
+// (ms; MHGU_CAM_SMOOTH in tests): for the view only, the camera's eye and target follow their real values with that
+// time constant (exponential, by the game's own step); the look-at is built from the smoothed ones and the real ones
+// are put back at once, so the game's logic never sees them. A jump over CAM_SNAP units, or a camera not seen for
+// CAM_STALE_NS, is taken as it is (a door, a cut, a new camera).
+#define CAM_SNAP     150.0f
+#define CAM_STALE_NS 250000000ull
+static struct { uint32_t cam; uint64_t t; float eye[3], tgt[3]; bool have; } g_sm[4];
+
+static int smooth_slot(uint32_t cam, bool make) {
+    for (int i = 0; i < 4; i++) if (g_sm[i].cam == cam) return i;
+    if (!make) return -1;
+    int old = 0;
+    for (int i = 1; i < 4; i++) if (g_sm[i].t < g_sm[old].t) old = i;
+    memset(&g_sm[old], 0, sizeof g_sm[old]);
+    g_sm[old].cam = cam;
+    return old;
+}
+
+// Before the look-at: the camera's eye and target replaced by the smoothed ones (real ones into re / rt). False: left
+// as they are (snapped, first sight, smoothing off).
+static bool smooth_swap(uint32_t cam, float re[3], float rt[3]) {
+    for (int k = 0; k < 3; k++) re[k] = LDF(cam + 0x40 + 4 * k), rt[k] = LDF(cam + 0x60 + 4 * k);
+    int i = smooth_slot(cam, true);
+    uint64_t now = plat_now_ns();
+    float de = 0, dt2 = 0;
+    for (int k = 0; k < 3; k++) {
+        de += (re[k] - g_sm[i].eye[k]) * (re[k] - g_sm[i].eye[k]);
+        dt2 += (rt[k] - g_sm[i].tgt[k]) * (rt[k] - g_sm[i].tgt[k]);
+    }
+    if (!g_sm[i].have || now - g_sm[i].t > CAM_STALE_NS || de > CAM_SNAP * CAM_SNAP || dt2 > CAM_SNAP * CAM_SNAP) {
+        memcpy(g_sm[i].eye, re, sizeof g_sm[i].eye), memcpy(g_sm[i].tgt, rt, sizeof g_sm[i].tgt);
+        g_sm[i].have = true, g_sm[i].t = now;
+        return false;
+    }
+    // (by the game's own step, in 60 fps frames: the time the game moved everything by this frame. Timed by the real
+    // time between calls it carried the presents' remaining jitter: the view's speed varied 2.4% from frame to frame
+    // where the game's camera varied 0.0%)
+    uint32_t sys = LD32(0x2326764u);  // (the system object: vi.c FPS_OBJ_GLOBAL)
+    float step = sys >= HEAP_BASE && sys < HEAP_BASE + HEAP_MAX ? LDF(sys + 0x68) : 0.0f;
+    float ms = step > 0.0f && step < 16.0f ? step * (1000.0f / 60.0f) : (float)((now - g_sm[i].t) / 1e6);
+    float a = 1.0f - expf(-ms / (float)config_live_camera_smoothing());
+    if (now - g_sm[i].t < 1000000) a = 0.0f;  // (the same camera twice in a frame: the step once)
+    for (int k = 0; k < 3; k++) {
+        g_sm[i].eye[k] += (re[k] - g_sm[i].eye[k]) * a;
+        g_sm[i].tgt[k] += (rt[k] - g_sm[i].tgt[k]) * a;
+        STF(cam + 0x40 + 4 * k, g_sm[i].eye[k]);
+        STF(cam + 0x60 + 4 * k, g_sm[i].tgt[k]);
+    }
+    g_sm[i].t = now;
+    return true;
+}
+
+static void smooth_restore(uint32_t cam, const float re[3], const float rt[3]) {
+    for (int k = 0; k < 3; k++) STF(cam + 0x40 + 4 * k, re[k]), STF(cam + 0x60 + 4 * k, rt[k]);
+}
+
+// MHGU_CAM_TRACE=1: every main-camera projection (about once a frame) as a line of
+// camtrace.csv in the game's folder: the time, the limiter's last release, the game's step (in 60 fps frames: the
+// system object's +0x68, runtime/hle/vi.c), the camera's eye and target. Tells a camera that moves unevenly from
+// frames shown unevenly. Needs the hooks this file sets, so FSR on.
+uint64_t limiter_release_ns(void);  // (runtime/hle/limiter.c)
+static void cam_trace(uint32_t cam) {
+    static int on = -1;
+    static FILE *f;
+    if (on < 0) {
+        on = getenv("MHGU_CAM_TRACE") && *getenv("MHGU_CAM_TRACE") == '1';
+        if (on && (f = fopen("camtrace.csv", "w")))
+            fprintf(f, "t_ns,release_ns,step,cam,eye_x,eye_y,eye_z,tgt_x,tgt_y,tgt_z,fovy,near,far,"
+                       "view_eye_x,view_eye_y,view_eye_z\n");
+        else on = 0;
+    }
+    if (!on) return;
+    uint32_t sys = LD32(0x2326764u);  // (the system object: vi.c FPS_OBJ_GLOBAL)
+    float step = sys >= HEAP_BASE && sys < HEAP_BASE + HEAP_MAX ? LDF(sys + 0x68) : 0.0f;
+    int s = config_live_camera_smoothing() > 0 ? smooth_slot(cam, false) : -1;  // (the eye the view was built from: smoothed, or real)
+    float ve[3] = {LDF(cam + 0x40), LDF(cam + 0x44), LDF(cam + 0x48)};
+    if (s >= 0 && g_sm[s].have) memcpy(ve, g_sm[s].eye, sizeof ve);
+    fprintf(f, "%llu,%llu,%.6f,%08x,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.5f,%.3f,%.1f,%.4f,%.4f,%.4f\n", (unsigned long long)plat_now_ns(),
+            (unsigned long long)limiter_release_ns(), step, cam, LDF(cam + 0x40), LDF(cam + 0x44), LDF(cam + 0x48),
+            LDF(cam + 0x60), LDF(cam + 0x64), LDF(cam + 0x68), LDF(cam + 0x3c), LDF(cam + CAM_NEAR), LDF(cam + CAM_FAR),
+            ve[0], ve[1], ve[2]);
+    static unsigned n;
+    if (++n % 240 == 0) fflush(f);
+}
+
 static void lookat_at(Cpu *c, uint32_t fn) {
     uint32_t out = c->r[0], cam = c->r[1];
+    float re[3], rt[3];
+    bool swapped = config_live_camera_smoothing() > 0 && fn == FN_LOOKAT && readable(cam, 0x70) && main_aspect(LDF(cam + CAM_ASPECT)) &&
+                   smooth_swap(cam, re, rt);
     fnhook_call_original(c, fn);
+    if (swapped) smooth_restore(cam, re, rt);
     if (!readable(out, 64) || !readable(cam, 0x70) || !main_aspect(LDF(cam + CAM_ASPECT))) return;
     pthread_mutex_lock(&g_lock);
     int i = 0;
@@ -178,6 +270,7 @@ static void projection_at(Cpu *c, uint32_t fn) {
         STF(out + 0x20, g8);
         STF(out + 0x24, g9);
     }
+    cam_trace(cam);
     if (g_log)
         LOG("[camjit] capture %llu at present %llu: cam %08x near %g far %g fovy %.4f jitter %+.4f %+.4f m8 %g m9 %g\n",
             (unsigned long long)seq, (unsigned long long)g_present_count, cam, r->near, r->far, r->fovy, jx, jy,
@@ -226,9 +319,13 @@ void camjit_init(void) {
     const char *e = getenv("MHGU_JITTER_TEST");
     g_test = e && sscanf(e, "%f,%f", &g_test_xy[0], &g_test_xy[1]) == 2;
     g_log = getenv("MHGU_JITTER_LOG") != NULL;
+    // (the look-at always: [Display] CameraSmoothing can be turned on in the settings menu at any time. With it 0 and
+    // FSR off the hook only hands the call on.)
+    fnhook_set(FN_LOOKAT, hle_register("camjit:lookat", lookat));
+    if (config_live_camera_smoothing() > 0)
+        LOG("[camjit] camera smoothing for the view: %d ms (snaps over %.0f units)\n", config_live_camera_smoothing(), CAM_SNAP);
     if (!g_config.fsr && !g_test) return;
     g_rw = g_render_size[0], g_rh = g_render_size[1];
-    fnhook_set(FN_LOOKAT, hle_register("camjit:lookat", lookat));
     fnhook_set(FN_PROJECTION, hle_register("camjit:projection", projection));
     fnhook_set(FN_EVENT_LOOKAT, hle_register("camjit:event_lookat", event_lookat));
     fnhook_set(FN_EVENT_PROJECTION, hle_register("camjit:event_projection", event_projection));

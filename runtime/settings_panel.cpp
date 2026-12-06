@@ -374,6 +374,8 @@ bool equal(const Config &a, const Config &b) {
     SAME(fsr_reactive);
     SAME(fsr_animsurf);
     SAME(vsync);
+    SAME(vrr_cap);
+    SAME(frame_pacing);
     SAME(shader_prewarm);
     SAME(jit);
     SAME(draw_distance);
@@ -430,6 +432,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(mouse_input);
     SAME(aspect_ratio);
     SAME(fov);
+    SAME(camera_smoothing);
     SAME(ui_anchor);
     SAME(background_input);
     SAME(combo_window);
@@ -2136,6 +2139,7 @@ void reset_section() {
         c.render_h = f.render_h;
         c.aspect_ratio = f.aspect_ratio;
         c.fov = f.fov;
+        c.camera_smoothing = f.camera_smoothing;
         c.ui_anchor = f.ui_anchor;
 #if defined(MHGU_DUAL_SCREEN) && !defined(__ANDROID__)  // (Android: on its own tab)
         c.second_display = f.second_display;
@@ -2157,6 +2161,8 @@ void reset_section() {
         c.show_temperature = f.show_temperature;
         c.fps = f.fps;
         c.vsync = f.vsync;
+        c.vrr_cap = f.vrr_cap;
+        c.frame_pacing = f.frame_pacing;
         c.shader_prewarm = f.shader_prewarm;
         c.jit = f.jit;
         c.draw_distance = f.draw_distance;
@@ -2665,6 +2671,9 @@ std::vector<Row> main_rows() {
         if (c.aspect_ratio)
             number(r, "aspect", tr("Aspect ratio"), &c.aspect_ratio, lo("AspectRatio"), hi("AspectRatio"), .05f, ini("AspectRatio"));
         number(r, "fov", tr("Field of view"), &c.fov, lo("FOV"), hi("FOV"), .05f, ini("FOV"));
+        number(r, "camera.smoothing", "Camera smoothing", &c.camera_smoothing, (int)lo("CameraSmoothing"),
+               (int)hi("CameraSmoothing"), 5, ini("CameraSmoothing"));
+        r.back().help = tr("Eases the camera over sudden jumps in its movement, for a steadier picture while moving. The time in milliseconds the view takes to catch up; 0 is off. Only the view changes, never the hunter or the game.");
         add_choice(
             r, "anchor", "HUD anchor", c.ui_anchor - 1, {"16:9", "21:9", "32:9", tr("Edges")},
             [](int v) { c.ui_anchor = v + 1; }, ini("UIAnchor"));
@@ -2728,6 +2737,10 @@ std::vector<Row> main_rows() {
             };
         }
         add_bool(r, "vsync", "VSync", &c.vsync, ini("VSync"));
+        add_bool(r, "vrrcap", "VRR frame cap", &c.vrr_cap, ini("VRRCap"));
+        r.back().help = tr("For FreeSync / G-Sync displays: runs a little under the frame rate limit (240 at 224, 144 at 138, 120 at 116), so every frame stays inside the display's variable refresh range.");
+        add_bool(r, "pacing", "Frame pacing", &c.frame_pacing, ini("FramePacing"));
+        r.back().help = tr("Holds each frame until a steady moment before showing it, so frames reach the screen evenly. Best at 120 fps or below; adds about 2 ms of input latency.");
         add_bool(r, "prewarm", "Shader prewarm", &c.shader_prewarm, ini("ShaderPrewarm"));
         add_bool(r, "jit", "JIT (Experimental)", &c.jit, ini("JIT"));
         add_choice(r, "msaa", "MSAA",

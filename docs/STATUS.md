@@ -1988,6 +1988,31 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   and Keypad_7 open it, num+Keypad_7 doesn't; with "" nothing opens it. tests/test_settings_panel.cpp: F12 refused,
   Home saved live, Reset keybinds back to Insert. Not checked on a real keyboard without an Insert key.
 
+## Camera smoothing, VRR frame cap, frame pacing: [Display] CameraSmoothing, [Performance] VRRCap / FramePacing (2026-12-05)
+
+- The game's cameras follow the hunter rigidly, so an animation whose movement is uneven shows as a lurch of the whole
+  picture. Measured with MHGU_CAM_TRACE=1 (every main-camera projection as a line of camtrace.csv: the time, the
+  limiter's last release, the game's step, the eye and target): walking in the village, one frame moved 1.4x (30 fps)
+  to 1.7x (240 fps) as far as its neighbours every 1.23 s of game time, at any frame rate, with or without mods.
+- CameraSmoothing (ms, 0-200, default 0 = off, live at Save): the look-at hook (hle/camera_jitter.c, now set whether
+  FSR is on or not; with smoothing off it only hands the call on) eases the camera's eye and target toward their real
+  values with that time constant, stepped by the game's own step (the system object's +0x68) rather than the real time
+  between frames, which carried the presents' jitter (2.4% from frame to frame). The look-at is built from the eased
+  values and the real ones are put back at once, so the game's logic never sees them. A jump over 150 units, or a
+  camera not seen for 250 ms, is taken as it is (a door, a cut, a new camera).
+- VRRCap (default Off): the frame rate cap less fps x fps / 3600 (240 runs at 224, 144 at 138, 120 at 116: Special K's
+  formula), so every frame stays inside a FreeSync / G-Sync display's range instead of meeting vsync at its top
+  (config_live_fps applies it).
+- FramePacing (default Off): the limiter lets the update thread go on an even clock, but the frame is presented only
+  after the render thread's command translation, 1 to 4 ms later and varying with the scene. With it on, each present
+  is held until the release plus the 90th percentile of the last 256 release-to-ready times and 0.25 ms (at most a
+  period less 0.5 ms; the hold rises at once and sinks 2 us a frame); a frame ready later goes at once
+  (nvn/vulkan/device.c pace_present). MHGU_PACE_LOG=1 logs the spreads every 5 s; MHGU_PRESENT_PACE_PCT and
+  MHGU_PRESENT_PACE_SINK change the percentile and the sink.
+- Checked on Windows: CameraSmoothing 60 with VRRCap at 240 fps (224) in everyday play; FramePacing at 120 fps held
+  about 590 of each 5 s's 600 frames, by 2.1 to 2.5 ms on average, with 6 to 14 ready past the target. Not checked:
+  Linux, the Steam Deck, Android.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,

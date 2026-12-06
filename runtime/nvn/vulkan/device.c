@@ -902,6 +902,130 @@ static void *shot_thread(void *arg) {
     return NULL;
 }
 
+// ================================================================== present pacing
+// The game's limiter (runtime/hle/limiter.c) lets its update thread go on an even clock, but a frame reaches
+// vkQueuePresentKHR only after that thread has waited for the render thread's command translation (1-4 ms, varying
+// with the scene), so presents are uneven by that much: the game moves the world by even steps that reach the screen
+// at uneven moments.
+//   [Performance] FramePacing (MHGU_PRESENT_PACE=1 in tests): hold each present until the limiter's release plus a
+//                              latency that covers most recent
+//                              frames (MHGU_PRESENT_PACE_PCT, default 0.9, of the last PACE_RING release -> ready
+//                              latencies, + PACE_MARGIN_NS, at most a period less 0.5 ms), so presents keep the
+//                              limiter's rhythm; a frame ready later than that goes at once
+//   MHGU_PACE_LOG=1            every 5 s: the spread of the limiter's releases, of the presents, and of the time
+//                              between the two (the jitter added after the limiter), the latency, frames held / late
+#define PACE_RING 256
+#define PACE_MARGIN_NS 250000ull
+uint64_t limiter_release_ns(void);  // (runtime/hle/limiter.c)
+float config_live_fps(void);        // (runtime/config.h)
+static int pace_init = -1, pace_log;
+int config_live_frame_pacing(void);  // (runtime/config.h)
+static double pace_pct = 0.9;
+static struct { uint64_t lat[PACE_RING]; int n, i; uint64_t last_rel, last_pres, last_lat; } P;
+static struct {
+    uint64_t t0, lat[2048], held_ns, target_sum, tmin, tmax;
+    int n, nlat, held, late;
+    double ri, ri2, pi, pi2, di, di2, pmax;
+} PS;
+
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+// The hold: the PACE_PCT percentile of the recent latencies + a margin, at most a period less 0.5 ms. Kept steady: it
+// rises at once to what the frames need, but sinks only PACE_SINK_NS a frame (a target recomputed every frame jumped
+// 4.6 - 5.6 ms as single slow frames came into and left the ring, and every jump moved the presents' rhythm).
+// MHGU_PRESENT_PACE_SINK=<us per frame> sets the sink (0: the raw percentile every frame, the first version).
+#define PACE_SINK_NS 2000ull
+static uint64_t pace_sink = PACE_SINK_NS;
+static uint64_t pace_target_latency(void) {
+    static uint64_t held_target;
+    if (P.n < 32) return 0;
+    uint64_t tmp[PACE_RING];
+    memcpy(tmp, P.lat, sizeof(uint64_t) * (size_t)P.n);
+    qsort(tmp, (size_t)P.n, sizeof *tmp, cmp_u64);
+    uint64_t l = tmp[(int)(pace_pct * (P.n - 1))] + PACE_MARGIN_NS;
+    float fps = config_live_fps();
+    uint64_t period = fps > 0 ? (uint64_t)(1e9 / fps) : 16666667ull;
+    uint64_t cap = period > 1000000 ? period - 500000 : period / 2;
+    if (l > cap) l = cap;
+    if (!pace_sink || l >= held_target || held_target > cap) held_target = l;
+    else held_target -= (held_target - l < pace_sink ? held_target - l : pace_sink);
+    return held_target;
+}
+
+static void pace_log_frame(uint64_t rel, uint64_t pres, uint64_t lat, uint64_t target, bool held, uint64_t held_ns, bool late) {
+    if (!PS.t0) PS.t0 = pres;
+    if (P.last_rel && P.last_pres) {
+        double ri = (rel - P.last_rel) / 1e6, pi = (pres - P.last_pres) / 1e6;
+        double di = ((double)(pres - rel) - (double)(P.last_pres - P.last_rel)) / 1e6;  // (the change in release -> present)
+        PS.n++, PS.ri += ri, PS.ri2 += ri * ri, PS.pi += pi, PS.pi2 += pi * pi, PS.di += di, PS.di2 += di * di;
+        if (pi > PS.pmax) PS.pmax = pi;
+    }
+    if (PS.nlat < 2048) PS.lat[PS.nlat++] = lat;
+    PS.held += held, PS.held_ns += held_ns, PS.late += late, PS.target_sum += target;
+    if (target && (!PS.tmin || target < PS.tmin)) PS.tmin = target;
+    if (target > PS.tmax) PS.tmax = target;
+    if (pres - PS.t0 < 5000000000ull || PS.n < 2) return;
+    double n = PS.n, s = (pres - PS.t0) / 1e9;
+    double rm = PS.ri / n, pm = PS.pi / n, dm = PS.di / n;
+    double rsd = sqrt(fmax(0.0, PS.ri2 / n - rm * rm)), psd = sqrt(fmax(0.0, PS.pi2 / n - pm * pm));
+    double dsd = sqrt(fmax(0.0, PS.di2 / n - dm * dm));
+    qsort(PS.lat, (size_t)PS.nlat, sizeof *PS.lat, cmp_u64);
+    double l50 = PS.lat[PS.nlat / 2] / 1e6, l90 = PS.lat[PS.nlat * 9 / 10] / 1e6, l99 = PS.lat[PS.nlat * 99 / 100] / 1e6;
+    double lmax = PS.lat[PS.nlat - 1] / 1e6;
+    LOG("[pace] %.1f s: %d frames; limiter releases every %.3f ms (sd %.3f); presents every %.3f ms (sd %.3f, longest %.2f); "
+        "release -> present changes by sd %.3f ms; release -> ready p50 %.2f p90 %.2f p99 %.2f max %.2f ms\n",
+        s, PS.n, rm, rsd, pm, psd, PS.pmax, dsd, l50, l90, l99, lmax);
+    if (config_live_frame_pacing())
+        LOG("[pace]   pacing: target latency %.2f ms on average (%.2f - %.2f), %d frames held (%.2f ms on average), %d ready past the target\n",
+            PS.n ? PS.target_sum / 1e6 / (PS.held + PS.late + 1e-9) : 0.0, PS.tmin / 1e6, PS.tmax / 1e6, PS.held,
+            PS.held ? PS.held_ns / 1e6 / PS.held : 0.0, PS.late);
+    memset(&PS, 0, sizeof PS);
+    PS.t0 = pres;
+}
+
+// Just before vkQueuePresentKHR (the frame's work is submitted): pace it, and note the frame for the log.
+static void pace_present(void) {
+    if (pace_init < 0) {
+        const char *e;
+        pace_init = 1;
+        if ((e = getenv("MHGU_PRESENT_PACE_PCT")) && atof(e) > 0.0 && atof(e) < 1.0) pace_pct = atof(e);
+        if ((e = getenv("MHGU_PRESENT_PACE_SINK")) && *e) pace_sink = (uint64_t)(atof(e) * 1000.0);
+        e = getenv("MHGU_PACE_LOG");
+        pace_log = e && *e == '1';
+        if (pace_log) LOG("[pace] logged every 5 s (FramePacing %s)\n", config_live_frame_pacing() ? "on" : "off");
+    }
+    int pace_on = config_live_frame_pacing();
+    if (!pace_on && !pace_log) return;
+    uint64_t rel = limiter_release_ns(), now = plat_now_ns();
+    if (!rel || rel > now || rel == P.last_rel) return;  // (no new release since the last present: a loading screen)
+    uint64_t lat = now - rel, target = 0, held_ns = 0;
+    bool held = false, late = false;
+    if (pace_on && (target = pace_target_latency())) {
+        if (lat < target) {
+            // (Windows' timers wake ~0.35 ms late, and by varying amounts (limiter.c measures the same): asleep until
+            // 0.7 ms before, then spinning to the time)
+            uint64_t until = rel + target;
+            if (until > now + 900000) plat_sleep_until_ns(until - 700000);
+#if defined(__x86_64__) || defined(__i386__)
+            while (plat_now_ns() < until) __builtin_ia32_pause();
+#else
+            while (plat_now_ns() < until) {}
+#endif
+            held = true, held_ns = plat_now_ns() - now;
+        } else {
+            late = true;
+        }
+    }
+    P.lat[P.i] = lat, P.i = (P.i + 1) % PACE_RING;
+    if (P.n < PACE_RING) P.n++;
+    uint64_t pres = plat_now_ns();
+    if (pace_log) pace_log_frame(rel, pres, lat, target, held, held_ns, late);
+    P.last_rel = rel, P.last_pres = pres, P.last_lat = lat;
+}
+
 // End the window image's render pass and present it. shot_path: also save the window image as PNG.
 static void frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
@@ -954,6 +1078,7 @@ static void frame_end(const char *shot_path) {
     step_end();
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done_sem[img],
                            .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
+    pace_present();
     step_begin(STEP_PRESENT);
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     step_end();
