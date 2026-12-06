@@ -1010,6 +1010,27 @@ the monster's reaction and place), cjev.py, cjshape.py; debug aids MHGU_ART_FULL
 MHGU_MOTRACE=1 (emtrace.c, need MHGU_EMTRACE), MHGU_PLCOLL's hit lines now with the parts' damage (+0x488) and the
 hunter's motion frame.
 
+Spirit Reckoning's last slash (2026-12-06, runtime/hle/atkstep.c, report: "at 60 fps and above the final hit almost
+always misses when facing the monster, hits only with my back turned; at 30 fps it works"). Valor Long Sword in the
+Valor state (player +0x274a bit 0x40; the Valor gauge is player +0x2790, max 1000, 0x4a33a8 adds to it) with a full
+Spirit Gauge: R gives 0010:130, 023, 136, then 0010:117, two attacks: +0x38 00010029 (a vertical slash from behind to
+in front) and 00010046 (window 10: from in front up over the head to behind, ~55 units of tip a frame). Cause: the
+Critical Juncture start rule above, which delayed every hunter attack's first test. An attack's shapes are placed from
+the hunter's pose of the update before (the 30 fps game's at motion frame 50.0 equal the 240 fps game's at 48.28), and
+the 30 fps game counts a whole step in the update that makes the attack, with that pose unmoved; so the 30 fps game
+tested 00010046 over poses 84-92, the 240 fps game (with the start rule) over 86.5-94.5: the in-front part lost, more
+behind. Fix: an attack made while its motion is at most one update in (Critical Juncture's slash: motion frame 1.0 at
+60 fps, 0.5 at 120, 0.25 at 240, checked with plact 0010:061) keeps the start rule; one its motion makes along the way
+instead has (2 - step) x speed taken off its countdown when it starts (the delay first). 60 fps then tests 00010046
+over poses 84-92 with the tip within a few units of 30 fps', 240 fps over 84.75-92.75. Before 2026-11-28 high rates
+tested from the same start but ran ~2 frames further along at the end. Rig C:\MHGURecompile\scratch-spirit: run.sh
+<tag> <fps> (testsave/save_0, quest 605 area 1, MHGU_DUMMY at DIST, hidden, its own exe in bin/), seq_valor.sh (VBIT=1
+pokes the Valor state, Spirit Gauge player +0x2780 = 100), seq_rates.sh (FL rates live), local117.py (each test's blade
+in the hunter's frame; needs MHGU_PLCOLL=2 MHGU_COLLTRACE=1: dummy.c now traces our hunter's shape tests too and logs
+its position and heading), rates.py, seq_cjact.sh (SAVES=saves_glav). MHGU_ATKSTEP_GRID=1 brings back the 11-28 rule.
+Not checked: the real counter against a monster's hit after this (plact only), a reporter's own setup; quest 605's
+monster is too large to show the miss (its head sits behind a hunter 300 cm away), so the evidence is the geometry.
+
 Start in an area (2026-11-18, debug, runtime/hle/quickhunt.c): MHGU_START_AREA=<n> starts every hunt in area n of its map, by replacing the area the random start picked (town +0xc9, copied to sGameControl +0x49 by the town's move 0x8bdfd0 when departing) for low rank's camp too. With MHGU_QUICKHUNT=<quest>, straight from start-up into that area, e.g. MHGU_QUICKHUNT=204 MHGU_START_AREA=8 (Harvest Tour: Arctic Ridge). Checked on that: the game's pick was area 0, the hunter arrived on the snowfield of area 8 ("hunter in area 8" in the camera trace). An area number the map doesn't have is not checked. Not a teleport: it only acts when departing.
 
 Training dummy (2026-11-02, debug, runtime/hle/dummy.c): MHGU_DUMMY=1 holds the zone's first large monster in front of the hunter (240 cm, or MHGU_DUMMY=<cm>), in the hunter's area, its motion stopped, outside the camp: nothing can be hit in the camp. Every hit on it takes 1 HP and logs the damage it would have done, so attacks can be tested without chasing a monster; GU has no training area. Tested hidden on the unmodded game, quest 404 (Volvidon), Charge Blade: walk out of camp, hits logged per part. What it rests on: a player's weapon attack is one object at player+0x3020 (+0xc owner, +0x34 u16 its number, +0x38 s16 its motion value: damage is proportional to it, +0x5c / +0x60 frames until its hitbox opens and how long it stays open). A monster remembers the numbers that hit it (status +0x448, a fixed list; 0x36ba4c checks it in the collision update 0x36b15c): one hit per number, so a new number makes a new hit while the hitbox is open.

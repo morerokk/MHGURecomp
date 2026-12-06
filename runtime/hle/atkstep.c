@@ -33,8 +33,25 @@
 // frames a 30 fps update, 1.05 a 60 fps one) already falls on the same update at 60 fps; at other speeds and rates it
 // can move by up to a step.
 //
-// At 30 fps and below nothing changes. MHGU_NO_ATKSTEP=1: the original; MHGU_LOG_ATKSTEP=1: each window start;
-// 2: every attack counting down too. MHGU_ATKTRACE=1 (dummy.c) replaces this hook.
+// The hunter's swings (2026-12-06): that start rule is now kept for hunter attacks made as their motion begins (the
+// motion's frame at most one update in: the counter's slash is made at frame 1.0 at 60 fps, 0.5 at 120, 0.25 at 240).
+// An attack its motion makes along the way gets the other half of the 30 fps game's timing instead: an attack's shapes
+// are placed from the hunter's pose of the update before (the 30 fps game's at motion frame 50 match the 240 fps game's
+// at 48.28), and the 30 fps game counts a whole step in the update that makes the attack with that pose not yet moved.
+// So at the same point of its window the 30 fps blade is up to two frames less far along the swing, and delaying the
+// first test (as above) put it two more. Valor Long Sword's Spirit Reckoning (0010:130, 023, 136, then 0010:117 in the
+// Valor state with a full Spirit Gauge) ends on a fast slash from in front up over the head to behind (attack +0x38
+// 00010046, window 10, made at motion frame ~84.6): at 30 fps its tests ran over poses 84-92, at 240 fps over 86.5-94.5,
+// so it missed a monster in front and hit one behind (reported 2026-12-06, "at 60 fps and above it almost always misses
+// facing the monster, hits only with my back turned"). Here such an attack's countdown takes, when it starts, what the
+// 30 fps game's first update takes beyond this update's step ((2 - step) x speed, from the delay first): at 60 fps its
+// tests then run over poses 84-92 as at 30 (the blade's tip within a few units), at 240 over 84.75-92.75. That is the
+// 30 fps game's timing when the moment that makes the attack falls just after one of its updates (with others it is up
+// to two frames less far along); an attack can't test before it is made.
+//
+// At 30 fps and below nothing changes. MHGU_NO_ATKSTEP=1: the original; MHGU_ATKSTEP_GRID=1: every hunter attack started
+// by the rule above as from 2026-11-28 to 12-06; MHGU_LOG_ATKSTEP=1: each window start; 2: every attack counting down
+// too. MHGU_ATKTRACE=1 (dummy.c) replaces this hook.
 #include <math.h>
 #include <stdlib.h>
 
@@ -49,6 +66,7 @@
 #define AT_OPEN       0x60u      // attack: f32, frames its window stays open
 #define AT_KIND       0x6du      // attack: u8, 1 = a hunter's, 2 = a monster's
 #define OWN_SPEED     0x50cu     // owner: f32, its motion speed
+#define OWN_MFRAME    0x4fcu     // owner (a hunter): f32, its motion's frame
 #define G_SYS         0x2326764u // the system object: +0x68 the step (60 fps frames)
 #define KIND_HUNTER   1
 #define KIND_MONSTER  2
@@ -58,7 +76,7 @@
 
 static struct { uint32_t at; float delay, open; } g_seen[SLOTS];  // attacks seen, their countdowns after the last update
 static unsigned g_next;
-static int g_log;
+static int g_log, g_grid;  // (g_grid, MHGU_ATKSTEP_GRID=1: every hunter attack started by the 30 fps grid, as 2026-11-28 to 12-06)
 
 static void update(Cpu *c) {
     uint32_t at = c->r[0], sys = LD32(G_SYS);
@@ -76,7 +94,19 @@ static void update(Cpu *c) {
         uint32_t owner = LD32(at + AT_OWNER);
         float speed = (LD8(at + AT_FLAGS) & 2) && owner ? LDF(owner + OWN_SPEED) : 1.0f;
         float grid = SWITCH_STEP * speed, d0 = delay > 0.0f ? delay : 0.0f, end = d0 + open;
-        if (grid > 0.01f) {
+        float mframe = kind == KIND_HUNTER && owner ? LDF(owner + OWN_MFRAME) : 0.0f;
+        if (kind == KIND_HUNTER && !g_grid && mframe > step * speed + EPS) {
+            // made by its motion along the way: also count what the 30 fps game counts in the update that makes it
+            // (a whole step, with the pose not yet moved), so the window runs along the swing as it does there
+            float extra = (SWITCH_STEP - step) * speed;
+            if (d0 > extra) delay = d0 - extra;
+            else delay = 0.0f, open = fmaxf(open - (extra - d0), EPS);
+            if (g_log)
+                LOG("[atkstep] attack %08x (kind %u, +0x38 %08x, +0x31 %02x, speed %.3f, motion %.3f): delay %.2f open %.2f -> delay %.2f open %.2f\n",
+                    at, kind, LD32(at + 0x38), LD8(at + AT_FLAGS), (double)speed, (double)mframe, (double)LDF(at + AT_DELAY),
+                    (double)LDF(at + AT_OPEN), (double)delay, (double)open);
+            STF(at + AT_DELAY, delay), STF(at + AT_OPEN, open);
+        } else if (grid > 0.01f) {
             // the first test: the first whole number of steps at or past the delay, at least one; half an update short
             // of it, so the update ending nearest it takes the delay below 0 (not one late for a float error)
             float first = grid * fmaxf(1.0f, ceilf(d0 / grid - EPS)) - 0.5f * step * speed;
@@ -88,9 +118,9 @@ static void update(Cpu *c) {
             }
             if (delay != LDF(at + AT_DELAY) || open != LDF(at + AT_OPEN)) {
                 if (g_log)
-                    LOG("[atkstep] attack %08x (kind %u, +0x38 %08x, +0x31 %02x, speed %.3f): delay %.2f open %.2f -> delay %.2f open %.2f\n",
-                        at, kind, LD32(at + 0x38), LD8(at + AT_FLAGS), (double)speed, (double)LDF(at + AT_DELAY), (double)LDF(at + AT_OPEN),
-                        (double)delay, (double)open);
+                    LOG("[atkstep] attack %08x (kind %u, +0x38 %08x, +0x31 %02x, speed %.3f, motion %.3f): delay %.2f open %.2f -> delay %.2f open %.2f\n",
+                        at, kind, LD32(at + 0x38), LD8(at + AT_FLAGS), (double)speed, (double)mframe, (double)LDF(at + AT_DELAY),
+                        (double)LDF(at + AT_OPEN), (double)delay, (double)open);
                 STF(at + AT_DELAY, delay), STF(at + AT_OPEN, open);
             }
         }
@@ -103,6 +133,8 @@ static void update(Cpu *c) {
 void atkstep_init(void) {
     const char *e = getenv("MHGU_LOG_ATKSTEP");
     g_log = e && *e ? atoi(e) : 0;
+    e = getenv("MHGU_ATKSTEP_GRID");
+    g_grid = e && *e == '1';
     e = getenv("MHGU_NO_ATKSTEP");
     if (e && *e == '1') return;
     fnhook_set(FN_ATK_UPDATE, hle_register("atkstep:update", update));

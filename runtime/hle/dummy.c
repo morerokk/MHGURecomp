@@ -334,13 +334,18 @@ static uint32_t g_plcoll_at;
 static void plcoll_test(Cpu *c) {
     uint32_t at = c->r[1], owner = LD32(at + 0xc), sys = LD32(0x2326764u);
     bool ours = owner && owner == local_player();
-    if (ours)
-        LOG("[plcoll] %.1f ms step %.2f attack %08x delay %.2f open %.2f +38 %08x frame %.3f (was %.3f)\n",
+    if (ours) {  // (and where the hunter is and faces: its forward in the ground plane)
+        float qx = LDF(owner + OBJ_ROT), qy = LDF(owner + OBJ_ROT + 4), qz = LDF(owner + OBJ_ROT + 8), qw = LDF(owner + OBJ_ROT + 12);
+        LOG("[plcoll] %.1f ms step %.2f attack %08x delay %.2f open %.2f +38 %08x frame %.3f (was %.3f) pl %.1f %.1f %.1f fwd %.4f %.4f\n",
             (double)(plat_now_ns() / 100000ull) / 10.0, sys ? (double)LDF(sys + 0x68) : 0.0, at, (double)LDF(at + 0x5c),
-            (double)LDF(at + 0x60), LD32(at + 0x38), (double)LDF(owner + 0x4fc), (double)LDF(owner + 0x500));
+            (double)LDF(at + 0x60), LD32(at + 0x38), (double)LDF(owner + 0x4fc), (double)LDF(owner + 0x500),
+            (double)LDF(owner + OBJ_POS), (double)LDF(owner + OBJ_POS + 4), (double)LDF(owner + OBJ_POS + 8),
+            (double)(2 * (qx * qz + qw * qy)), (double)(1 - 2 * (qx * qx + qy * qy)));
+    }
     g_plcoll_at = ours ? at : 0;
+    g_in_big = ours && getenv("MHGU_COLLTRACE");  // (with MHGU_COLLTRACE: the shape tests of our hunter's attacks too)
     fnhook_call_original(c, 0x36c0c0u);
-    g_plcoll_at = 0;
+    g_plcoll_at = 0, g_in_big = 0;
 }
 static void plcoll_hit(Cpu *c) {
     if (g_plcoll_at) LOG("[plcoll] hit: attack %08x open %.2f\n", g_plcoll_at, (double)LDF(g_plcoll_at + 0x60));
