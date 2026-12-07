@@ -100,8 +100,31 @@ static void ground(Cpu *c) {
     STF(st + 0x44, y1);
 }
 
+// Seltas Queen hauled up by Seltas (em069, action 7:58: the lift before he drops her on a hunter, as when he bails her
+// out of a pitfall trap). Each update its sub-state 1 (0x1198be4) sets the velocity afresh to k x d (k from the motion,
+// 1 here; d at status +0x20, its y 5, kept as the acceleration too) and moves once with 0x27d718 (pos += v t + a t^2 / 2,
+// v += a t; t the step, monster +0x1c). With the velocity reset every update the a t^2 / 2 term doesn't add up to the
+// same arc at other steps: 5 + 2.5 t units of height a 60 fps frame, 10 at 30 fps (600 a second) and 5.6 at 240 (338).
+// She rose ~450 less over the 1.4 s lift at 240 fps, so the drop that follows (7:51, 0x1197e28: falls, lands at the
+// ground via 0x2bf178) started that much lower: from a pitfall trap hardly out of it, so she landed at once. Here,
+// for that one move, the acceleration counts as a x 2 / t (its term a t, and v += 2a, as at 30 fps), then is put back.
+#define FN_MOVE      0x27d718u  // (monster): one update's move from the status block's velocity and acceleration
+#define LR_LIFT_MOVE 0x1198c44u // Seltas Queen 7:58's update, after its move
+
+static void lift_move(Cpu *c) {
+    uint32_t en = c->r[0];
+    float t = LDF(en + 0x1cu);
+    if (c->r[14] != LR_LIFT_MOVE || !(t > 0.0f && t < 2.0f)) { fnhook_call_original(c, FN_MOVE); return; }
+    uint32_t st = LD32(en + EN_STATUS);
+    float a[3], s = 2.0f / t;
+    for (int k = 0; k < 3; k++) a[k] = LDF(st + 0x20u + 4u * k), STF(st + 0x20u + 4u * k, a[k] * s);
+    fnhook_call_original(c, FN_MOVE);
+    for (int k = 0; k < 3; k++) STF(st + 0x20u + 4u * k, a[k]);
+}
+
 void emjump_init(void) {
     if (getenv("MHGU_NO_EMJUMP") && *getenv("MHGU_NO_EMJUMP") == '1') return;
     g_hop_log = getenv("MHGU_LOG_EMJUMP") && *getenv("MHGU_LOG_EMJUMP") == '1';
     fnhook_set(FN_GROUND, hle_register("emjump:ground", ground));
+    fnhook_set(FN_MOVE, hle_register("emjump:lift_move", lift_move));
 }

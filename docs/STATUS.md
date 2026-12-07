@@ -927,6 +927,32 @@ vdiv): the quotient times step / 2, the fraction carried. Checked: 91 / 91 / 92 
 actions. Scan of main for the motion-length getters (0x2b09f0 / 0x2b09e4) followed by a vdiv and a heading store: the
 other hits (0x1181204, 0x1183e64) set the heading from the motion frame (absolute), not per update. Rig (scratchpad,
 C:\MHGURecompile\scratch-akan): run.sh <tag> 1017 <fps>, ana.py, scan.py.
+Seltas Queen hauled up by Seltas (2026-12-07): fixed. Reported (issue #442): when Seltas bails the Queen out of a pitfall
+trap and drops her on the hunter, at high frame rates the drop is skipped: she "teleports out of the air" and charges.
+Seltas Queen is em069 (species 0x45), Seltas em076 (0x4c); quest 628 (both, Primal Forest; area 2 has dry ground, area 1
+is all water where traps can't be set). The lift: while Seltas rides her, she starts 7:58 (Seltas 3:66), is put 500 x
+her size above where she stood, rises for 1.4 s, then 7:51 (mode 5, from Seltas): falls (vy -30, gravity -3) and lands
+at the ground (0x2bf178: the collision's ground under her, landed when at or below it). Natural chains also go through
+7:50 (Seltas 3:60 lifts her), the same fall. 7:58's sub-state 1 (0x1198be4) sets the velocity afresh each update to k x d
+(k from 0x2b0a24 on the motion, 1 here; d at status +0x20, y 5, which is also the acceleration) and moves with 0x27d718
+(pos += v t + a t^2 / 2, v += a t): with the velocity reset every update the a t^2 / 2 term doesn't add up the same at
+other steps, 5 + 2.5 t height a 60 fps frame: vy logged 15 at 30 fps and 6.25 at 240, she rose 338 a second against 600
+(gain over the lift 928 against 1225 at the same size), and the drop started ~450 lower: from a pit hardly out of it.
+Fix (runtime/hle/emjump.c lift_move, a hook on 0x27d718 for the caller 0x1198c44 only): the acceleration counts as a x
+2 / t in that move (term a t, v += 2a, as at 30 fps), then is put back. Checked (forced 7:58 once merged, liftx.sh):
+vy 15 at 30, 60 and 240 fps, height against time the same rise (~600 a second) at all three; the instant start offset is
+500 x the Queen's size (446 / 0.891, 455 / 0.909, 473 / 0.945, 463 / 0.927), so runs differ by the quest's size roll.
+30 fps unchanged (gain 1225 before and after at size 0.891). MHGU_NO_EMJUMP=1: the original. A natural pitfall
+bail-out was never seen in these runs (the trap only caught her unmerged, and Seltas didn't come; merged she wasn't
+caught), so the end-to-end case is untested; the 7:50 / 7:51 drop itself was already the same at 30 and 240 fps (vy and
+landing, also with MHGU_NO_EMJUMP / NO_ATKSTEP / NO_EMTURN). Beware the root arch at area 2's camp exit: a drop over it
+lands on its top (~1200, at either rate). Other calls of 0x27d718 with a velocity store in the 12 instructions before
+(scanmove.py, 42 sites, most one-off launches like Uroktor's) were not checked for this per-update reset. Debug: the
+[em] trace (MHGU_EMTRACE=2) now ends with the ground height (status +0x5b4), the sub-state (+0x1a1) and vy (+0x14).
+Rig (C:\MHGURecompile\scratch-akan): seltas.sh <tag> <fps> <area> (quest 628, 5 Pitfall Traps poked into pouch slot 0
+and selected: pouch *(*0x1a3a828) +0x1a + 4n item id u16, +0x1c count; Pitfall Trap is item 0x53, names in
+eng/table/itemData_eng.gmd at 25 + 2 x id), liftx.sh / dropx.sh (wait until Seltas rides her: whenmerged.sh, then
+emact), nat.py, pair.py (Seltas sweeps with MHGU_EMACT_SPECIES=4c), mergetrap.sh.
 
 Hellblade Glavenus' tail slam (2026-11-25): no frame-rate difference found. Reported (the Pierce reporter, recomp at 60
 fps, a GIF): in the black-tail state, the overhead tail slam (rears back, pivots ~90 degrees, tail down beside the
