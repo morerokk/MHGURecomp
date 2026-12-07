@@ -1507,7 +1507,7 @@ static uint32_t leading_clears(uint32_t w, uint32_t h, bool stencil) {
     uint32_t got = 0;
     uint64_t p = cur_rec;
     for (int n = 0; n < 64; n++) {
-        const CmdRec *r = (const CmdRec *)G2H((uint32_t)p);
+        const CmdRec *r = (const CmdRec *)cmd_ptr(p);
         bool full = sc[0] <= 0 && sc[1] <= 0 && (int64_t)sc[0] + sc[2] >= w && (int64_t)sc[1] + sc[3] >= h;
         switch (r->op) {
         case CMD_JUMP: p = r->x[0]; continue;
@@ -5269,7 +5269,7 @@ void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     for (int guard = 0; guard < 10000000; guard++) {
-        CmdRec *r = (CmdRec *)G2H((uint32_t)p);
+        CmdRec *r = (CmdRec *)cmd_ptr(p);
         void *x = r->extra;
         cur_rec = p;
         switch (r->op) {

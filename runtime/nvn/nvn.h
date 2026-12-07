@@ -119,14 +119,28 @@ typedef struct NvnSync {
 
 // ---- command recording (stored in guest command memory)
 typedef struct {
-    uint64_t mem;    // current command memory chunk (guest address)
+    uint64_t mem;    // current command memory chunk (record address: cmd_ptr)
     uint64_t size;   // chunk size
     uint64_t used;   // bytes used in chunk
     uint64_t start;  // first record of the list being recorded
     uint64_t callback, callback_data;
     bool recording;
     uint64_t guest;  // the guest NVNcommandBuffer*
+    // extra room past the game's memory (cmdbuf.c rec): slot + 1 (0: none yet), whether recording into it, and the
+    // game's chunk size and the bytes of it used before
+    int ovf;
+    bool in_ovf;
+    uint64_t game_size, game_used;
 } NvnCmdBuf;
+
+// Records live in the game's command memory (guest addresses), or past it in the port's own extra room: there an
+// address is (slot + 1) << 32 | offset.
+#define CMD_OVF_SLOTS 8
+#define CMD_OVF_SIZE (8u << 20)
+extern uint8_t *g_cmd_ovf[CMD_OVF_SLOTS];
+static inline void *cmd_ptr(uint64_t a) {
+    return (a >> 32) ? (void *)(g_cmd_ovf[(a >> 32) - 1] + (uint32_t)a) : G2H((uint32_t)a);
+}
 
 // One recorded command: header, the call's integer and float arguments (as A(1..7) / AF(0..3)), then copied data.
 typedef struct {
