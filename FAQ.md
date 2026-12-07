@@ -51,6 +51,10 @@ Playing on the non-emulator public default LDN server with gu-native is currentl
 
 No. The recomp comes with fixes built-in for these issues in GU. Set it as high as you want.
 
+## Does this work with Monster Hunter XX?
+
+[Use the MHXX Recomp instead.](https://github.com/SDK1175/MHXXRecomp)
+
 Use the [High FPS Fixes](https://gamebanana.com/mods/739130) mod on emulators, it fixes the same issues.
 
 ## My game is crashing/I found a bug!
