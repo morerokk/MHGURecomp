@@ -22,7 +22,7 @@
   <a href="#controls">Controls</a> ·
   <a href="#settings">Settings</a> ·
   <a href="#mods">Mods</a> ·
-  <a href="#building-from-source">Build from source</a>
+  <a href="#building-from-source">Build from source</a> ·
   <a href="FAQ.md">FAQ</a>
 </p>
 
