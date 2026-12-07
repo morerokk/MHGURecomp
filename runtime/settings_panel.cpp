@@ -3094,6 +3094,13 @@ std::vector<Row> main_rows() {
         r.back().help = tr("Adds a mod from a .zip file anywhere on this device. The app checks the zip's layout and offers to fix it if the game couldn't find the mod's files. Close and reopen the app to load it.");
         action(r, "import.mod.folder", tr("Import mod (folder)"), []() { ui_request_import(6); });
         r.back().help = tr("Adds a mod from a folder anywhere on this device. The app checks the folder's layout and offers to fix it if the game couldn't find the mod's files. Close and reopen the app to load it.");
+        action(r, "driver", tr("Vulkan driver"), []() { ui_request_import(13); });
+        {
+            char label[256];
+            android_driver_label(label, sizeof label);
+            r.back().value = *label ? label : tr("System driver (default)");
+        }
+        r.back().help = tr("Which Vulkan driver the game runs on: this device's own, or one you imported (a Mesa Turnip build, for example) into the app's drivers folder. The screen lists the drivers it finds and takes a .zip. The app restarts to use the new one. Only a driver built for this device's GPU works; a driver that cannot be opened is logged and the game starts on the system one.");
         action(r, "import.game", tr("Import game files"), []() { ui_request_import(1); });
         r.back().help = tr("Copies the exefs and romfs folders into the app from any folder on this device, replacing the game files it has, and uses them from now on. The app closes afterwards.");
 #ifdef MHGU_DUAL_SCREEN

@@ -61,6 +61,11 @@ static void ImGui_ImplVulkan_UpdateTexture(ImTextureData *) {}
 #include "log.h"
 #include "menu_confirm.h"
 #include "overlay.h"
+#ifdef VK_NO_PROTOTYPES
+extern "C" {
+#include "nvn/vulkan/vk_driver.h"
+}
+#endif
 #include "pause.h"
 #include "hle/chat.h"
 #include "settings_locale.h"
@@ -1293,6 +1298,12 @@ static bool backend_ready(const OverlayTarget *t) {
         info.PipelineInfoMain.Subpass = 0;
         info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
         info.CheckVkResultFn = vk_check;
+#ifdef VK_NO_PROTOTYPES
+        ImGui_ImplVulkan_LoadFunctions(0, [](const char *name, void *) -> PFN_vkVoidFunction {
+            PFN_vkGetInstanceProcAddr g = vk_driver_gipa() ? vk_driver_gipa() : vk_driver_system_gipa();
+            return g ? g(vk_driver_instance(), name) : nullptr;
+        }, nullptr);
+#endif
         if (!ImGui_ImplVulkan_Init(&info)) {
             LOG("[forge] ImGui's Vulkan renderer did not start: no overlay\n");
             g_enabled = false;
