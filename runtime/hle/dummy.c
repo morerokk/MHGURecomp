@@ -103,7 +103,10 @@ static uint64_t g_apart_since;
 
 static void summon_once(void) {
     uint32_t pl = local_player(), sen = LD32(G_SENEMY), en = 0;
-    if (!pl || !sen || !LD8(pl + OBJ_ZONE) || LD8(pl + OBJ_ZONE) == 255) return;  // (the camp, or not in a quest)
+    // (the camp, or not in a quest; MHGU_SUMMON_ZONE0=1: zone 0 too, for one-area arenas such as Ingle Isle)
+    static int zone0 = -1;
+    if (zone0 < 0) zone0 = getenv("MHGU_SUMMON_ZONE0") && *getenv("MHGU_SUMMON_ZONE0") == '1';
+    if (!pl || !sen || (!LD8(pl + OBJ_ZONE) && !zone0) || LD8(pl + OBJ_ZONE) == 255) return;
     for (int k = 0; k < MAX_EN && !en; k++) {
         uint32_t e = LD32(sen + 0x1c + 4u * (uint32_t)k), info = e ? LD32(e + EN_INFO) : 0;
         if (info && LD16(info + 0x1b6) < 10000) en = e;
