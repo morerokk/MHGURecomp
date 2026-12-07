@@ -12,10 +12,10 @@ extern "C" {
 #endif
 
 // From runtime/forge.c once plugins are loaded: font (a .ttf; NULL: ImGui's own), its size in pixels at 720 lines
-// (scaled with the window), the key that opens the menu (SDL scancode = HID usage, as Forge's config has it).
+// (scaled with the window). The key that opens the menu is [Controls] ForgeMenuKey (config_live_forge_key).
 // cjk_font: a mod's .ttf merged into the same atlas for its Chinese glyphs, ahead of the release's mhgurecomp-cjk.otf
 // beside the program or in the APK (NULL: the release's alone; neither: the system's once the menu is translated).
-void overlay_init(const char *font_path, const char *cjk_font, float font_size, int menu_key);
+void overlay_init(const char *font_path, const char *cjk_font, float font_size);
 // Host main thread, before the renderer: ImGui with its own font, for the loading screen until overlay_init.
 void overlay_init_early(void);
 bool overlay_enabled(void);
@@ -28,7 +28,13 @@ int overlay_face_position(int semantic); // A, B, X, Y -> physical south/east/we
 void overlay_toggle_settings(void); // host main thread: F1 (one level back while open; over Forge's menu: closes that)
 void overlay_menu_chord(void); // host main thread: Start + Back. As F1, but Forge's menu open by itself closes
 // Any thread: a notice shown over the game for a few seconds (title on its own line; the latest replaces any other).
-void overlay_notice(const char *title, const char *text);
+void overlay_notice(const char *title, const char *text);  // 7 s
+void overlay_notice_for(const char *title, const char *text, uint32_t ms);  // on screen for ms (at least 1000)
+void overlay_notice_replace(const char *title, const char *text, uint32_t ms);  // as it, replacing any with the same title
+// Render thread: the overlay frame being drawn has a notice; hold: frames built from now on leave notices out (a
+// screenshot taken without one)
+bool overlay_notice_drawn(void);
+void overlay_notice_hold(bool hold);
 
 // Host main thread: an event for ImGui while the menu is open (true: taken, not for the game) - and the menu key.
 bool overlay_event(const SDL_Event *e);
@@ -58,6 +64,9 @@ void overlay_draw(VkCommandBuffer cb, const OverlayTarget *t);
 // Before the game's first frame (device.c's loading screen thread, under the Vulkan lock, inside the window image's
 // render pass): the loading indicator alone, on the black window.
 void overlay_loading(VkCommandBuffer cb, const OverlayTarget *t);
+// (render thread, before the window image's frame begins) false: overlay_draw would draw nothing this frame - no
+// overlay window, notice or loading indicator (HDR then draws the game straight into the window image: device.c)
+bool overlay_busy(void);
 
 // Forge 2.0.0's forge_graphics_registerTexture / unregisterTexture (any thread): a plugin's NVNtexture (guest address)
 // with its NVNtextureView's 0x28 bytes (NULL: none) for ImGui::Image; the ImTextureID the plugin draws it with, 0 when

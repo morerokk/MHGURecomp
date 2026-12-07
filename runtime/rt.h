@@ -5,10 +5,12 @@
 #include <stdio.h>
 
 #include "cpu.h"
+#include "exitcode.h"
+#include "log.h"
 #include "platform.h"
 
-#define LOG(...) fprintf(stderr, __VA_ARGS__)
-#define FATAL(...) (fprintf(stderr, "FATAL: " __VA_ARGS__), rt_fatal_trace())
+#define LOG(...) rt_log(__VA_ARGS__)  // (log.c: each line stamped with the local time)
+#define FATAL(...) (rt_log("FATAL: " __VA_ARGS__), rt_fatal_trace())
 
 // ---- guest address space (32-bit; host address = GUEST_BASE + guest address)
 // Layout of the process as this runtime's kernel presents it (GetInfo / QueryMemory agree with it). The modules
@@ -101,6 +103,7 @@ bool fnhook_set_outer(uint32_t addr, uint32_t detour);
 void fnhook_call_next(Cpu *c, uint32_t addr);
 bool fnhook_add_trampoline(uint32_t at, uint32_t addr, bool original);  // false: the table is full
 bool fnhook_room(uint32_t addr, bool tramp);  // a hook at addr (with a trampoline) fits in the tables (1024 each)
+bool fnhook_diverts(uint32_t addr, uint32_t at);  // a hook at addr that interpreted code at `at` calling it must run (not dispatch_interpret's stub)
 // A hook that writes over a function's first two words in guest memory (Forge's `ldr pc, [pc, #-4]; .word detour`)
 // keeps the words it replaced here (the first time: the originals), so the interpreter runs the function's own code
 // when it is interpreted (dispatch_interpret) and the hook's original calls it. fnhook_entry_word: the kept word at
@@ -165,6 +168,7 @@ extern const char *g_backup_dir;          // host folder for save backups, NULL:
 extern const char *g_save_dir;            // host folder for save data (services/fs.c; MHGU_SAVE_DIR overrides)
 void rt_unwind_point(void);
 extern volatile int g_rt_unwind;
+double rt_uptime(void);                   // seconds since the game started (kernel.c): a time for the log lines that order events
 
 // guest strings / pointers
 static inline const char *gstr(uint32_t a) { return (const char *)G2H(a); }

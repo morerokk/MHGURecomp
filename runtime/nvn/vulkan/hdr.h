@@ -15,6 +15,7 @@ static inline bool vk_hdr_tracking(void) { return g_hdr_out != HDR_OUT_NONE; }
 // variant of its program), else 0. fs_hash: its fragment program's code hash.
 int vk_hdr_draw(const FsrDraw *d, uint64_t fs_hash);
 bool vk_hdr_rt_float(NvnTexture *t);              // exec.c begin_pass: render t as RGBA16F (the post chain, the scene)
+bool vk_hdr_post_target(NvnTexture *t);           // t is in the post chain: RGBA16F with HDR on, UnclampedScene or not
 char *vk_hdr_wrap_fs(const char *src, int pass);  // exec.c compile_program: the HDR variant's source (malloc'd)
 char *vk_hdr_guard_fs(const char *src);           // exec.c compile_program: other passes, outputs as RGBA8 bounds them (no NaN)
 #define HDR_NPARAMS 24
@@ -26,6 +27,9 @@ void vk_hdr_variant_used(int pass, bool ready, int state);  // (exec.c draw: log
 // device.c, inside the HDR render pass on the window image: the composition (the game's picture in the intermediate
 // encoding + the overlay) -> HDR10 / scRGB.
 void vk_hdr_encode(VkCommandBuffer cb, VkRenderPass rp, TexBackend *compose);
+// exec.c vk_present_draw_hdr (a frame with no overlay: the game's picture straight into the window image, the
+// composition image skipped): h = gamma, tone mapper, BT.2020 picture; lum = game white, UI white, peak, output
+void vk_hdr_out_params(float h[4], float lum[4]);
 void vk_hdr_metadata_values(float *peak_nits, float *frame_avg_nits);
 // device.c backend_present, outside a render pass: the HDR analysis of the presented picture ([HDR] Analysis: hdr_stats.h)
 void vk_hdr_analyze(VkCommandBuffer cb, TexBackend *presented);  // VK_EXT_hdr_metadata, from the settings now

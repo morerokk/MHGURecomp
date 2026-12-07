@@ -39,7 +39,7 @@
 extern "C" const char *plat_utf8_path(const char *path, char *buf, size_t size);  // (runtime/platform.h)
 
 namespace {
-enum class View { Main, Keyboard, CloseChanges, Exit, Restart, Reset, Move, Conflicts, KeyCapture, Keybinds, Actions, Changelog, OfflineFriends };
+enum class View { Main, Keyboard, CloseChanges, Exit, Restart, Reset, Move, Conflicts, KeyCapture, Keybinds, Actions, Changelog, OfflineFriends, PadPick };
 enum class Command { None, Save };
 struct Row {
     std::string id, title, value;
@@ -47,6 +47,7 @@ struct Row {
     bool enabled = true, cold = false, action = false, warn = false;
     bool header = false, current = false;  // a section title (not a row to select); the choice a dropdown has now
     bool menu = false;                     // Confirm opens a dropdown of its choices
+    int pair = 0;  // one of two buttons side by side on one line (button_pair): 1 the left one, 2 the right one
     std::function<void(int)> adjust;
     std::function<void()> activate;
 };
@@ -108,7 +109,11 @@ struct State {
     bool capture_from_actions = false;  // the keybind or chat key is being chosen from the Game actions screen (Keys)
 } s;
 std::atomic<bool> request_exit, request_back, is_dirty, is_confirming, is_capturing, capture_mouse, capture_wheel,
-    capture_pointing, capture_pad;
+    capture_pointing, capture_pad, capture_controller;
+// The controller pressed while one is being chosen (View::PadPick; set on the host event thread)
+SDL_SpinLock picked_lock;
+char picked_value[sizeof Config::controller];
+std::atomic<bool> picked;
 // The game actions (runtime/actions.h, the [Actions*] sections of the ini): edited as a draft like the settings, saved
 // with them. dev: the device whose bindings the rows show (0 the controller, 1 keyboard and mouse); weapon: 0 every
 // weapon, 1..15 that class's own bindings; capture: the action an input is being chosen for (-1: none)
@@ -362,6 +367,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(render_h);
     SAME(fps);
     SAME(fsr);
+    SAME(upscaler_method);
     SAME(fsr_quality);
     SAME(fsr_sharpness);
     SAME(fsr_objmotion);
@@ -370,10 +376,12 @@ bool equal(const Config &a, const Config &b) {
     SAME(fsr_metalfx);
     SAME(vsync);
     SAME(shader_prewarm);
+    SAME(jit);
     SAME(draw_distance);
     SAME(aniso);
     SAME(smooth_gradients);
     SAME(fix_kerning);
+    SAME(fix_walk_cycle);
     SAME(bold_text);
     SAME(hdr);
     SAME(hdr_peak);
@@ -396,6 +404,8 @@ bool equal(const Config &a, const Config &b) {
     SAME(fxaa);
     SAME(fxaa_mode);
     SAME(face_buttons);
+    SAME(stick_deadzone[0]);
+    SAME(stick_deadzone[1]);
     SAME(kbm_prompts);
     SAME(ldn_port);
     SAME(sync_small_monsters);
@@ -412,12 +422,14 @@ bool equal(const Config &a, const Config &b) {
     SAME(village_in_hub);
     SAME(quest_hold_send);
     SAME(share_urgent);
+    SAME(share_deviant);
     SAME(mouse_sensitivity);
     SAME(mouse_sensitivity_y);
     SAME(mouse_invert_y);
     SAME(mouse_smoothing);
     SAME(mouse_capture);
     SAME(menu_mouse);
+    SAME(mouse_input);
     SAME(aspect_ratio);
     SAME(fov);
     SAME(ui_anchor);
@@ -446,7 +458,7 @@ bool equal(const Config &a, const Config &b) {
     if (memcmp(a.binds, b.binds, sizeof a.binds))
         return false;
     if (strcmp(a.ldn_join, b.ldn_join) || strcmp(a.ldn_server, b.ldn_server) || strcmp(a.ldn_key, b.ldn_key) ||
-        strcmp(a.chat_key, b.chat_key) || strcmp(a.pause_key, b.pause_key) || strcmp(a.save_dir, b.save_dir) || strcmp(a.save_location, b.save_location) || strcmp(a.backup_location, b.backup_location) || strcmp(a.game_dir, b.game_dir))
+        strcmp(a.chat_key, b.chat_key) || strcmp(a.pause_key, b.pause_key) || strcmp(a.forge_key, b.forge_key) || strcmp(a.controller, b.controller) || strcmp(a.save_dir, b.save_dir) || strcmp(a.save_location, b.save_location) || strcmp(a.backup_location, b.backup_location) || strcmp(a.game_dir, b.game_dir))
         return false;
     if (strcmp(a.ldn_ryu_servers, b.ldn_ryu_servers) || strcmp(a.ldn_ryu_host, b.ldn_ryu_host) ||
         strcmp(a.ldn_ryu_pass, b.ldn_ryu_pass) || strcmp(a.ldn_room_server, b.ldn_room_server) ||
@@ -455,7 +467,7 @@ bool equal(const Config &a, const Config &b) {
         return false;
 #ifdef MHGU_DUAL_SCREEN
     if (a.second_display != b.second_display || strcmp(a.bottom_panels, b.bottom_panels) || a.bottom_background != b.bottom_background ||
-        strcmp(a.bottom_wallpaper, b.bottom_wallpaper))
+        strcmp(a.bottom_wallpaper, b.bottom_wallpaper) || a.bottom_window != b.bottom_window)
         return false;
 #endif
     for (int n = 0; n < 4; ++n)
@@ -726,6 +738,14 @@ void action(std::vector<Row> &rows, const std::string &id, const std::string &na
     r.activate = std::move(fn);
     r.enabled = enabled;
     rows.push_back(std::move(r));
+}
+// Two buttons side by side on one line: left / right move between them, up / down leave the line (navigate)
+void button_pair(std::vector<Row> &rows, const std::string &id, const std::string &left, std::function<void()> a,
+                 const std::string &right, std::function<void()> b, const std::string &help) {
+    action(rows, id + ".1", left, std::move(a));
+    rows.back().pair = 1, rows.back().help = help;
+    action(rows, id + ".2", right, std::move(b));
+    rows.back().pair = 2, rows.back().help = help;
 }
 // This version's release notes (Application: What's new): update/changelog.txt, which the updater writes when it installs
 // a release (updater/updater.c save_changelog), as plain text after the version on its first line. Empty: there are
@@ -1049,9 +1069,10 @@ const char *const bind_titles[BINDS] = {"Move forward", "Move back", "Move left"
                                         "Y", "L", "R", "ZL", "ZR", "Plus", "Minus", "D-pad up", "D-pad down",
                                         "D-pad left", "D-pad right", "Left stick click", "Right stick click",
                                         "Item left", "Item right"};
-const int CAPTURE_CHAT = -1, CAPTURE_PAUSE = -2;  // (s.capture_bind: the chat key, the pause key)
+const int CAPTURE_CHAT = -1, CAPTURE_PAUSE = -2, CAPTURE_FORGE = -3;  // (s.capture_bind: the chat key, the pause key,
+                                                                      // the Forge menu's key)
 // What else a key (or KEY_MOUSE + a mouse button) does: one of the recomp's own keys (keymap.h), a keybind other than
-// skip, the chat key or the pause key (but skip's own: CAPTURE_*); nullptr: nothing
+// skip, the chat key, the pause key or the Forge menu's key (but skip's own: CAPTURE_*); nullptr: nothing
 const char *key_use(int code, int skip) {
     if (const char *use = code < KEY_MOUSE ? key_reserved(code) : nullptr)
         return tr(use);
@@ -1063,9 +1084,12 @@ const char *key_use(int code, int skip) {
         return tr("Chat key");
     if (skip != CAPTURE_PAUSE && code == (int)SDL_GetScancodeFromName(s.draft.pause_key))
         return tr("Pause/Suspend");
+    if (skip != CAPTURE_FORGE && code == (int)SDL_GetScancodeFromName(s.draft.forge_key))
+        return tr("Forge menu");
     return nullptr;
 }
-// Choosing a key: for a keybind (BIND_*, add: its second key), the chat key or the pause key (CAPTURE_*)
+// Choosing a key: for a keybind (BIND_*, add: its second key), the chat key, the pause key or the Forge menu's key
+// (CAPTURE_*)
 void capture(int bind, bool add) {
     acts().capture = -1;
     s.capture_bind = bind;
@@ -1073,6 +1097,67 @@ void capture(int bind, bool add) {
     s.capture_from_actions = s.view == View::Actions;
     captured_key = -1;
     push(View::KeyCapture, "capture.cancel");
+}
+// [Controls] Controller: Automatic, a connected controller, the one saved (when it is not connected), or "Press a
+// button on it": the next controller pressed (View::PadPick). Two of one model are told apart by their numbers, or by
+// pressing a button on the one wanted.
+size_t controller_id_len(const char *v) {  // (as runtime/host_input.c: "<vendor>:<product> <key>")
+    const char *a = strchr(v, ' '), *b = a ? strchr(a + 1, ' ') : nullptr;
+    return b ? (size_t)(b - v) : strlen(v);
+}
+bool same_controller(const char *a, const char *b) {
+    size_t n = controller_id_len(a);
+    return n == controller_id_len(b) && !strncmp(a, b, n);
+}
+void controller_row(std::vector<Row> &rows) {
+    HostPad pads[8];
+    int n = host_input_controllers(pads, 8);
+    std::vector<std::string> names{tr("Automatic")}, values{"Auto"};
+    bool automatic = !*s.draft.controller || !SDL_strcasecmp(s.draft.controller, "Auto");
+    int selected = automatic ? 0 : -1;
+    for (int i = 0; i < n; i++) {
+        names.push_back(pads[i].label);
+        values.push_back(pads[i].value);
+        if (!automatic && same_controller(pads[i].value, s.draft.controller))
+            selected = (int)names.size() - 1;
+    }
+    if (selected < 0) {  // (saved, not connected: its name is the value's third part)
+        size_t id = controller_id_len(s.draft.controller);
+        std::string name = s.draft.controller[id] ? s.draft.controller + id + 1 : s.draft.controller;
+        names.push_back(name + " (" + tr("not connected") + ")");
+        values.push_back(s.draft.controller);
+        selected = (int)names.size() - 1;
+    }
+    int choices_n = (int)names.size();  // (left / right go through these, not the button press)
+    names.push_back(tr("Press a button on it"));
+    Row r;
+    r.id = "controller";
+    r.title = tr("Controller");
+    r.value = names[selected];
+    keyed(r, ini("Controller"));
+    auto set = [values](int v) {
+        if (v >= (int)values.size()) {
+            picked = false;
+            push(View::PadPick, "padpick.cancel");
+        } else
+            SDL_strlcpy(s.draft.controller, values[v].c_str(), sizeof s.draft.controller);
+    };
+    r.adjust = [selected, choices_n, set](int d) { set((selected + d + choices_n) % choices_n); };
+    Row copy = r;
+    r.menu = true;
+    r.activate = [copy, names, selected, set]() { choices(copy, names, selected, set); };
+    rows.push_back(std::move(r));
+}
+// The controller pressed (View::PadPick) becomes the draft's; Esc or Cancel leaves it
+void pad_pick_rows(std::vector<Row> &r) {
+    if (picked.exchange(false)) {
+        SDL_LockSpinlock(&picked_lock);
+        SDL_strlcpy(s.draft.controller, picked_value, sizeof s.draft.controller);
+        SDL_UnlockSpinlock(&picked_lock);
+        pop();
+        return;
+    }
+    action(r, "padpick.cancel", tr("Cancel"), []() { pop(); });
 }
 // The key that opens a line of chat; red when something else already uses it
 void chat_key_row(std::vector<Row> &rows) {
@@ -1102,6 +1187,21 @@ void pause_key_row(std::vector<Row> &rows) {
         r.warn = true;
     }
     r.activate = []() { capture(CAPTURE_PAUSE, false); };
+    rows.push_back(std::move(r));
+}
+// The key that opens and closes the Forge menu (runtime/overlay.cpp); red when something else already uses it
+void forge_key_row(std::vector<Row> &rows) {
+    Row r;
+    r.id = "forge.key";
+    r.title = tr("Forge menu");
+    keyed(r, ini("ForgeMenuKey"));
+    SDL_Scancode key = SDL_GetScancodeFromName(s.draft.forge_key);
+    r.value = key != SDL_SCANCODE_UNKNOWN ? s.draft.forge_key : tr("None");
+    if (const char *use = key != SDL_SCANCODE_UNKNOWN ? key_use((int)key, CAPTURE_FORGE) : nullptr) {
+        r.value += std::string(" (") + tr("in use:") + " " + use + ")";
+        r.warn = true;
+    }
+    r.activate = []() { capture(CAPTURE_FORGE, false); };
     rows.push_back(std::move(r));
 }
 // One keybind as a row (the Keybinds submenu's, and the Keys of the Game actions screen)
@@ -1162,11 +1262,14 @@ void keybind_rows(std::vector<Row> &r) {
     chat_key_row(r);
     header(r, "bind.pause", tr("Pause/Suspend"));
     pause_key_row(r);
+    header(r, "bind.forge", tr("Forge menu"));
+    forge_key_row(r);
     action(r, "bind.reset", tr("Reset keybinds"), []() {
         Config f = config_defaults();
         memcpy(s.draft.binds, f.binds, sizeof f.binds);
         SDL_strlcpy(s.draft.chat_key, f.chat_key, sizeof s.draft.chat_key);
         SDL_strlcpy(s.draft.pause_key, f.pause_key, sizeof s.draft.pause_key);
+        SDL_strlcpy(s.draft.forge_key, f.forge_key, sizeof s.draft.forge_key);
     });
     action(r, "bind.back", tr("Back"), []() { pop(); });
 }
@@ -1258,6 +1361,16 @@ bool action_take(int code) {
     if (!a.draft.enable) {  // (a binding chosen with the layer off would do nothing: the player means it on)
         a.draft.enable = true;
         s.error = tr("Rebind game actions was off: turned on, so this binding is used.");
+    }
+    // (the same for the menus: a Menus row or action chosen while they are off. Simple's Menus tab is group 1; Advanced
+    //  picks an action of the Menus view)
+    bool menus = a.capture_row >= 0 ? act_row(a.capture_row)->group == 1
+                                    : a.capture >= 0 && act_view_of(a.capture) == ACT_VIEW_MB2;
+    if (menus && !a.draft.menus) {
+        a.draft.menus = true;
+        std::string note = tr("Also in the game's menus was off: turned on, so this binding is used.");
+        if (s.error.empty()) s.error = note;
+        else s.error += " " + note;
     }
     if (a.capture_row >= 0) {  // Simple: the row's actions, then the other rows lose the input
         int row = a.capture_row;
@@ -1362,7 +1475,9 @@ void row_chosen(int row, int code, uint64_t changed) {
     for (int i = 0; i < act_row_count(); i++)
         if (changed >> i & 1)
             names += (names.empty() ? "" : ", ") + std::string(tr(act_row(i)->label));
-    s.error = fmt("Taken from: %s. Choose a new button for it.", names.c_str());
+    std::string note = fmt("Taken from: %s. Choose a new button for it.", names.c_str());
+    if (s.error.empty()) s.error = note;  // (the row may also have turned the layer or the menus on: keep that note)
+    else s.error += " " + note;
 }
 // What the list and the drawing show: a context at a time (Simple merges the hunt and the town), and the keys that are not
 // actions (movement, the item bar, chat) with the keyboard
@@ -1411,6 +1526,8 @@ void key_rows(std::vector<Row> &r) {
     chat_key_row(r);
     header(r, "key.h.pause", tr("Pause/Suspend"));
     pause_key_row(r);
+    header(r, "key.h.forge", tr("Forge menu"));
+    forge_key_row(r);
     if (!simple) {
         header(r, "key.h.buttons", tr("Buttons"));
         for (int i = BIND_A; i <= BIND_RSTICK; i++)
@@ -1566,7 +1683,7 @@ void action_rows(std::vector<Row> &r) {
     toggle("act.enable", "Rebind game actions", &p.enable,
            "On: the game reads the bindings below instead of the controller's buttons and the keybinds. An action left on Default keeps the button it has now. Off: nothing of the game is changed.");
     toggle("act.menus", "Also in the game's menus", &p.menus,
-           "On: the Menus actions below apply (confirm, cancel, moving, tabs). Off: the game's menus read the controller and the keybinds as before.");
+           "On: the Menus actions below apply (confirm, cancel, moving, tabs). Off: the game's menus read the controller and the keybinds as before. Choosing a binding on the Menus tab turns this on.");
     add_choice(r, "act.layout", "Layout", simple ? 0 : 1, {tr("Simple"), tr("Advanced")},
                [](int v) {
                    acts().draft.layout = acts().layout = v == 0 ? ACT_LAYOUT_SIMPLE : ACT_LAYOUT_ADVANCED;
@@ -1623,6 +1740,8 @@ void action_rows(std::vector<Row> &r) {
                    "Only matters once Interact has a binding of its own. Off: with the weapon away only Interact presses the game's A (gather, carve, talk), with it out only Attack A does. On: Attack A presses it in both cases.");
             toggle("act.split", "Split Dash from weapon R-action", &p.split,
                    "On: Dash and the weapon's R-action (guard, charge, aim) are two actions you can put on two buttons. Binding Weapon R-action turns it on by itself. Off: they are one button, as in the game.");
+            toggle("act.sprintsheathe", "Sprint sheathes the weapon", &p.sprint_sheathe,
+                   "On: pressing Sprint with the weapon out puts it away, as in the later games; keep holding it to run. Only where Sprint is not also the weapon action (guard, charge, aim): give that one an input of its own first. Off: Sprint does nothing with the weapon out, as in the game.");
         }
         advanced_rows(r);
     } else
@@ -1646,6 +1765,7 @@ void action_rows(std::vector<Row> &r) {
 // ringed; every input down right now glows; an input clicked on it goes to the row being set.
 const int BV_KEY_CHAT = 999;  // (the chat key's id among the keys of the Keys tab)
 const int BV_KEY_PAUSE = 998;  // (the pause key's)
+const int BV_KEY_FORGE = 997;  // (the Forge menu key's)
 bool g_bv_pointing;           // the pointer is on the drawing: a click there is the drawing's, not a button chosen
 std::string g_bv_help;        // the help of the row focused or pointed at, under the drawing
 std::string short_label(const std::string &full) {
@@ -1712,12 +1832,14 @@ FocusTarget focus_target(const std::string &id) {
         return {4, BV_KEY_CHAT};
     else if (id == "pause.key")
         return {5, BV_KEY_PAUSE};
+    else if (id == "forge.key")
+        return {6, BV_KEY_FORGE};
     return {0, -1};
 }
 int key_of(const std::string &id, int kind) {
     FocusTarget t = focus_target(id);
     if (kind == TAB_KEYS)
-        return t.kind == 3 || t.kind == 4 || t.kind == 5 ? t.key : -1;
+        return t.kind >= 3 && t.kind <= 6 ? t.key : -1;
     if (acts().layout == ACT_LAYOUT_SIMPLE)
         return t.kind == 2 ? t.key : -1;
     return t.kind == 1 ? t.key : -1;
@@ -1727,7 +1849,10 @@ int selected_key(int kind) {
     if (s.view == View::KeyCapture) {
         if (a.capture >= 0)
             return a.capture_row >= 0 ? a.capture_row : a.capture;
-        return s.capture_bind >= 0 ? s.capture_bind : s.capture_bind == CAPTURE_PAUSE ? BV_KEY_PAUSE : BV_KEY_CHAT;
+        return s.capture_bind >= 0                ? s.capture_bind
+               : s.capture_bind == CAPTURE_PAUSE ? BV_KEY_PAUSE
+               : s.capture_bind == CAPTURE_FORGE ? BV_KEY_FORGE
+                                                 : BV_KEY_CHAT;
     }
     return key_of(s.focus, kind);
 }
@@ -1735,7 +1860,10 @@ std::string key_label(int key, int kind) {
     if (key < 0)
         return "";
     if (kind == TAB_KEYS)
-        return key == BV_KEY_CHAT ? tr("Chat key") : key == BV_KEY_PAUSE ? tr("Pause/Suspend") : tr(bind_titles[key]);
+        return key == BV_KEY_CHAT    ? tr("Chat key")
+               : key == BV_KEY_PAUSE ? tr("Pause/Suspend")
+               : key == BV_KEY_FORGE ? tr("Forge menu")
+                                     : tr(bind_titles[key]);
     if (acts().layout == ACT_LAYOUT_SIMPLE)
         return short_label(tr(act_row(key)->label));
     return short_label(tr(act_label(key)));
@@ -1780,6 +1908,9 @@ void bv_collect(BvStore &st, int kind, int sel_key) {
         SDL_Scancode pause = SDL_GetScancodeFromName(s.draft.pause_key);
         if (pause != SDL_SCANCODE_UNKNOWN)
             add((int)pause, BV_KEY_PAUSE, tr("Pause/Suspend"), BV_KEY_PAUSE);
+        SDL_Scancode forge = SDL_GetScancodeFromName(s.draft.forge_key);
+        if (forge != SDL_SCANCODE_UNKNOWN)
+            add((int)forge, BV_KEY_FORGE, tr("Forge menu"), BV_KEY_FORGE);
     } else {
         struct Item {
             int key, from;
@@ -1886,8 +2017,8 @@ void bv_click(int code) {
         action_take(code);
         a.capture = -1;
         a.capture_row = -1;
-    } else if (t.kind == 3 || t.kind == 4 || t.kind == 5) {
-        s.capture_bind = t.kind == 3 ? t.key : t.kind == 5 ? CAPTURE_PAUSE : CAPTURE_CHAT;
+    } else if (t.kind >= 3 && t.kind <= 6) {
+        s.capture_bind = t.kind == 3 ? t.key : t.kind == 5 ? CAPTURE_PAUSE : t.kind == 6 ? CAPTURE_FORGE : CAPTURE_CHAT;
         s.capture_add = false;
         bind_take(code);
         s.capture_bind = -1;
@@ -2013,6 +2144,7 @@ void reset_section() {
         SDL_strlcpy(c.bottom_panels, f.bottom_panels, sizeof c.bottom_panels);
         c.bottom_background = f.bottom_background;
         SDL_strlcpy(c.bottom_wallpaper, f.bottom_wallpaper, sizeof c.bottom_wallpaper);
+        c.bottom_window = f.bottom_window;
 #endif
         break;
     case 1:
@@ -2029,10 +2161,12 @@ void reset_section() {
         c.fps = f.fps;
         c.vsync = f.vsync;
         c.shader_prewarm = f.shader_prewarm;
+        c.jit = f.jit;
         c.draw_distance = f.draw_distance;
         c.aniso = f.aniso;
         c.smooth_gradients = f.smooth_gradients;
         c.fix_kerning = f.fix_kerning;
+        c.fix_walk_cycle = f.fix_walk_cycle;
         c.bold_text = f.bold_text;
         c.hdr = f.hdr;
         c.hdr_peak = f.hdr_peak;
@@ -2061,6 +2195,9 @@ void reset_section() {
         break;
     case 2:
         c.face_buttons = f.face_buttons;
+        c.stick_deadzone[0] = f.stick_deadzone[0];
+        c.stick_deadzone[1] = f.stick_deadzone[1];
+        SDL_strlcpy(c.controller, f.controller, sizeof c.controller);
         c.background_input = f.background_input;
         c.kbm_prompts = f.kbm_prompts;
         c.menu_chord = f.menu_chord;
@@ -2072,8 +2209,10 @@ void reset_section() {
         c.mouse_smoothing = f.mouse_smoothing;
         c.mouse_capture = f.mouse_capture;
         c.menu_mouse = f.menu_mouse;
+        c.mouse_input = f.mouse_input;
         SDL_strlcpy(c.chat_key, f.chat_key, sizeof c.chat_key);
         SDL_strlcpy(c.pause_key, f.pause_key, sizeof c.pause_key);
+        SDL_strlcpy(c.forge_key, f.forge_key, sizeof c.forge_key);
         memcpy(c.binds, f.binds, sizeof c.binds);
         break;
     case 3:
@@ -2105,6 +2244,7 @@ void reset_section() {
         c.village_in_hub = f.village_in_hub;
         c.quest_hold_send = f.quest_hold_send;
         c.share_urgent = f.share_urgent;
+        c.share_deviant = f.share_deviant;
         c.hp = f.hp;
         quest_keys();
         break;
@@ -2360,13 +2500,13 @@ void mods_rows(std::vector<Row> &r) {
             }
         mods.scan.reset();
     });
-    // Forge's menu (its plugins' settings) opens with a key (Insert): with a controller alone (an Android TV box) this
-    // row is the way in. It opens over this menu, which waits under it; closing it comes back here (runtime/overlay.cpp).
+    // Forge's menu (its plugins' settings) opens with a key ([Controls] ForgeMenuKey): with a controller alone (an
+    // Android TV box) this row is the way in. It opens over this menu, which waits under it; closing it comes back here (runtime/overlay.cpp).
     const char *names[1];
     bool plugins = forge_plugin_titles(names, 1) > 0 || forge_plugins_have(FORGE_IMGUI_RENDER);
     header(r, "mods.forge.header", tr("Forge plugins"));
     action(r, "mods.forge", tr("Open the Forge menu"), []() { forge_requested = true; }, plugins);
-    r.back().help = tr("The Forge plugins' own settings, over this menu. Cancel (the button that goes back in the game's menus) or Start + Back closes it and comes back here. On a keyboard the Forge menu key (Insert) opens and closes it.");
+    r.back().help = tr("The Forge plugins' own settings, over this menu. Cancel (the button that goes back in the game's menus) or Start + Back closes it and comes back here. On a keyboard the Forge menu key (Insert unless changed in Keybinds) opens and closes it.");
 }
 // The playback devices plugged in now, by the names [Audio] Device keeps (looked up once a second: the rows are
 // rebuilt every frame). Left out: a name the file couldn't hold or read back.
@@ -2432,7 +2572,8 @@ void dual_screen_rows(std::vector<Row> &r) {
     r.back().help = tr("MHXX's bottom screen on this device's second screen: the item bar, the map, the Hunter Arts and the other panels you pick leave the main screen and show there, and touching them works like on the 3DS (use a Hunter Art, the item, switch the target). For dual-screen handhelds such as the AYN Thor; needs a device with a second screen.");
 #else
     add_bool(r, "dual", "Bottom screen (second monitor)", &c.second_display, ini("SecondDisplay"));
-    r.back().help = tr("MHXX's bottom screen on another monitor than the game's: the item bar, the map, the Hunter Arts and the other panels you pick leave the game's window and fill that monitor, and touching or clicking them works like on the 3DS (use a Hunter Art, the item, switch the target). For a small touch screen or a dual-screen handheld's second panel; needs a second monitor.");
+    r.back().help = tr("MHXX's bottom screen in a window of its own: the item bar, the map, the Hunter Arts and the other panels you pick leave the game's window and show there, and touching or clicking them works like on the 3DS (use a Hunter Art, the item, switch the target). Full screen it fills another monitor than the game's (a small touch screen, a dual-screen handheld's second panel); windowed it goes on any monitor.");
+    there = there || c.bottom_window == BOTTOM_WINDOW_WINDOWED;  // (a window needs no second monitor)
 #endif
     if (!there) {  // (no second display: greyed out, the setting kept as it is)
         r.back().enabled = false;
@@ -2441,8 +2582,17 @@ void dual_screen_rows(std::vector<Row> &r) {
 #else
         r.back().value = tr("No second monitor");
 #endif
-        return;
     }
+#ifndef __ANDROID__
+    // (with the options while it is on, and also while it is greyed out: Windowed is how a PC with one monitor gets it)
+    if (c.second_display || !there) {
+        add_choice(
+            r, "dual.window", "Bottom screen window", c.bottom_window, {tr("Full screen"), tr("Windowed")},
+            [](int v) { s.draft.bottom_window = v; }, ini("Window"));
+        r.back().help = tr("Full screen: the bottom screen fills the first monitor the game isn't on and never takes the focus from the game (for a touch screen or a handheld's second panel). Windowed: an ordinary window you move and size on any monitor, the panels keeping their shape; click it and press F11 for full screen on its monitor and back.");
+    }
+#endif
+    if (!there) return;
     if (!c.second_display) return;  // (its options only while it is on)
     constexpr int n = (int)(sizeof bottom_layouts / sizeof bottom_layouts[0]);
     std::vector<std::string> names;
@@ -2585,6 +2735,7 @@ std::vector<Row> main_rows() {
         }
         add_bool(r, "vsync", "VSync", &c.vsync, ini("VSync"));
         add_bool(r, "prewarm", "Shader prewarm", &c.shader_prewarm, ini("ShaderPrewarm"));
+        add_bool(r, "jit", "JIT (Experimental)", &c.jit, ini("JIT"));
         add_choice(r, "msaa", "MSAA",
                    c.msaa == 8   ? 3
                    : c.msaa == 4 ? 2
@@ -2628,6 +2779,8 @@ std::vector<Row> main_rows() {
                    {tr("Off"), "2x", "4x", "8x", "16x"}, [](int v) { c.aniso = 1 << v; }, ini("AnisotropicFiltering"));
         add_bool(r, "smooth", "Smooth gradients", &c.smooth_gradients, ini("SmoothGradients"));
         add_bool(r, "kerning", "Fix kerning", &c.fix_kerning, ini("FixKerning"));
+        add_bool(r, "walkcycle", "Smooth walk cycle", &c.fix_walk_cycle, ini("FixWalkCycle"));
+        r.back().help = tr("Evens out the lurch forward the village walk makes once every stride. Takes effect after a restart.");
         add_bool(r, "boldtext", "Bold text", &c.bold_text, ini("BoldText"));
         add_bool(r, "fsr", "FSR", &c.fsr, ini("FSR"));
         if (c.hdr) {  // (FSR's input stays 8-bit: with HDR it is off, config.c)
@@ -2635,6 +2788,8 @@ std::vector<Row> main_rows() {
             r.back().value = tr("Off (HDR)");
         }
         if (c.fsr && !c.hdr) {
+            add_choice(r, "fsr.method", tr("Upscaler method"), c.upscaler_method, {tr("FSR 3.1"), tr("SGSR 2")},
+                       [](int v) { s.draft.upscaler_method = v; }, ini("Method"));
             add_choice(
                 r, "fsr.quality", "FSR quality", c.fsr_quality,
                 {tr("Native AA"), tr("Quality"), tr("Balanced"), tr("Performance"), tr("Ultra performance")},
@@ -2673,8 +2828,13 @@ std::vector<Row> main_rows() {
         }
         break;
     case 2:
+        controller_row(r);
         add_choice(r, "face", "Face buttons", c.face_buttons, {tr("Position"), tr("Label")},
                    [](int v) { c.face_buttons = v; }, ini("FaceButtons"));
+        number(r, "stick.left", "Left stick dead zone (%)", &c.stick_deadzone[0], (int)lo("LeftStickDeadzone"),
+               (int)hi("LeftStickDeadzone"), 1, ini("LeftStickDeadzone"));
+        number(r, "stick.right", "Right stick dead zone (%)", &c.stick_deadzone[1], (int)lo("RightStickDeadzone"),
+               (int)hi("RightStickDeadzone"), 1, ini("RightStickDeadzone"));
         add_bool(r, "background", "Background input", &c.background_input, ini("BackgroundInput"));
         add_bool(r, "kbm.prompts", "Keyboard button prompts", &c.kbm_prompts, ini("KeyboardPrompts"));
         add_choice(r, "combo", "Combo input window", c.combo_window, {tr("Lenient"), tr("Strict")},
@@ -2686,6 +2846,7 @@ std::vector<Row> main_rows() {
         add_choice(r, "mouse.capture", "Mouse capture", c.mouse_capture, {tr("Click"), tr("Hunt")},
                    [](int v) { c.mouse_capture = v; }, ini("MouseCapture"));
         add_bool(r, "mouse.menus", "Mouse in menus", &c.menu_mouse, ini("MenuMouse"));
+        add_bool(r, "mouse.input", "Mouse input", &c.mouse_input, ini("MouseInput"));
         action(r, "keybinds", tr("Keybinds"), []() { push(View::Keybinds, "bind.0"); });
         r.back().help = tr("The keys and mouse buttons for the Switch controller's buttons, for moving and for the item bar, and the chat key.");
         action(r, "actions", tr("Game actions"), []() { push(View::Actions, "act.enable"); });
@@ -2758,8 +2919,21 @@ std::vector<Row> main_rows() {
         add_bool(r, "lagcomp", "Lag compensation (experimental)", &c.lag_compensation, ini("LagCompensation"));
         add_bool(r, "village", "Village quests in Hub", &c.village_in_hub, ini("VillageQuestsInHub"));
         add_bool(r, "urgent", "Urgent quests count for all", &c.share_urgent, ini("ShareUrgentCredit"));
+        add_bool(r, "deviant", "Deviant quests count for all", &c.share_deviant, ini("ShareDeviantCredit"));
         add_bool(r, "rewards.hold", "Hold A to send items to box", &c.quest_hold_send, ini("HoldASend"));
         header(r, "hp.header", tr("Monster HP Scaling"));
+        // Rebalanced: Monster Hunter Rise's multipliers (1, 1.35, 1.7, 2 for 1-4 hunters, solo as its base) over its
+        // 2-hunter one, as a Hub quest's own HP is the 2-hunter value here
+        const char *presets =
+            tr("Original: the game's own monster HP for any number of hunters. Rebalanced: HP grows with the number of hunters as in Monster Hunter Rise, with the game's own HP as the 2-hunter value. In a hub, the values of the player who created the hub are used.");
+        button_pair(
+            r, "hp.preset", tr("Original"), []() { std::fill(s.draft.hp.scale, s.draft.hp.scale + 4, 1.f); },
+            tr("Rebalanced"),
+            []() {
+                const float rise[4] = {.74f, 1.f, 1.26f, 1.48f};
+                std::copy(rise, rise + 4, s.draft.hp.scale);
+            },
+            presets);
         for (int i = 0; i < 4; i++)
             number(r, "hp." + std::to_string(i), std::to_string(i + 1) + " " + tr(i == 0 ? "Hunter" : "Hunters"), &c.hp.scale[i],
                    lo("1Player"), hi("1Player"), .05f, ini("1Player"));
@@ -3000,6 +3174,7 @@ bool save() {
     SDL_strlcpy(g_config.bottom_panels, s.draft.bottom_panels, sizeof g_config.bottom_panels);
     g_config.bottom_background = s.draft.bottom_background;
     SDL_strlcpy(g_config.bottom_wallpaper, s.draft.bottom_wallpaper, sizeof g_config.bottom_wallpaper);
+    g_config.bottom_window = s.draft.bottom_window;
     config_second_display_request();  // (applied by the UI thread: nvn/vulkan/second_display*.c)
 #endif
     s.saved_notice = true;
@@ -3016,10 +3191,15 @@ bool save() {
         if (!names.empty())
             s.error = fmt("Saved. Not set: %s. The menus cannot be used or left with the scheme that has it unset.", names.c_str());
     }
+    if (acts().draft.enable && !acts().draft.menus && act_menu_bound(&acts().draft)) {
+        std::string note = tr("Saved. Menu bindings are set, but 'Also in the game's menus' is off: the menus ignore them.");
+        if (s.error.empty()) s.error = note;
+        else s.error += " " + note;
+    }
     return true;
 }
-// Takes a key (or a mouse button) for the keybind (s.capture_bind), the chat key or the pause key (CAPTURE_*) being
-// chosen. false: refused
+// Takes a key (or a mouse button) for the keybind (s.capture_bind), the chat key, the pause key or the Forge menu's key
+// (CAPTURE_*) being chosen. false: refused
 bool bind_take(int key) {
     const char *name = key > 0 && key < KEY_MOUSE ? SDL_GetScancodeName((SDL_Scancode)key) : "";
     const char *reserved = key > 0 && key < KEY_MOUSE ? key_reserved(key) : nullptr;
@@ -3050,6 +3230,18 @@ bool bind_take(int key) {
         }
         if (*name && strlen(name) < sizeof s.draft.pause_key && !strpbrk(name, ";#")) {
             SDL_strlcpy(s.draft.pause_key, name, sizeof s.draft.pause_key);
+            return true;
+        }
+        s.error = tr("That key can't be used.");
+        return false;
+    }
+    if (s.capture_bind == CAPTURE_FORGE && key > 0) {
+        if (reserved) {
+            s.error = fmt("That key is the recomp's own (%s).", tr(reserved));
+            return false;
+        }
+        if (*name && strlen(name) < sizeof s.draft.forge_key && !strpbrk(name, ";#")) {
+            SDL_strlcpy(s.draft.forge_key, name, sizeof s.draft.forge_key);
             return true;
         }
         s.error = tr("That key can't be used.");
@@ -3104,6 +3296,8 @@ std::vector<Row> rows_for_view(bool *open) {
         action(r, "changelog.back", tr("Back"), []() { pop(); });
     } else if (s.view == View::OfflineFriends) {
         offline_friends_rows(r);
+    } else if (s.view == View::PadPick) {
+        pad_pick_rows(r);
     } else if (s.view == View::KeyCapture && acts().capture >= 0) {
         action_capture_rows(r);
     } else if (s.view == View::KeyCapture) {
@@ -3118,6 +3312,8 @@ std::vector<Row> rows_for_view(bool *open) {
                     s.draft.binds[s.capture_bind][0] = s.draft.binds[s.capture_bind][1] = 0;
                 else if (s.capture_bind == CAPTURE_PAUSE)
                     s.draft.pause_key[0] = 0;
+                else if (s.capture_bind == CAPTURE_FORGE)
+                    s.draft.forge_key[0] = 0;
                 else
                     s.draft.chat_key[0] = 0;
                 pop();
@@ -3252,13 +3448,19 @@ void navigate(std::vector<Row> &rows, bool list = false) {
             return;
         }
     }
+    // (two buttons on one line, button_pair: up / down go past its other button, and come to its left one)
+    bool line = dy && !dx && !pressed(ImGuiKey_Tab, true);
     if (dx)
         delta = dx;
     if (delta) {
+        if (line && ((dy > 0 && it->pair == 1) || (dy < 0 && it->pair == 2)))
+            index += dy;
         int next = std::clamp(index + delta, 0, (int)rows.size() - 1);
         int step = delta > 0 ? 1 : -1;
         while (next >= 0 && next < (int)rows.size() && !rows[next].enabled)
             next += step;
+        if (line && next > 0 && next < (int)rows.size() && rows[next].pair == 2 && rows[next - 1].enabled)
+            --next;
         if (next >= 0 && next < (int)rows.size())
             focus(rows[next].id);
     }
@@ -3326,8 +3528,8 @@ void draw_rows(std::vector<Row> &rows, bool list = false) {
             continue;
         }
         bool grid = keyboard_view && r.id.size() > 4 && r.id[4] >= '0' && r.id[4] <= '9';
-        float rw = grid ? cell : width;
-        if (grid && i % 10)
+        float rw = grid ? cell : r.pair ? (width - gap) / 2 : width;
+        if ((grid && i % 10) || r.pair == 2)
             ImGui::SameLine();
         ImVec2 p = ImGui::GetCursorScreenPos();
         float wrap = std::max(font, rw * (r.action ? 1.f : .58f) - font);
@@ -3373,8 +3575,9 @@ void draw_rows(std::vector<Row> &rows, bool list = false) {
         if (r.current)  // (the dropdown's choice now: a bar on its left)
             w->DrawList->AddRectFilled(rect.Min, ImVec2(rect.Min.x + font * .22f, rect.Max.y), t.accent,
                                        t.rounding, ImDrawFlags_RoundCornersLeft);
-        w->DrawList->AddText(ImGui::GetFont(), font, ImVec2(p.x + font * .5f, p.y + (h - label.y) * .5f), ink,
-                             r.title.c_str(), nullptr, wrap);
+        float label_x = r.pair ? p.x + std::max(font * .5f, (rw - label.x) * .5f) : p.x + font * .5f;  // (a pair's: centred)
+        w->DrawList->AddText(ImGui::GetFont(), font, ImVec2(label_x, p.y + (h - label.y) * .5f), ink, r.title.c_str(),
+                             nullptr, wrap);
         float arrow = 0;
         if (r.menu && r.enabled) {  // (Confirm opens a dropdown: an arrow after the value)
             arrow = font * 1.1f;
@@ -3571,6 +3774,15 @@ bool settings_panel_mouse(int button) {
     return true;
 }
 bool settings_panel_pad_capture() { return capture_pad.load(); }
+bool settings_panel_controller_capture() { return capture_controller.load(); }
+void settings_panel_controller(const char *value) {
+    if (!capture_controller.load())
+        return;
+    SDL_LockSpinlock(&picked_lock);
+    SDL_strlcpy(picked_value, value, sizeof picked_value);
+    SDL_UnlockSpinlock(&picked_lock);
+    picked = true;
+}
 void settings_panel_pad(int code) {
     if (capture_pad.load())
         captured_key = code;
@@ -3868,9 +4080,12 @@ void settings_panel(bool *open) {
                                      : s.view == View::Move       ? "Move menu"
                                      : s.view == View::Conflicts  ? "Mod conflicts"
                                      : s.view == View::OfflineFriends ? "Offline friends"
+                                     : s.view == View::PadPick ? "Press a button on the controller this window should use (Esc: cancel)"
                                      : s.view == View::Keybinds   ? "Keybinds"
                                      : s.view == View::KeyCapture && s.capture_bind == CAPTURE_PAUSE
                                          ? "Press the key for Pause/Suspend (Esc: cancel)"
+                                     : s.view == View::KeyCapture && s.capture_bind == CAPTURE_FORGE
+                                         ? "Press the key for the Forge menu (Esc: cancel)"
                                      : s.view == View::KeyCapture ? "Press the key for chat (Esc: cancel)"
                                                                   : "Unsaved changes");
         ImGui::TextWrapped("%s", title.c_str());
@@ -4059,6 +4274,7 @@ void settings_panel(bool *open) {
     capture_pointing = s.pointing || g_bv_pointing;
     capture_wheel = capture_mouse.load();  // (the capture view doesn't scroll)
     capture_pad = for_action && acts().dev == 0;
+    capture_controller = *open && s.view == View::PadPick;
     if (!*open)
         s.editing = false;
 }

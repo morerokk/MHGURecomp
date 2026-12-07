@@ -64,7 +64,7 @@ Android에서 다시 구현했으며, 렌더링에는 Vulkan을 사용합니다.
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU: 2014년 이후 출시된 CPU(AVX2 지원 필요)
+- CPU: 2009년 이후 출시된 CPU(SSE4.2 지원 필요: Intel Core i3/i5/i7 1세대 이상, AMD FX 또는 Ryzen 이상)
 - GPU: 2016년 이후 출시된 GPU(Vulkan 1.2 지원 필요), VRAM 1GB 이상
 - RAM: 4GB
 - Android(실험적): Android 10 이상, Vulkan 1.1을 지원하는 64비트 ARM 기기와 컨트롤러. [Android](#android) 참고.
@@ -281,8 +281,8 @@ Escape, Insert, F1, F7~F12는 리컴프가 사용하므로 지정할 수 없습�
   이 위치는 `mhgurecomp.ini` 옆의 `window.txt`에 저장됩니다(프로그램이 창 위치를 정할 수 없는 Wayland 제외)
 - `[Anti-aliasing]`: `MSAA` (Off / 2x / 4x / 8x), `FXAA` (On / Off), `FXAAMode` (Original / 3_11: GU의 FXAA 대신
   FXAA 3.11을 사용해 텍스처가 더 선명합니다. 기본값 Original)
-- `[Upscaler]`: `FSR` (Off / On, 기본값 Off), `FSRQuality` (NativeAA / Quality / Balanced / Performance /
-  UltraPerformance), `Sharpness`. FSR을 켜면 MSAA와 FXAA를 대신합니다. 자세한 내용: `docs/FSR-PORT.md`
+- `[Upscaler]`: `FSR` (Off / On, 기본값 Off), `Method` (FSR3 / SGSR2, 기본값 FSR3), `FSRQuality` (NativeAA / Quality / Balanced / Performance /
+  UltraPerformance), `Sharpness`. FSR을 켜면 MSAA와 FXAA를 대신합니다. 자세한 내용: `docs/FSR-PORT.md`, `docs/SGSR2-PORT.md`
 - `[Graphics]`: `DrawDistance` (마을과 집회소의 사람들을 얼마나 멀리까지 그리는지: 1 = 게임 기본값,
   2 = 두 배, 0.5 = 절반, 0 = 제한 없음. 최대 10)
 - `[HDR]`: `HDR` (Off / On, 기본값 Off: HDR 디스플레이에서 네이티브 HDR10 또는 scRGB 출력. 이 게임용 RenoDX HDR 모드를
@@ -307,13 +307,14 @@ Escape, Insert, F1, F7~F12는 리컴프가 사용하므로 지정할 수 없습�
   비워 두면 기본 서버, `Off` = 사용 안 함, 또는 `host[:port]`), `Key`(매치메이킹 키: 같은 키를 쓰는 플레이어끼리만
   서로의 집회소를 볼 수 있습니다. 비워 두면 공개), `SyncSmallMonsters`,
   `ShareUrgentCredit`(기본값 On: 다른 사람이 수주한 긴급 퀘스트를 클리어하면 나도 클리어한 것으로 인정됩니다. 단, 그 퀘스트가
-  나에게도 해금되어 있어야 합니다)
+  나에게도 해금되어 있어야 합니다), `ShareDeviantCredit`(기본값 On: 이명 특수 허가 퀘스트도 마찬가지이며, 다음 레벨도
+  나에게 해금됩니다)
 - `[Monster HP]`: 집회소 퀘스트에서 헌터 1~4명일 때의 몬스터 체력과 부위 내구도(경직, 부위 파괴, 절단) 배율, 그리고 퀘스트별 예외(기본값: 모두 1,
   원래 게임과 동일)
 - `[Village Quests]`: `VillageQuestsInHub` (기본값 On), `HubHP` (기본값 1.6: 집회소에서 수주한 마을 퀘스트는
   몬스터 체력과 부위 내구도에 먼저 이 값을 곱한 뒤 `[Monster HP]` 배율을 곱합니다)
 - `[Quest Rewards]`: `HoldASend` (기본값 On: 퀘스트가 끝날 때 보상 상자의 '아이템 박스로 보내기' 화면에서 A를 길게
-  누르면 아이템을 하나씩 연달아 박스로 보냅니다)
+  누르면 아이템을 하나씩 연달아 박스로 보냅니다. 아이루 상인과 냥터 헌터즈의 상자에서도 마찬가지입니다)
 - `[Discord]`: `RichPresence` (기본값 On: Discord 프로필에 현재 위치, 수렵 중인 몬스터와 맵, 집회소나 퀘스트의
   인원수가 표시됩니다. 같은 컴퓨터에서 Discord가 실행 중이어야 합니다), `ShowHunter`
   (기본값 On: 헌터 이름, HR, 무기 종류도 표시)
@@ -414,7 +415,8 @@ RoomPassword =       ; 선택 사항: 룸 비밀번호
   로드되었는지는 로그(`[mods]` 줄)에 기록됩니다.
 - Forge 플러그인(`romfs\nativeNX\plugins\`의 `.nro`)을 로드합니다. Forge 자체 로더(Forge와 Forge 플러그인이 들어 있는
   모드에 포함된 `exefs\subsdk9`)는 필요 없으며 건너뜁니다. 이 포트가 플러그인을 직접 실행하기 때문입니다. 플러그인 설정이 있는 Forge 메뉴는
-  Insert 키(모드에 Forge 파일이 포함되어 있다면 Forge 자체 `config.ini`에 지정된 키. 이 파일로 `[log] level`도 설정할 수 있습니다)로 열거나,
+  Insert 키 또는 조작 > 키 설정에서 **Forge 메뉴**로 지정한 키(`[Controls] ForgeMenuKey`. Num Lock이 꺼져 있으면 숫자 키패드 0도
+  Insert로 쓰입니다. 모드에 포함된 Forge 자체 `config.ini`로는 여전히 `[log] level`을 설정할 수 있습니다)로 열거나,
   컨트롤러만 있을 때는 설정의 모드 탭 맨 아래에 있는 **Forge 메뉴 열기**로 엽니다.
   메뉴 안에서는 마우스, 키보드, 컨트롤러를 사용할 수 있습니다. 컨트롤러에서는 게임 메뉴에서 취소에 쓰는 버튼(Forge 창에서
   더 취소할 것이 없을 때) 또는 Start + Back으로 닫습니다. 열려 있는 동안 게임은 컨트롤러 입력을 받지 않습니다. 창 위치는
@@ -442,6 +444,10 @@ RoomPassword =       ; 선택 사항: 룸 비밀번호
 다르며, **게임과 같은 권한으로 실행되므로 신뢰할 수 있는 것만 설치하세요**. 직접 요청하지 않으면 아무것도 로드되지
 않습니다. 모듈 폴더를 `engine_modules\`에 넣고, `engine_modules\enabled.txt`에 그 폴더 이름을 한 줄에 하나씩
 추가하세요. 로드된 항목은 `log.txt`에 기록됩니다. 모듈 제작자를 위한 자세한 내용: [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
+
+모드 제작자분들께: 게임 모드는 엔진 모듈이 아니라 항상 Forge 플러그인(또는 데이터 모드)으로 만들어 주세요. Forge로 게임에서
+거의 모든 것을 할 수 있고, Forge 플러그인은 Switch와 에뮬레이터에서도 동작합니다. 엔진 모듈은 다른 업스케일러나 Steam 친구
+연동처럼 포트에서만 의미가 있는 기능을 위한 것입니다([자세히](docs/ENGINE-MODULES.md#use-forge-for-game-mods)).
 
 ## 치트
 
@@ -521,7 +527,8 @@ make -j4 GAME=/c/path/to/game      # 모두 컴파일해 build/에 저장
 
 - `make test-lift`: 게임 명령어 수천 개로 리컴파일러를 Unicorn CPU 에뮬레이터와 비교해 검증합니다.
 - `make clean`: 컴파일된 파일(`obj\`와 `build\`의 프로그램 파일)을 삭제합니다. `build\data`는 유지합니다.
-- `GENARCH=-march=x86-64-v2`: 구형 CPU를 위해 AVX2 없이 게임 코드를 컴파일합니다. 테스트되지 않았습니다.
+- `GENARCH=-march=x86-64-v3`: 기본값인 SSE4.2(`-march=x86-64-v2`) 대신 AVX2 + FMA(Haswell 이상)로 게임 코드를
+  컴파일합니다. 지금까지의 테스트에서는 눈에 띄게 빠르지 않았습니다.
 - `FFMPEG=system`: FFmpeg 라이브러리를 빌드하는 대신 시스템의 것을 링크합니다(아래 참고).
 - Linux: `SDL3=system`, `SHADERC=system`: SDL3 / shaderc를 빌드하는 대신 시스템의 것을 링크합니다(Linux 참고).
 

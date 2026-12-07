@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
@@ -37,6 +38,7 @@ public class MHGUActivity extends SDLActivity {
         super.onCreate(saved);
         hideBars();
         hideBarsSoon();
+        hideFromAccessibility(getWindow());
         DualScreen.init(this);  // (the bottom screen's display, when the device has one: after SDL loaded the runtime)
     }
 
@@ -131,7 +133,18 @@ public class MHGUActivity extends SDLActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) { hideBars(); hideBarsSoon(); }  // (back from a picker, the notification shade, the keyboard...)
+        if (hasFocus) { hideBars(); hideBarsSoon(); unbufferedSticks(); }  // (back from a picker, the notification shade, the keyboard...)
+    }
+
+    // Android holds a controller's stick, trigger and (on many pads) d-pad movement back until the screen's next frame
+    // and hands it over then, batched: up to a refresh (16.7 ms at 60 Hz) of input lag that a PC doesn't have. Buttons
+    // aren't held. Asked on the window's root view, which the window reads it from (0 first: asking for the same
+    // source again isn't passed on, and the window may not have been there to hear the first time).
+    private void unbufferedSticks() {
+        if (Build.VERSION.SDK_INT < 30 || getWindow() == null) return;
+        View v = getWindow().getDecorView();
+        v.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_NONE);
+        v.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
     }
 
     @Override
@@ -157,6 +170,15 @@ public class MHGUActivity extends SDLActivity {
         later.postDelayed(again, 300);
         later.postDelayed(again, 1000);
         later.postDelayed(again, 3000);
+    }
+
+    // An accessibility service (a button remapper, an autoclicker, Select to Speak, TalkBack...) could put its focus on
+    // the game's full-screen view, and Android then drew its green focus box around the whole screen until the game was
+    // restarted. A screen reader has nothing to read in the game, so its views aren't offered to those services at all.
+    // (Services that watch keys or the foreground app still work: they don't need the views. Dialogs are their own
+    // windows and stay readable.) DualScreen does the same for the bottom screen.
+    static void hideFromAccessibility(Window w) {
+        if (w != null) w.getDecorView().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     }
 
     private void hideBars() {

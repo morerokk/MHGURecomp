@@ -116,10 +116,18 @@ PATCHES = {
     # multiplying (`vdiv.f32 s0, s6, s0`, s0 = (C2 / speed) * s2, s2 = step / 2, r4 = the monster)
     ('main', 0x10dc744): (0xEE830A00, '{ extern float emturn_div(uint32_t, float, float, float); '
                           'c->v.f[0] = emturn_div(c->r[4], c->v.f[6], c->v.f[0], c->v.f[2]); }'),
+    # Akantor's tail swipe 7:0 / 7:36 turns a quarter turn spread over its motion's 30 fps updates, once per update
+    # with no frame step (`vdiv.f32 s0, s2, s0`, s2 = 16384, s0 = motion length / 2, r4 = the monster)
+    ('main', 0x103e0d0): (0xEE810A00, '{ extern float emturn_per_update(uint32_t, float, float); '
+                          'c->v.f[0] = emturn_per_update(c->r[4], c->v.f[2], c->v.f[0]); }'),
     # Carry run (runtime/hle/plcarry.c): the push of `vmov.f32 s6, #2.5` units per update along the hunter's facing
     # (r4 = the player) is scaled by the frame step; 0x49430c the Moofy's run, 0x490380 its twin (motion 0x138f)
     ('main', 0x49430c): (0xEEB03A04, '{ extern float plcarry_push(uint32_t); c->v.f[6] = plcarry_push(c->r[4]); }'),
     ('main', 0x490380): (0xEEB03A04, '{ extern float plcarry_push(uint32_t); c->v.f[6] = plcarry_push(c->r[4]); }'),
+    # Ballista aim (runtime/hle/ballista.c): mode 2 of the aim turn 0x4a1738 adds the stick's pitch step to the aim
+    # once per update with no frame step (`vadd.f32 s0, s2, s0`, s2 = the aim, r4 = the player)
+    ('main', 0x4a1894): (0xEE310A00, '{ extern float ballista_aim_add(uint32_t, float, float); '
+                         'c->v.f[0] = ballista_aim_add(c->r[4], c->v.f[2], c->v.f[0]); }'),
     # Another hunter's equipment this game can't use, as a mod's new weapon type (runtime/hle/equipcheck.c): f_46e964
     # swaps a piece failing its check for an empty one of its kind and calls itself again; an empty one that fails as
     # well recursed forever (a crash when that hunter joins). The swap's `add r6, sp, #4`: an empty weapon that fails
@@ -129,6 +137,9 @@ PATCHES = {
     # ... and f_475a68 makes no quest object for a weapon class without an entry in its table (class 5), so the quest
     # crashed on load: `ldrb r0, [r8, #0x4d4]`, that hunter is a Great Sword user instead
     ('main', 0x475afc): (0xE5D804D4, '{ extern uint32_t equipcheck_class(uint32_t); c->r[0] = equipcheck_class(c->r[8]); }'),
+    # ... and the Hub's player list (cUIOPlayerInfoPanel) takes such a hunter's class from the record, now the Great
+    # Sword's: `ldrb r0, [sb, #0x4d4]` gives the class they really have, so their weapon icon is a red X
+    ('main', 0x80dfb8): (0xE5D904D4, '{ extern uint32_t equipcheck_panel_class(uint32_t); c->r[0] = equipcheck_panel_class(c->r[9]); }'),
 }
 
 # Monster jump physics (runtime/hle/emjump.c): the stores of `pos += vel; vel += acc; acc.y += -0.2`, done once per
@@ -471,6 +482,7 @@ class Module:
             out.append('}')
             return out
         out.append(f'    FN_ENTER({hx(entry)});')
+        out.append('    RET_FROM();')
 
         def jump(t):
             if entry <= t < end:
@@ -527,7 +539,12 @@ class Module:
         elif k == 'blr':
             body = f'{ins.code} c->r[14] = {hx(a + 4)}; rt_dispatch(c);'
         elif k == 'ret':
-            body = f'{ins.code} return;' if ins.code else 'return;'
+            # (the return goes back to the host caller whatever was popped: RET_CHECK logs a pc / lr that is not the
+            # one the function was called with, the stack under it overwritten - runtime/cpu.h)
+            if ins.code:
+                body = f'{ins.code} RET_CHECK(c->pc, {hx(a)}); return;'
+            else:
+                body = f'RET_CHECK(c->r[14], {hx(a)}); return;'
         elif k == 'br':
             jt = tables.get(a)
             if jt == 'all':

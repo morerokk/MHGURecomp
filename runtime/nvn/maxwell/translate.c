@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../log.h"
 #include "shader.h"
 
 uint64_t maxwell_gmem_base, maxwell_gmem_size;
@@ -864,7 +865,7 @@ static const char *cc_test(Ctx *c, int test) {
     if (test != 0 && c->cc_zs != 1) {  // flags never set, or last written by a carry-only .CC: the test is a guess
         static int nwarn;
         if (nwarn++ < 20)
-            fprintf(stderr, "[shader] %p: condition-code test %d after a .CC write whose zero / sign flags aren't modelled\n",
+            rt_log("[shader] %p: condition-code test %d after a .CC write whose zero / sign flags aren't modelled\n",
                     (const void *)c->blob, test);
     }
     switch (test) {

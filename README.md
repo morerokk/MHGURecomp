@@ -22,7 +22,8 @@
   <a href="#controls">Controls</a> ·
   <a href="#settings">Settings</a> ·
   <a href="#mods">Mods</a> ·
-  <a href="#building-from-source">Build from source</a>
+  <a href="#building-from-source">Build from source</a> ·
+  <a href="FAQ.md">FAQ</a>
 </p>
 
 # MHGU Recomp
@@ -45,7 +46,7 @@ graphics API are reimplemented on Windows, Linux and Android, with Vulkan for re
 | **Frame rate** | Framerates anywhere between 30-240 fps, with fixes for bugs that GU normally has on emulators at high frame rates |
 | **Controls** | Almost any controller is supported (SDL), as well as native keyboard+mouse support. |
 | **Multiplayer** | Online play through the "Local Wireless" feature. Comes preloaded with an online server, but you can also host your own or directly connect to friends by forwarding port 39500. |
-| **Multiplayer options** | Small monsters are synced between players, monster HP optionally scaled by player count, Village quests playable in Multiplayer Hubs, Urgent Quest credit for everyone |
+| **Multiplayer options** | Small monsters are synced between players, monster HP optionally scaled by player count, Village quests playable in Multiplayer Hubs, Urgent and Deviant Quest credit for everyone |
 | **Quality of life** | Fast-forward unskippable cutscenes with A, an in-game PC settings menu (F1 or `Plus`+`Minus`), Discord Rich Presence |
 | **Lag compensation** | Networking fixes and improved netcode, similar to newer-gen Monster Hunter games. |
 | **Mods** | Almost all mods that work on emulators also work here. Natively supports Forge plugins ([Mods](#mods)), too! |
@@ -62,7 +63,7 @@ graphics API are reimplemented on Windows, Linux and Android, with Vulkan for re
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU: Any CPU from 2014 or newer (needs AVX2 support)
+- CPU: Any CPU from 2009 or newer (needs SSE4.2 support: Intel Core i3/i5/i7 1st generation or newer, AMD FX or Ryzen or newer)
 - GPU: Any GPU from 2016 or newer (needs Vulkan 1.2 support), and at least 1GB of VRAM
 - RAM: 4GB
 - Android (experimental): a 64-bit ARM device with Android 10+, Vulkan 1.1 and a controller. See [Android](#android).
@@ -284,8 +285,9 @@ Every setting is also in `mhgurecomp.ini`, with a comment above each one that ex
   kept in `window.txt` beside `mhgurecomp.ini` (not on Wayland, where programs can't place their windows)
 - `[Anti-aliasing]`: `MSAA` (Off / 2x / 4x / 8x), `FXAA` (On / Off), `FXAAMode` (Original / 3_11: FXAA 3.11 in
   place of GU's FXAA, sharper textures; default Original)
-- `[Upscaler]`: `FSR` (Off / On, default Off), `FSRQuality` (NativeAA / Quality / Balanced / Performance /
-  UltraPerformance), `Sharpness`. FSR replaces MSAA and FXAA while it is on. Details: `docs/FSR-PORT.md`
+- `[Upscaler]`: `FSR` (Off / On, default Off), `Method` (FSR3 / SGSR2, default FSR3), `FSRQuality` (NativeAA /
+  Quality / Balanced / Performance / UltraPerformance), `Sharpness`. The upscaler replaces MSAA and FXAA while it
+  is on. SGSR 2 is Qualcomm's mobile upscaler for Adreno GPUs. Details: `docs/FSR-PORT.md`, `docs/SGSR2-PORT.md`
 - `[Graphics]`: `DrawDistance` (how far away people in the villages and the Hubs are still drawn: 1 = the game's,
   2 = twice as far, 0.5 = half, 0 = no limit; up to 10)
 - `[HDR]`: `HDR` (Off / On, default Off: native HDR10 or scRGB output on an HDR display, a port of the RenoDX HDR mod
@@ -311,13 +313,16 @@ Every setting is also in `mhgurecomp.ini`, with a comment above each one that ex
   empty = the default, `Off` = none, or `host[:port]`), `Key` (matchmaking key: only players with the same key see
   each other's hubs; empty = public), `SyncSmallMonsters`,
   `ShareUrgentCredit` (default On: an Urgent quest someone else posted counts for you too when you clear it, if you
-  have unlocked it yourself)
+  have unlocked it yourself), `ShareDeviantCredit` (default On: the same for Deviant / Special Permit quests, so the
+  next level unlocks for you too)
 - `[Monster HP]`: factors on monster HP and part HP (flinches, breaks, severs) for 1 to 4 hunters in Hub quests, and per-quest exceptions (default: all 1, the
-  original game)
+  original game). The F1 menu's Rebalanced button sets 0.74, 1, 1.26, 1.48: Monster Hunter Rise's 1, 1.35, 1.7, 2 with
+  2 hunters as the game's own HP. In a hub, the values of the player who created it are used
 - `[Village Quests]`: `VillageQuestsInHub` (default On), `HubHP` (default 1.5: Village quests posted in the Hub
   multiply their monsters' HP and part HP by this first, then by the `[Monster HP]` factor)
 - `[Quest Rewards]`: `HoldASend` (default On: at the end of a quest, hold A on the Reward Box's Send to the Item Box
-  screen to send the items to the box one after another)
+  screen to send the items to the box one after another; the same on the Palico Trader's and the Meownster Hunters'
+  boxes)
 - `[Discord]`: `RichPresence` (default On: your Discord profile shows where you are, the monsters you're hunting
   and the map, how many are in your hub or quest; Discord must be running on the same computer), `ShowHunter`
   (default On: your hunter's name, HR and weapon type too)
@@ -430,7 +435,8 @@ To install a mod, put the mod folder in `mods\`. Remove the folder to uninstall 
   what was patched and loaded (`[mods]` lines).
 - Forge plugins (`.nro` in `romfs\nativeNX\plugins\`) are loaded. Forge's own loader (the `exefs\subsdk9` that
   Forge and mods with Forge plugins include) is not needed and is passed over: the port runs the plugins itself. Forge's menu with the plugins' settings opens with
-  Insert (or the key in Forge's own `config.ini`, if a mod includes Forge's files, which can also set `[log] level`),
+  Insert, or the key set as **Forge menu** in Controls, Keybinds (`[Controls] ForgeMenuKey`; Numpad 0 with Num Lock
+  off counts as Insert; Forge's own `config.ini`, if a mod includes Forge's files, can still set `[log] level`),
   or, with a controller alone, with **Open the Forge menu** at the bottom of the settings' Mods tab;
   use the mouse, keyboard or controller in it. On a controller, the button that cancels in the game's menus (when
   nothing in the Forge window is left to cancel) or Start + Back closes it. While it is open the game gets no controller input. Window positions
@@ -458,6 +464,13 @@ Engine modules are native programs that extend the port itself, not the game (fo
 mods or Forge plugins, and **they run with the same rights as the game, so only install ones you trust**. Nothing loads unless
 you ask for it: put the module's folder in `engine_modules\` and add its folder name on a line of its own in
 `engine_modules\enabled.txt`. `log.txt` lists what was loaded. Details for module authors: [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
+
+For mod makers: mods of the game should always be Forge plugins (or data mods), not engine modules. Forge can already do just
+about anything with the game, and its plugins also run on a Switch and on emulators. Engine modules are for what only makes
+sense in the port, such as another upscaler or Steam Friends integration ([more](docs/ENGINE-MODULES.md#use-forge-for-game-mods)).
+
+Launchers and mod managers can tell from the game's exit code whether it closed normally or crashed, and whether the crash
+was in the game, the port, a Forge plugin, a subsdk mod or an engine module: [docs/EXIT-CODES.md](docs/EXIT-CODES.md).
 
 ## Cheats
 
@@ -491,13 +504,15 @@ The build recompiles the game code from your own copy of the game. Nothing in th
    ```bash
    pacman -S --needed make git diffutils \
      mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-pkgconf \
-     mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-nasm \
-     mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan-loader \
+     mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-shaderc \
+     mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan-loader \
      mingw-w64-ucrt-x86_64-vulkan-memory-allocator
    ```
 
    FFmpeg (for the game's movies) isn't installed: the first build downloads its source and builds the small part the
-   movies need into the executable (see "FFmpeg" below).
+   movies need into the executable (see "FFmpeg" below). SDL3 isn't either: the first build downloads SDL's release
+   and builds `SDL3.dll` with libusb, which MSYS2's SDL3 package lacks and the Switch 2 controllers need (`SDL3=system`
+   uses MSYS2's package instead).
 
 3. Install [Python](https://www.python.org/) 3.10 or newer for Windows. Then, in a Command Prompt in the repository
    folder, make the tools' virtual environment (the Makefile uses `tools\venv` when it exists):
@@ -537,9 +552,11 @@ Useful targets and options:
 
 - `make test-lift`: checks the recompiler against the Unicorn CPU emulator on thousands of the game's instructions.
 - `make clean`: removes the compiled files (`obj\` and the program files in `build\`). It keeps `build\data`.
-- `GENARCH=-march=x86-64-v2`: compiles the game code without AVX2, for older CPUs. Untested.
+- `GENARCH=-march=x86-64-v3`: compiles the game code with AVX2 + FMA (Haswell or newer) instead of the default
+  SSE4.2 (`-march=x86-64-v2`). Not measurably faster in tests so far.
 - `FFMPEG=system`: links the system's FFmpeg libraries instead of building them (see below).
-- Linux: `SDL3=system`, `SHADERC=system`: link the system's SDL3 / shaderc instead of building them (see Linux).
+- `SDL3=system`: links the system's SDL3 (Windows: MSYS2's, without the Switch 2 controllers) instead of building it.
+- Linux: `SHADERC=system`: links the system's shaderc instead of building it (see Linux).
 
 ### FFmpeg
 
@@ -595,7 +612,7 @@ release" address).
 `make` fills `licenses\` with everything a copy has to carry: this project's `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`
 (code compiled in), FFmpeg's license, and on Windows the licenses of the MSYS2 packages behind the bundled DLLs and
 the libraries linked in. `licenses\README.txt` lists those with their versions and where their exact source is, and
-holds a written offer for the source of the LGPL DLL among them (libiconv, which SDL3 uses): whoever publishes the
+holds a written offer for the source of the LGPL DLL among them (libusb, which SDL3 uses): whoever publishes the
 release makes that offer, so keep those sources at hand for three years (the MSYS2 address it gives is one copy).
 
 The exe creates the `mods` and `cheats` folders and the ini on first start. Players then add their own `data\` as
@@ -612,7 +629,8 @@ needs:
 - the Vulkan loader and headers, plus `curl` and optionally `nasm` for building FFmpeg (see "FFmpeg" above; no
   FFmpeg package needed);
 - `cmake` and the development files of what SDL uses on a desktop: X11 (with Xcursor, Xext, Xfixes, Xi, Xrandr,
-  Xss, Xtst), Wayland (wayland-protocols, libxkbcommon, libdecor), PipeWire, PulseAudio, ALSA, libudev and D-Bus.
+  Xss, Xtst), Wayland (wayland-protocols, libxkbcommon, libdecor), PipeWire, PulseAudio, ALSA, libudev, D-Bus and
+  libusb (the Switch 2 controllers; SDL loads the system's libusb-1.0.so.0 when one is plugged in).
   Like FFmpeg, the first build downloads pinned releases of SDL3 and shaderc (with glslang and SPIRV-Tools) to
   `third_party/`, checked against their SHA-256, and links them in statically, so the game runs on distributions
   that have neither (Ubuntu 24.04 has no SDL3) and the release needs nothing besides glibc, libstdc++ and the
@@ -647,7 +665,7 @@ Windows checkout, into its own folders so the Windows build is left alone:
 ```bash
 pacman -Syu --needed make git clang lld python cmake vulkan-headers vulkan-icd-loader nasm vulkan-swrast \
     libx11 libxcursor libxext libxfixes libxi libxrandr libxss libxtst wayland wayland-protocols libxkbcommon \
-    libdecor pipewire libpulse alsa-lib systemd-libs dbus
+    libdecor pipewire libpulse alsa-lib systemd-libs dbus libusb
 mkdir -p /usr/local/include/vma && cp /mnt/c/msys64/ucrt64/include/vma/vk_mem_alloc.h /usr/local/include/vma/
 make -j16 B=build-linux O=obj-linux     # in the repository, under /mnt/c/...
 ```

@@ -19,10 +19,10 @@
 #endif
 
 void backend_quit(void);  // (runtime/nvn: vulkan/device.c, backend_null.c)
-static void quit(void) {
+static void quit(int code) {
     LOG("window closed\n");
     backend_quit();  // (before exit(): runtime/nvn/vulkan/device.c exit_handler says why)
-    exit(0);
+    rt_exit(code);
 }
 void ldn_log_state(void);  // (net/net.h)
 
@@ -422,7 +422,24 @@ void ui_init(void) {
     // core, with no syscalls). Without the sentinel it blocks until an event arrives or the timeout is up.
     SDL_SetHint(SDL_HINT_POLL_SENTINEL, "0");
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Steam Input on a Wayland desktop. SDL 3.4 opens a Wayland window when the compositor has fifo-v1 (KDE Plasma 6),
+    // but Steam tells whether the game is in front from X11 focus and can't see a Wayland window: it keeps its Desktop
+    // layout and the virtual pad it made for the game sends nothing (reported on CachyOS and SteamOS desktop mode).
+    // Started by Steam with an X server there (XWayland): X11 first, Wayland if X11 fails. Not inside gamescope (Game
+    // Mode works as it is), and not when the player chose a driver (SDL_VIDEO_DRIVER=wayland keeps Wayland).
+    bool steam_x11 = (getenv("SteamGameId") || getenv("SteamAppId") ||
+                      getenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD")) &&
+                     getenv("WAYLAND_DISPLAY") && getenv("DISPLAY") && !getenv("GAMESCOPE_WAYLAND_DISPLAY") &&
+                     !getenv("SDL_VIDEO_DRIVER");
+    if (steam_x11) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11,wayland");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) FATAL("SDL_Init: %s\n", SDL_GetError());
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (steam_x11)
+        LOG("[ui] started by Steam on a Wayland desktop: X11 first, so Steam Input sees the window in front "
+            "(SDL_VIDEO_DRIVER=wayland for Wayland)\n");
+#endif
     int sdl = SDL_GetVersion();
 #ifdef MHGU_SDL_BUNDLED
     extern char g_sdl_choice[];  // (runtime/platform/linux_sdl.c)
@@ -433,6 +450,7 @@ void ui_init(void) {
         SDL_GetCurrentVideoDriver());
 #endif
     config_load();
+    { extern int g_interp_jit; g_interp_jit = g_config.jit; }  // ([Performance] JIT, read at the first interpreted call)
 #ifdef __ANDROID__
     if (g_config.save_dir[0]) g_save_dir = g_config.save_dir;  // ([Android] SaveFolder: MHGU_SAVE_DIR still wins, fs.c)
     android_config_loaded();
@@ -497,7 +515,10 @@ void ui_init(void) {
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
     window = SDL_CreateWindowWithProperties(props);
     SDL_DestroyProperties(props);
-    if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
+    if (!window) {
+        rt_blame(EXIT_CANT_START);  // (no Vulkan driver for the window, or no display)
+        FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
+    }
     float a = (float)g_config.render_w / (float)g_config.render_h;
     SDL_SetWindowAspectRatio(window, a, a);
     fit_picture();
@@ -560,7 +581,7 @@ int ui_run(void) {
                     // A game that hung is closed this way: what its threads wait on, into the log for the report
                     ldn_log_state();
                     kernel_dump_threads("window closed", true);
-                    if (!config_confirm_exit() && !overlay_settings_dirty()) quit();
+                    if (!config_confirm_exit() && !overlay_settings_dirty()) quit(EXIT_NORMAL);
                     overlay_request_close();
                     continue;
                 }
@@ -577,16 +598,16 @@ int ui_run(void) {
         if (action == 12) {  // (the title screen's B: the same question as closing the window)
             if (!config_confirm_exit() && !overlay_settings_dirty()) {
                 LOG("exit from the title screen\n");
-                quit();
+                quit(EXIT_NORMAL);
             }
             overlay_request_close();
         }
-        if (action == 1) quit();
+        if (action == 1) quit(EXIT_NORMAL);
         if (action == 2) {
 #ifdef __APPLE__
-            if (plat_restart_game()) quit();  // (the app again through LaunchServices: darwin_menu.m)
+            if (plat_restart_game()) quit(EXIT_RESTART);  // (the app again through LaunchServices: darwin_menu.m)
 #else
-            if (restart_application()) quit();
+            if (restart_application()) quit(EXIT_RESTART);
 #endif
             SDL_SetAtomicInt(&action_failed, 1);
         }
@@ -596,7 +617,7 @@ int ui_run(void) {
             SDL_SetAtomicInt(&away, 1);  // (the picker takes the window's surface away: the renderer draws nothing)
             // (after 1 and 2 the app closes, the game has the old files open; the others leave it running)
             // (and after 8 / 9, the files folder changed: the game has the old one's files open)
-            if (android_import(action - 2, true) && (action <= 4 || action >= 10)) { LOG("[ui] imported: closing\n"); exit(0); }
+            if (android_import(action - 2, true) && (action <= 4 || action >= 10)) { LOG("[ui] imported: closing\n"); rt_exit(EXIT_NORMAL); }
             SDL_SetAtomicInt(&away, 0);
         }
 #else

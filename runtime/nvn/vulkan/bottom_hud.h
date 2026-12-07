@@ -46,8 +46,9 @@ void bottom_hud_discard(void);
 bool bottom_hud_flush(VkCommandBuffer cb, VkRenderPass rp, const VkFormat *color, uint32_t ncolor, VkFormat depth,
                       uint32_t samples, uint64_t seq);
 
-// Panel thread: the size of the upright picture (the panel's mode, turned), once; the game makes its images at its
-// next flush.
+// Panel thread: the size of the upright picture (the panel's mode, turned; on PC the window's, which the player can
+// resize): the game makes its images at its next flush, and again whenever it changes. A picture of the last size can
+// still come from bottom_hud_take for a frame or two after.
 void bottom_hud_set_size(uint32_t w, uint32_t h);
 // Panel thread: is upright pixel u, v of a w x h picture on a placed panel (the rest shows the wallpaper)?
 bool bottom_hud_covers(uint32_t u, uint32_t v, uint32_t w, uint32_t h);

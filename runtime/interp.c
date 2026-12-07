@@ -1487,6 +1487,18 @@ static uint32_t code_word(uint32_t pc) {
     return w;
 }
 
+// A call, or a jump from outside the function, to a hooked function's entry (fnhook_set) runs the hook as it does from
+// recompiled code: through rt_dispatch, not on in this run, even when the function is interpreted too. Without this a
+// mod's patched function calling another patched one skipped the port's hook on it (#522: Definitive Edition patches
+// both 0x5ba8fc and 0x5bb318, and Village quests at the Hub all went on the 7-star board). from: the branch's own
+// address (0: not known, an indirect jump: a call). A loop back to the function's first instruction is not a call.
+// at: the block that branched (the JIT: the one the run loop entered; a stub's block ends at its jump, unchained).
+static bool hooked_entry(uint32_t next, int link, uint32_t from, uint32_t at) {
+    if (next >= HLE_BASE || !((g_fnhook[next >> 5] >> ((next >> 2) & 7)) & 1) || !fnhook_diverts(next, at)) return false;
+    uint32_t end;
+    return link || !from || dispatch_function_at(from, &end) != next;
+}
+
 // Calls out of the interpreted code run the callee through rt_dispatch (recompiled code returns by returning, not
 // through r14): a call continues after the call instruction, a jump out (a tail call) returns to the r14 the jump
 // left, which ends the run when that is the caller of the run. The run also ends at its return address when that is
@@ -1929,14 +1941,44 @@ static __attribute__((noinline)) uint32_t step_watched(Cpu *c, uint32_t pc, int 
     return next;
 }
 
+// A run that ends with the stack pointer not where it started (the return check's "a callee left the stack pointer
+// moved", runtime/cpu.h, when the callee was interpreted): which of its exits it took, where to, and the last blocks
+// it ran (t_trail, a ring of block starts and call returns), once per entry and exit, at most 16 lines.
+static __thread uint32_t t_trail[32];
+static __thread unsigned t_ntrail;
+enum { EXIT_RET, EXIT_RET_OUT, EXIT_JUMP_OUT };
+static __attribute__((cold, noinline)) void run_left_sp(const Cpu *c, uint32_t entry, uint32_t sp, uint32_t ret,
+                                                        uint32_t next, uint32_t lr, int how) {
+    static uint32_t seen[16][2];
+    static int nseen;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    bool dup = false;
+    for (int i = 0; i < nseen; i++) dup |= seen[i][0] == entry && seen[i][1] == next;
+    bool log = !dup && nseen < 16;
+    if (log) seen[nseen][0] = entry, seen[nseen][1] = next, nseen++;
+    pthread_mutex_unlock(&lock);
+    if (!log) return;
+    char trail[32 * 9 + 1], *p = trail;
+    unsigned k = t_ntrail, m = k < 32 ? k : 32;
+    for (unsigned i = k - m; i != k; i++) p += sprintf(p, " %x", t_trail[i & 31]);
+    int32_t off = (int32_t)(c->r[13] - sp);
+    static const char *const why[] = {"returned to its caller", "returned to its caller (not interpreted code)",
+                                      "jumped out of interpreted code, then ended at the jump's lr"};
+    LOG("[interp] a run from %08x %s with sp %s0x%x off its start (to %08x, lr %08x, its return %08x, sp %08x); "
+        "last blocks:%s\n", entry, why[how], off < 0 ? "-" : "+", off < 0 ? -off : off, next, lr, ret, c->r[13], trail);
+}
+
 static void interp_run_inner(Cpu *c) {
     g_ip_cpu = c;
-    uint32_t ret = c->r[14], pc = c->pc, sp = c->r[13];
+    uint32_t ret = c->r[14], pc = c->pc, sp = c->r[13], entry = pc, lr = 0;
+    int how = EXIT_RET;
     uint64_t n = 0;  // (MHGU_INTERP_STATS: added to t_insns when the run ends)
     Block *b = NULL, *nb = NULL;  // the block that ran last (NULL: none, or after a call out); the next, by a link
+    uint32_t next = 0;
     for (;;) {
         int link = 0;
-        uint32_t next;
+        t_trail[t_ntrail++ & 31] = pc;
         if (__builtin_expect(g_interp_watch | read_hi, 0)) {
             next = step_watched(c, pc, &link);
             n++;
@@ -1968,7 +2010,7 @@ static void interp_run_inner(Cpu *c) {
                 continue;
             }
         }
-        if (interp_owns(next)) {
+        if (interp_owns(next) && !hooked_entry(next, link, pc, pc)) {
             pc = next;
             if (b) {  // link b to the block at next (unless finding it dropped the blocks)
                 uint32_t epoch = t_blocks->epoch;
@@ -1988,18 +2030,21 @@ static void interp_run_inner(Cpu *c) {
             pc += 4;
             continue;
         }
-        if (next == ret) break;
-        uint32_t lr = c->r[14];
+        if (next == ret) { how = EXIT_RET_OUT; break; }
+        lr = c->r[14];
         c->pc = next;
         g_ip_pc = 0;
         rt_dispatch(c);
-        if (lr == ret || !interp_owns(lr)) break;
+        if (lr == ret || !interp_owns(lr)) { how = EXIT_JUMP_OUT; break; }
         pc = lr;
     }
+    // (only lower: a run that came in mid-function, by a jump into interpreted code, pops a frame it didn't push)
+    if (__builtin_expect(c->r[13] < sp, 0)) run_left_sp(c, entry, sp, ret, next, lr, how);
     if (stats_on > 0) t_insns += n;
 }
 
 // ================================================================ JIT (x86-64 hosts: runtime/interp_jit.h)
+int g_interp_jit = 1;  // [Performance] JIT (ui.c sets it from the ini before any guest code runs; MHGU_JIT=0 wins)
 #include "interp_jit.h"
 
 static void run_inner(Cpu *c) {

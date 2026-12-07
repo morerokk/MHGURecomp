@@ -17,6 +17,7 @@
 #include "engine_module.h"
 #include "app_actions.h"
 #include "net/discord.h"
+#include "romfs.h"
 #ifdef __ANDROID__
 #include <SDL3/SDL_main.h>  // (main becomes SDL_main, which SDL's Java activity calls in libmain.so)
 #endif
@@ -60,8 +61,8 @@ static void rtld_init_main(Cpu *c) {  // (then the mods' subsdks, in the order r
 // Claim the guest window before anything else can map there.
 __attribute__((constructor(101))) static void reserve_guest_space(void) {
     if (plat_reserve_guest(GUEST_BASE, GUEST_SPACE)) return;
-    fprintf(stderr, "FATAL: the guest address window at %llx is not free\n", GUEST_BASE);
-    exit(1);
+    LOG("FATAL: the guest address window at %llx is not free\n", GUEST_BASE);
+    rt_exit(EXIT_CRASH_RECOMP);
 }
 
 static void boot(const char *root) {
@@ -70,23 +71,32 @@ static void boot(const char *root) {
     snprintf(npdm_path, sizeof npdm_path, "%s/main.npdm", exefs);
 
     char why[512];
-    if (!gamelib_load(why, sizeof why)) FATAL("%s\n", why);
+    if (!gamelib_load(why, sizeof why)) {
+        rt_blame(EXIT_CANT_START);  // (the game's library is missing or doesn't fit this build)
+        FATAL("%s\n", why);
+    }
     loader_load(exefs);
     kernel_init();
     dispatch_init();
     mods_patch_code();  // (the mods' patches of the game's code: runtime/mods.c)
     forge_init();  // (Forge plugins in the mods: runtime/forge.c)
     hpscale_init();  // (large monster HP by the number of hunters: runtime/hle/hpscale.c)
+    { void equipcheck_init(void); equipcheck_init(); }  // (a red X for weapon types this game lacks: runtime/hle/equipcheck.c)
     villagehub_init();  // (Village quests at the Hub / Pub counter: runtime/hle/villagehub.c)
     rewardbox_init();  // (quest rewards: Send to the Item Box in one go: runtime/hle/rewardbox.c)
     urgentcredit_init();  // (Urgent quests count for all who clear them: runtime/hle/urgentcredit.c)
     mashrate_init();  // (mashing out of a stun at high frame rates: runtime/hle/mashrate.c)
     hatestep_init();  // (monsters' attention scores and noticing meters at high frame rates: runtime/hle/hatestep.c)
     shellstep_init();  // (bowgun Pierce shots held on a hit as at 30 fps: runtime/hle/shellstep.c)
+    emjump_init();  // (Plesioth's hop out of the water on the 30 fps arc: runtime/hle/emjump.c)
+    atkstep_init();  // (monster attack windows' last hit test where the 30 fps game makes it: runtime/hle/atkstep.c)
     inflate_init();  // (zlib's inflate_fast as host code, for loading: runtime/hle/inflate.c)
+    walkcycle_init();  // ([Graphics] FixWalkCycle: the village walk's root motion evened out: runtime/hle/walkcycle.c)
     fastload_init();  // (shorter transitions when not in a network session: runtime/hle/fastload.c)
+    limiter_init();  // (the frame limiter sleeps instead of turning on the clock, MHGU_SLEEP_LIMITER: runtime/hle/limiter.c)
     movelog_init();  // (debug, MHGU_LOG_MOVES: runtime/hle/movelog.c)
     quickhunt_init();  // (debug, MHGU_QUICKHUNT: runtime/hle/quickhunt.c)
+    { void texslots_init(void); texslots_init(); }  // (texture / sampler descriptor slots under one lock: runtime/hle/texslots.c)
     camjit_init();  // (FSR: the main camera and its jitter: runtime/hle/camera_jitter.c)
     { void fs_commit_guard_init(void); fs_commit_guard_init(); }  // (save commits wait for other threads' writes: runtime/services/fs.c)
     mousecam_init();  // (mouse look on the hunt camera's angles: runtime/hle/mousecam.c)
@@ -188,7 +198,8 @@ static bool game_files_problem(const char *data, char *msg, size_t size) {
     // merged has 35531; the margin is for dump tools that leave out a few. MHGU_ROMFS_ANY=1 skips the check.
     char romfs[1200];
     snprintf(romfs, sizeof romfs, "%s/romfs", data);
-    int nfiles = getenv("MHGU_ROMFS_ANY") ? -1 : plat_count_files(romfs);
+    // (romfs_prescan: the scan romfs_open then takes as it is, so the folder is listed once at a start)
+    int nfiles = getenv("MHGU_ROMFS_ANY") ? -1 : romfs_prescan(romfs);
     // (spelled out, not stat: Linux's would miss a NativeNX folder, which romfs.c takes as nativeNX)
     char spelled[600];
     int case_check = spelled_on_disk(romfs, "nativeNX/system/app_shader/AppShaderPackage.mfx", true, spelled, sizeof spelled);
@@ -258,7 +269,7 @@ int main(int argc, char **argv) {
             strcat(save, "/save");
             g_save_dir = save;
         } else {
-            fprintf(stderr, "[main] no user data folder: saves go to save\\ beside the executable\n");
+            LOG("[main] no user data folder: saves go to save\\ beside the executable\n");
         }
 #ifdef __APPLE__
         {  // (or in MHGU_HOME's data/: a macOS release app has no game files inside)
@@ -278,12 +289,12 @@ int main(int argc, char **argv) {
                 if (system("open data") != 0) { /* the message says where it is */ }
             }
 #endif
-            fprintf(stderr, "%s\n", msg);
+            LOG("%s\n", msg);
 #ifdef __ANDROID__
             if (android_offer_import(msg, data, sizeof data)) continue;  // (from a folder the player picked: check again)
 #endif
             plat_error_box(msg);
-            return 1;
+            rt_exit(EXIT_CANT_START);
         }
 #ifdef __APPLE__
         // a release app carries no game code: it builds it from these files on the player's Mac, once

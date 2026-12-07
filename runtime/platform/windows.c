@@ -8,7 +8,15 @@
 #include <string.h>
 #include <timeapi.h>
 
+#include "../log.h"
 #include "../platform.h"
+
+// ---- dedicated GPU on hybrid laptops
+// NVIDIA Optimus and AMD switchable-graphics drivers read these from the exe at start: without them an unknown exe is
+// put on the integrated GPU, and Optimus can leave the NVIDIA GPU out of the Vulkan device list entirely, so neither
+// pick_device's discrete-first rule nor Windows' Graphics settings get to choose it. (MHGU_GPU still picks any listed one.)
+__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 // ---- guest address space
 // The 4 GB window is reserved up front; pages are committed on their first touch by the exception handler below
@@ -58,7 +66,7 @@ void plat_commit(uint64_t addr, uint64_t size) {
     if (!size) return;
     uint64_t a = addr & ~0xFFFull, e = (addr + size + 0xFFF) & ~0xFFFull;
     if (!VirtualAlloc((void *)(uintptr_t)a, e - a, MEM_COMMIT, PAGE_READWRITE))
-        fprintf(stderr, "[plat] commit %llx+%llx failed (%lu)\n", (unsigned long long)addr, (unsigned long long)size,
+        rt_log("[plat] commit %llx+%llx failed (%lu)\n", (unsigned long long)addr, (unsigned long long)size,
                 GetLastError());
 }
 
@@ -71,6 +79,8 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
     if (n >= (ULONG_PTR)max) ResetWriteWatch((void *)(uintptr_t)addr, (SIZE_T)size);  // (more than fit: caller takes all)
     return (int)n;
 }
+const char *plat_write_watch_mode(void) { return g_write_watch ? "GetWriteWatch" : "none"; }
+uint64_t plat_write_watch_faults(void) { return 0; }
 
 bool plat_committed(uint64_t addr, uint64_t *end) {
     MEMORY_BASIC_INFORMATION mi;
@@ -135,6 +145,14 @@ bool plat_wait_process(unsigned long pid) {
     DWORD result = WaitForSingleObject(process, 30000);
     CloseHandle(process);
     return result == WAIT_OBJECT_0;
+}
+
+bool plat_lock_file(const char *path) {
+    // (no sharing: a second open fails until this process ends and the system closes the handle; Wine keeps share
+    // modes across processes too)
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) return true;
+    return GetLastError() != ERROR_SHARING_VIOLATION;
 }
 
 bool plat_exe_path(char *buf, size_t size) {
@@ -241,6 +259,36 @@ static int count_files(const char *dir, int depth) {
 }
 int plat_count_files(const char *dir) { return count_files(dir, 0); }
 
+bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
+    char pat[MAX_PATH * 2];
+    if (snprintf(pat, sizeof pat, "%s\\*", dir) >= (int)sizeof pat) return false;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileExA(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        const char *n = fd.cFileName;
+        if (!strcmp(n, ".") || !strcmp(n, "..")) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {  // (a link or junction: what it points at, as stat)
+            char p[MAX_PATH * 2];
+            struct stat st;
+            if (snprintf(p, sizeof p, "%s\\%s", dir, n) >= (int)sizeof p || stat(p, &st) != 0) continue;
+            fn(n, S_ISDIR(st.st_mode) ? PLAT_ENT_DIR : S_ISREG(st.st_mode) ? PLAT_ENT_FILE : PLAT_ENT_OTHER,
+               (uint64_t)st.st_size, (int64_t)st.st_mtime, arg);
+            continue;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            fn(n, PLAT_ENT_DIR, 0, 0, arg);
+            continue;
+        }
+        // (the time as stat gives it: UTC seconds since 1970, from 100 ns ticks since 1601)
+        ULARGE_INTEGER t = {.LowPart = fd.ftLastWriteTime.dwLowDateTime, .HighPart = fd.ftLastWriteTime.dwHighDateTime};
+        int64_t mtime = (int64_t)((t.QuadPart - 116444736000000000ull) / 10000000ull);
+        fn(n, PLAT_ENT_FILE, (uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow, mtime, arg);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return true;
+}
+
 void plat_error_box(const char *msg) { MessageBoxA(NULL, msg, "MHGU Recomp", MB_OK | MB_ICONERROR); }
 
 void plat_fatal_notice(void) {
@@ -276,8 +324,8 @@ void plat_print_backtrace(void) {
         uint64_t pc = (uint64_t)(uintptr_t)bt[i], off = 0;
         const char *s = rt_host_fn_name(pc, &off);
         if (!s) s = plat_symbol(pc, &off);
-        if (s) fprintf(stderr, "  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, s, (unsigned long long)off);
-        else fprintf(stderr, "  #%-2d %016llx mhgurecomp+%llx\n", i, (unsigned long long)pc,
+        if (s) rt_log("  #%-2d %016llx %s+%llx\n", i, (unsigned long long)pc, s, (unsigned long long)off);
+        else rt_log("  #%-2d %016llx mhgurecomp+%llx\n", i, (unsigned long long)pc,
                      (unsigned long long)(pc - exe));
     }
 }
@@ -327,3 +375,5 @@ static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
 }
 ssize_t pread(int fd, void *buf, size_t n, off_t off) { return prw(fd, buf, n, off, false); }
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) { return prw(fd, (void *)buf, n, off, true); }
+// (GetWriteWatch sees the OS's own writes too: guest memory takes file reads directly)
+int64_t plat_pread_guest(int fd, void *dst, uint64_t n, int64_t off) { return pread(fd, dst, (size_t)n, (off_t)off); }

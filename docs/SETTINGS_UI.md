@@ -22,7 +22,9 @@ fully clear of the guide.
 L/R cycles seven tabs once per press and selects their first field. The tabs are
 Display, Graphics & Audio, Controls, Network, Misc, Mods and Menu Options. Misc
 contains the monster-HP multipliers (under a "Monster HP Scaling" title: a header row,
-skipped by navigation) and quest-specific overrides. D-pad or
+skipped by navigation; above them a line of two buttons, Original and Rebalanced, that set
+the four multipliers to 1 / 1 / 1 / 1 or 0.74 / 1 / 1.26 / 1.48: left/right move between
+the two, up/down treat the line as one row) and quest-specific overrides. D-pad or
 left stick moves between rows; left/right adjusts the selected value. Confirm
 opens the host-address text editor, or a dropdown on rows with choices (an arrow after
 their value): their choices in a small window of its own under the row (above it when
@@ -133,10 +135,10 @@ cover the game itself. Back-to-exit on the title screen is separate and does not
 use this policy: B on the Main Menu opens the Exit question through
 `runtime/hle/title_exit.c`, leaving the pad and gameplay menus untouched.
 
-## FSR settings
+## Upscaler settings
 
- Graphics & Audio exposes all six
-[Upscaler] fields: FSR, quality, sharpness, object motion, reactive mask and
+ Graphics & Audio exposes all seven
+[Upscaler] fields: FSR, method (FSR 3.1 / SGSR 2), quality, sharpness, object motion, reactive mask and
 animated surfaces. They persist without removing INI comments/aliases,
 participate in draft equality, dirty guards and section reset.
 Sharpness and reactive mask apply at Save (each FSR frame reads them, fsr.c run_fsr); the others are marked

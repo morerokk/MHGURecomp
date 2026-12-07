@@ -36,7 +36,11 @@ static SDL_AtomicInt live_kerning;
 static SDL_AtomicInt live_bold;
 // [HDR]
 static SDL_AtomicInt live_hdr, live_hdr_format, live_hdr_gamma = {HDR_GAMMA_22}, live_hdr_tonemap = {HDR_TONEMAP_RENODRT};
+#ifdef __ANDROID__
+static SDL_AtomicInt live_hdr_scene = {0}, live_hdr_analysis;  // (config.c HDR_SCENE_DEFAULT)
+#else
 static SDL_AtomicInt live_hdr_scene = {1}, live_hdr_analysis;
+#endif
 static SDL_AtomicInt live_hdr_peak = {0x447a0000}, live_hdr_game = {0x434b0000}, live_hdr_ui = {0x434b0000};  // 1000, 203
 static SDL_AtomicInt live_hdr_exposure = {0x3f266666}, live_hdr_flare = {0}, live_hdr_bloom = {0x42c80000};  // 0.65, 0, 100
 static SDL_AtomicInt live_hdr_highlights = {0x42700000}, live_hdr_shadows = {0x42480000}, live_hdr_contrast = {0x42480000};  // 60, 50, 50
@@ -49,6 +53,10 @@ static SDL_AtomicInt live_fps;
 static SDL_AtomicInt live_vsync = {1};
 // [Controls]
 static SDL_AtomicInt live_face;
+static SDL_AtomicInt live_stick_deadzone[2] = {{39}, {39}};
+static SDL_SpinLock live_controller_lock;  // [Controls] Controller (runtime/host_input.c)
+static char live_controller[sizeof saved.controller] = "Auto";
+static int live_controller_gen;
 static SDL_AtomicInt live_kbm_prompts;
 static SDL_AtomicInt live_menu_confirm;
 static SDL_AtomicInt live_background = {1};
@@ -59,11 +67,12 @@ static SDL_AtomicInt live_pause_key = {SDL_SCANCODE_P};  // (config.c PAUSE_KEY_
 #else
 static SDL_AtomicInt live_pause_key = {SDL_SCANCODE_PAUSE};
 #endif
+static SDL_AtomicInt live_forge_key = {SDL_SCANCODE_INSERT};
 static SDL_AtomicInt menu_chord = {1};
 static SDL_AtomicInt title_back_exit = {1};
 // [Mouse]
 static SDL_AtomicInt live_mouse, live_mouse_y, live_mouse_invert, live_mouse_smooth, live_mouse_capture;
-static SDL_AtomicInt live_menu_mouse = {1};
+static SDL_AtomicInt live_menu_mouse = {1}, live_mouse_input = {1};
 // [Keybinds]
 static SDL_AtomicInt live_binds[BINDS][BIND_KEYS];
 // [Multiplayer]
@@ -75,6 +84,7 @@ static SDL_AtomicInt live_friend_requests;
 static SDL_AtomicInt live_friend_online_notices;
 static SDL_AtomicInt live_friend_hub_notices;
 static SDL_AtomicInt live_share_urgent;
+static SDL_AtomicInt live_share_deviant;
 // [Monster HP, Village Quests]
 static SDL_AtomicInt live_village;
 // [Quest Rewards]
@@ -117,11 +127,20 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->mouse_smoothing != saved.mouse_smoothing) set_float(&live_mouse_smooth, c->mouse_smoothing);
     if (all || c->mouse_capture != saved.mouse_capture) SDL_SetAtomicInt(&live_mouse_capture, c->mouse_capture);
     if (all || c->menu_mouse != saved.menu_mouse) SDL_SetAtomicInt(&live_menu_mouse, c->menu_mouse);
+    if (all || c->mouse_input != saved.mouse_input) SDL_SetAtomicInt(&live_mouse_input, c->mouse_input);
     if (all || c->draw_distance != saved.draw_distance) set_float(&live_draw, c->draw_distance);
     if (all || c->fxaa != saved.fxaa) SDL_SetAtomicInt(&live_fxaa, c->fxaa);
     if (all || c->msaa != saved.msaa) SDL_SetAtomicInt(&live_msaa, c->msaa);
     if (all || c->vsync != saved.vsync) SDL_SetAtomicInt(&live_vsync, c->vsync);
     if (all || c->face_buttons != saved.face_buttons) SDL_SetAtomicInt(&live_face, c->face_buttons);
+    for (int i = 0; i < 2; i++)
+        if (all || c->stick_deadzone[i] != saved.stick_deadzone[i]) SDL_SetAtomicInt(&live_stick_deadzone[i], c->stick_deadzone[i]);
+    if (all || strcmp(c->controller, saved.controller)) {
+        SDL_LockSpinlock(&live_controller_lock);
+        SDL_strlcpy(live_controller, c->controller, sizeof live_controller);
+        live_controller_gen++;
+        SDL_UnlockSpinlock(&live_controller_lock);
+    }
     if (all || c->kbm_prompts != saved.kbm_prompts) SDL_SetAtomicInt(&live_kbm_prompts, c->kbm_prompts);
     if (all || c->menu_confirm != saved.menu_confirm) SDL_SetAtomicInt(&live_menu_confirm, c->menu_confirm);
     if (all || c->background_input != saved.background_input) SDL_SetAtomicInt(&live_background, c->background_input);
@@ -130,6 +149,8 @@ static void publish_live(const Config *c, bool all) {
         SDL_SetAtomicInt(&live_chat_key, *c->chat_key ? (int)SDL_GetScancodeFromName(c->chat_key) : 0);
     if (all || strcmp(c->pause_key, saved.pause_key))
         SDL_SetAtomicInt(&live_pause_key, *c->pause_key ? (int)SDL_GetScancodeFromName(c->pause_key) : 0);
+    if (all || strcmp(c->forge_key, saved.forge_key))
+        SDL_SetAtomicInt(&live_forge_key, *c->forge_key ? (int)SDL_GetScancodeFromName(c->forge_key) : 0);
     if (all || c->fxaa_mode != saved.fxaa_mode) SDL_SetAtomicInt(&live_fxaa_mode, c->fxaa_mode);
     if (all || c->smooth_gradients != saved.smooth_gradients) SDL_SetAtomicInt(&live_smooth, c->smooth_gradients);
     if (all || c->aniso != saved.aniso) SDL_SetAtomicInt(&live_aniso, c->aniso);
@@ -156,6 +177,7 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->discord != saved.discord) SDL_SetAtomicInt(&live_discord, c->discord);
     if (all || c->discord_hunter != saved.discord_hunter) SDL_SetAtomicInt(&live_discord_hunter, c->discord_hunter);
     if (all || c->share_urgent != saved.share_urgent) SDL_SetAtomicInt(&live_share_urgent, c->share_urgent);
+    if (all || c->share_deviant != saved.share_deviant) SDL_SetAtomicInt(&live_share_deviant, c->share_deviant);
     if (all || c->fsr_sharpness != saved.fsr_sharpness) set_float(&live_fsr_sharpness, c->fsr_sharpness);
     if (all || c->fsr_reactive != saved.fsr_reactive) set_float(&live_fsr_reactive, c->fsr_reactive);
     if (all || c->village_in_hub != saved.village_in_hub) SDL_SetAtomicInt(&live_village, c->village_in_hub);
@@ -217,6 +239,7 @@ void config_runtime_init(const Config *effective) {
     }
 }
 float config_live_fps(void) { return get_float(&live_fps); }
+void config_set_live_hdr(int on) { SDL_SetAtomicInt(&live_hdr, on != 0); }  // (debug: the control file's "hdr")
 void config_set_live_fps(float f) { set_float(&live_fps, f < 30 ? 30 : f > 240 ? 240 : f); }  // (debug: the control file's "fps")
 float config_live_fov(void) { return get_float(&live_fov); }
 float config_live_mouse_sensitivity(void) { return get_float(&live_mouse); }
@@ -225,12 +248,21 @@ int config_live_mouse_invert_y(void) { return SDL_GetAtomicInt(&live_mouse_inver
 float config_live_mouse_smoothing(void) { return get_float(&live_mouse_smooth); }
 int config_live_mouse_capture(void) { return SDL_GetAtomicInt(&live_mouse_capture); }
 int config_live_menu_mouse(void) { return SDL_GetAtomicInt(&live_menu_mouse); }
+int config_live_mouse_input(void) { return SDL_GetAtomicInt(&live_mouse_input); }
 float config_live_draw_distance(void) { return get_float(&live_draw); }
 int config_live_fxaa(void) { return runtime_fsr ? 0 : SDL_GetAtomicInt(&live_fxaa); }
 int config_live_msaa(void) { return runtime_fsr ? 1 : SDL_GetAtomicInt(&live_msaa); }
 int config_live_vsync(void) { return SDL_GetAtomicInt(&live_vsync); }
 int config_live_menu_confirm(void) { return SDL_GetAtomicInt(&live_menu_confirm); }
 int config_live_face_buttons(void) { return SDL_GetAtomicInt(&live_face); }
+int config_live_stick_deadzone(int stick) { return SDL_GetAtomicInt(&live_stick_deadzone[stick != 0]); }
+int config_live_controller(char *buf, size_t size) {
+    SDL_LockSpinlock(&live_controller_lock);
+    SDL_strlcpy(buf, live_controller, size);
+    int gen = live_controller_gen;
+    SDL_UnlockSpinlock(&live_controller_lock);
+    return gen;
+}
 int config_live_kbm_prompts(void) { return SDL_GetAtomicInt(&live_kbm_prompts); }
 int config_live_background_input(void) { return SDL_GetAtomicInt(&live_background); }
 // [Dual Screen] (nvn/vulkan/second_display*.c): kept here so the settings menu needs nothing of the renderer
@@ -242,6 +274,7 @@ int config_second_display_take_request(void) { return SDL_SetAtomicInt(&second_d
 int config_live_combo_window(void) { return SDL_GetAtomicInt(&live_combo); }
 int config_live_chat_key(void) { return SDL_GetAtomicInt(&live_chat_key); }
 int config_live_pause_key(void) { return SDL_GetAtomicInt(&live_pause_key); }
+int config_live_forge_key(void) { return SDL_GetAtomicInt(&live_forge_key); }
 int config_live_fxaa_mode(void) { return SDL_GetAtomicInt(&live_fxaa_mode); }
 int config_live_smooth_gradients(void) { return SDL_GetAtomicInt(&live_smooth); }
 int config_live_aniso(void) { return SDL_GetAtomicInt(&live_aniso); }
@@ -299,6 +332,7 @@ float config_live_hp_village(void) {
 int config_live_discord(void) { return SDL_GetAtomicInt(&live_discord); }
 int config_live_discord_hunter(void) { return SDL_GetAtomicInt(&live_discord_hunter); }
 int config_live_share_urgent(void) { return SDL_GetAtomicInt(&live_share_urgent); }
+int config_live_share_deviant(void) { return SDL_GetAtomicInt(&live_share_deviant); }
 // [Keybinds] rows a mod set for now (mod_bind_set): its keys, over the settings' while set
 static SDL_AtomicInt mod_binds[BINDS][BIND_KEYS], mod_bind_set[BINDS];
 void config_mod_bind(int bind, const int keys[BIND_KEYS]) {
@@ -361,7 +395,7 @@ bool config_validate(const Config *c, char *error, size_t size) {
         for (int j = 0; j < i; j++)
             if (c->hp.quest[j].quest == c->hp.quest[i].quest) return fail(error, size, "Duplicate quest ID.");
         for (int j = 0; j < 4; j++)
-            if (!factor_valid(c->hp.quest[i].scale[j])) return fail(error, size, "Quest HP factors must be 0.05-20.");
+            if (!factor_valid(c->hp.quest[i].scale[j])) return fail(error, size, "Quest HP factors must be 0.5-10.");
     }
     if (size) *error = 0;
     return true;

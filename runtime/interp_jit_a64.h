@@ -196,7 +196,8 @@ static void exit_direct(J *j, uint32_t target, int link, uint32_t pc) {
     for (int i = 0; i < n; i++) here(e, to_stub[i]);
     here(e, site);
     mov_w(e, 0, target);
-    if (link) st_field(j, JO_LINK, 1), st_field(j, JO_RETPC, pc + 4);
+    if (link) st_field(j, JO_LINK, 1);
+    st_field(j, JO_RETPC, pc + 4);  // (a jump's too: the run loop tells a loop to the entry from a tail call by it)
     mov_w(e, 1, (uint32_t)(site - j->t->base));
     exit_jmp(j);
 }

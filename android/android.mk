@@ -30,7 +30,8 @@ EXE       := $(B)/lib/$(ABI)/libmain.so
 GAMELIB   := $(B)/lib/$(ABI)/libmhgugame.so
 UPDATER   :=
 OSFLAGS   :=
-GENFLAGS  += -fPIC
+# (GENFLAGS is in GAMELIB_ID: libmain.so and libmhgugame.so change together)
+GENFLAGS  := $(GENFLAGS) -fPIC
 RT_SRC    += runtime/platform/linux.c
 # (the main Makefile's GLIBC_CHECK is Linux's; nothing to check against bionic)
 

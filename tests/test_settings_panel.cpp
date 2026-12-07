@@ -2,6 +2,7 @@
 #include "settings_panel.h"
 #include "config.h"
 #include "app_actions.h"
+#include "actions.h"
 #include "overlay.h"
 #include "modorder.h"
 #include "net/net.h"
@@ -30,6 +31,7 @@ extern "C" bool ui_action_failed(void) { return false; }
 extern "C" int host_input_last_device(void) { return 0; }
 extern "C" int host_input_sw_sources(int, int, int *, int) { return 0; }
 extern "C" int host_input_held(int *, int) { return 0; }
+extern "C" int host_input_controllers(HostPad *, int) { return 0; }
 extern "C" bool input_view_dash_zr(void) { return false; }
 extern "C" void input_view_apply(void) {}  // (the game side of the action layer: nothing to hook here)
 static int import_requested;
@@ -138,6 +140,18 @@ static void down(int n = 1) {
         press(ImGuiKey_GamepadDpadDown);
 }
 static void tab() { press(ImGuiKey_GamepadR1); }
+// Down until a row has the focus, or across tabs (R1, or L1 backwards) until one does: the rows and tabs between
+// come and go as settings are added, so walks that only count rows go through these
+static void down_to(const char *name) {
+    for (int i = 0; i < 60 && ImGui::GetCurrentContext()->NavId != id(name); i++)
+        down();
+    selected(name);
+}
+static void tab_to(const char *name, ImGuiKey key = ImGuiKey_GamepadR1) {
+    for (int i = 0; i < 16 && ImGui::GetCurrentContext()->NavId != id(name); i++)
+        press(key);
+    selected(name);
+}
 static void back() { press(ImGuiKey_GamepadFaceRight); }
 static void confirm() { press(ImGuiKey_GamepadFaceDown); }
 int main() {
@@ -176,6 +190,50 @@ int main() {
     config_store_loaded(&baseline);
     config_runtime_init(&baseline);
 
+    // Issue #479: a Menus binding chosen while ManageMenus is off must turn it on, and save that way
+    {
+        const char *ini = "obj/settings-test/panel-479.ini";
+        const char *saved = "obj/settings-test/panel-settings.ini";
+        {
+            std::ofstream f(ini, std::ios::binary);
+            f << "[Actions]\nEnable=1\nManageMenus=0\n";
+        }
+        remove(saved);
+        act_init(ini);
+        remove(ini);
+        idle();
+        tab(); tab();  // Display -> Graphics & Audio -> Controls
+        down_to("actions");
+        confirm();
+        selected("act.enable");
+        press(ImGuiKey_GamepadR1);
+        press(ImGuiKey_GamepadR1);  // Hunt -> Town -> Menus
+        down_to("act.MenuConfirm");
+        confirm();
+        selected("choice.0");  // Set
+        confirm();
+        assert(settings_panel_pad_capture());
+        settings_panel_pad(ACT_PAD + SDL_GAMEPAD_BUTTON_EAST);
+        idle();
+        back();  // Actions -> Main
+        selected("actions");
+        press(ImGuiKey_GamepadFaceUp);  // Y saves
+        ActProfile p;
+        assert(act_load(saved, &p));
+        assert(p.enable && p.menus);
+        assert(p.dev[0].base[ACT_MENU_CONFIRM].set &&
+               p.dev[0].base[ACT_MENU_CONFIRM].alt[0].code[0] == ACT_PAD + SDL_GAMEPAD_BUTTON_EAST);
+        remove(saved);
+        opened = false;
+        frame();
+        config_store_loaded(&baseline);
+        config_runtime_init(&baseline);
+        act_init(nullptr);  // back to the defaults for the tests below
+        opened = true;
+        idle();
+        tab_to("display.mode", ImGuiKey_GamepadL1);  // the page the tests below start from
+    }
+
     idle();
     selected("display.mode");
     // A click outside the menu unfocuses every window; the menu takes its focus back (it used to assert in SetNavID)
@@ -209,9 +267,9 @@ int main() {
     io.AddKeyEvent(ImGuiKey_GamepadR1, true);
     idle(35);
     selected("volume");  // (Audio first)
-    down(4 + BATTERY_ROW);  // (mutebg, audio.output, show.fps, [show.battery,] fps)
-    selected("fps");
     io.AddKeyEvent(ImGuiKey_GamepadR1, false);
+    idle();
+    down_to("fps");
     idle();
     // The frame rate: Confirm lists the common ones, left / right go a frame at a time
     confirm();
@@ -226,8 +284,7 @@ int main() {
     confirm();
     assert(config_editable().fps == 91);
     press(ImGuiKey_Home);
-    down(4 + BATTERY_ROW);
-    selected("fps");
+    down_to("fps");
     confirm();
     selected("choice.2");  // (91 is none of them: the one below)
     press(ImGuiKey_GamepadDpadUp);
@@ -237,18 +294,17 @@ int main() {
     confirm();
     assert(config_editable().fps == 60);
     press(ImGuiKey_Home);
-    down(4 + BATTERY_ROW);
+    down_to("fps");
     confirm();
     selected("choice.1");
     back();  // (Back closes the dropdown, nothing changed)
     selected("fps");
     assert(!settings_panel_dirty() && opened);
     tab();
-    selected("face");
+    selected("controller");
     // The Keybinds submenu: a key chosen for B, then a mouse button as its second; the recomp's own keys refused
     press(ImGuiKey_Home);
-    down(10);  // (background, keyboard prompts, combo, mouse, vertical, invert, smoothing, capture, mouse in menus, keybinds)
-    selected("keybinds");
+    down_to("keybinds");
     confirm();
     selected("bind.0");  // (past the section's title)
     down(6);             // (past the Buttons title)
@@ -300,7 +356,7 @@ int main() {
     assert(config_live_bind(BIND_B, 0) == SDL_SCANCODE_G && config_live_bind(BIND_B, 1) == KEY_MOUSE + SDL_BUTTON_MIDDLE);
     assert(config_live_bind(BIND_X, 0) == KEY_MOUSE + SDL_BUTTON_X1);
     press(ImGuiKey_Home);
-    down(10);  // (keybinds)
+    down_to("keybinds");
     confirm();
     press(ImGuiKey_End);
     press(ImGuiKey_GamepadDpadUp);
@@ -341,14 +397,80 @@ int main() {
     tab();
     selected("port");
     press(ImGuiKey_GamepadL1);
-    selected("face");
+    selected("controller");
+    // The Forge menu's key (Keybinds; [Controls] ForgeMenuKey): Insert by default, the recomp's own keys refused, the
+    // key chosen live once saved, Reset keybinds gives Insert back
+    assert(config_live_forge_key() == SDL_SCANCODE_INSERT);
+    down_to("keybinds");
+    confirm();
+    down_to("forge.key");
+    confirm();
+    selected("capture.cancel");
+    assert(settings_panel_key(SDL_SCANCODE_F12));
+    idle();
+    selected("capture.cancel");  // (refused: still choosing)
+    assert(settings_panel_key(SDL_SCANCODE_HOME));
+    idle();
+    selected("forge.key");
+    back();
+    selected("keybinds");
+    press(ImGuiKey_End);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("save");
+    confirm();
+    assert(config_live_forge_key() == SDL_SCANCODE_HOME);
+    press(ImGuiKey_Home);
+    down_to("keybinds");
+    confirm();
+    down_to("bind.reset");
+    confirm();
+    back();
+    selected("keybinds");
+    press(ImGuiKey_End);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("save");
+    confirm();
+    assert(config_live_forge_key() == SDL_SCANCODE_INSERT && !settings_panel_dirty());
+    press(ImGuiKey_Home);
+    selected("controller");
     tab();
     tab();
     selected("code.join");  // (the Friends tab: Session code is disabled without a hub)
     tab();
     selected("sync");  // (the Hub heading first)
-    down(5);  // (lag compensation, village quests, urgent quests, hold A, then the HP heading is passed)
+    down_to("rewards.hold");
+    // The HP presets: two buttons on one line; left / right go between them, up / down treat the line as one row
+    down();
+    selected("hp.preset.1");  // (the HP heading passed)
+    press(ImGuiKey_GamepadDpadRight);
+    selected("hp.preset.2");
+    down();
     selected("hp.0");
+    press(ImGuiKey_GamepadDpadUp);
+    selected("hp.preset.1");  // (up onto the line: its left button)
+    down();
+    selected("hp.0");  // (down from the left button: past the right one)
+    press(ImGuiKey_GamepadDpadUp);
+    press(ImGuiKey_GamepadDpadRight);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("rewards.hold");  // (up from the right button: past the left one)
+    down();
+    press(ImGuiKey_GamepadDpadRight);
+    assert(!settings_panel_dirty());
+    confirm();  // Rebalanced
+    selected("hp.preset.2");
+    assert(settings_panel_dirty());
+    press(ImGuiKey_GamepadFaceUp);  // (Y saves)
+    {
+        Config e = config_editable();
+        assert(e.hp.scale[0] == .74f && e.hp.scale[1] == 1.f && e.hp.scale[2] == 1.26f && e.hp.scale[3] == 1.48f);
+    }
+    press(ImGuiKey_Home);
+    down_to("hp.preset.1");
+    confirm();  // Original
+    press(ImGuiKey_GamepadFaceUp);
+    for (float v : config_editable().hp.scale)
+        assert(v == 1.f);
     tab();
     selected("mod.Aaa");
     // The Mods tab: the conflict scan runs on another thread; Aaa and Bbb both replace a.bin
@@ -600,16 +722,17 @@ int main() {
     assert(!strcmp(config_editable().save_location, "/games/MHGU saves"));
     { Config saved = config_editable(); assert(config_restart_required(&saved)); }
     press(ImGuiKey_Home);
-    down(11);
-    selected("save.location.reset");
+    down_to("save.location.reset");
     confirm();
     press(ImGuiKey_End);
     press(ImGuiKey_GamepadDpadUp);
     confirm();
     assert(!config_editable().save_location[0]);
     press(ImGuiKey_Home);
-    down(11);  // (Use the default folder: disabled again, skipped)
-    selected("restart");
+    down_to("save.location.pick");
+    down();
+    selected("backups");  // (Use the default folder: disabled again, skipped)
+    down_to("restart");
     confirm();
     selected("dialog.cancel");
     back();
@@ -633,13 +756,8 @@ int main() {
     assert(w->Size.x <= io.DisplaySize.x);
     assert(w->ContentSize.x <= w->InnerRect.GetWidth() + 1);
     float top = w->Pos.y;
-    press(ImGuiKey_GamepadL1);
-    press(ImGuiKey_GamepadL1);
-    press(ImGuiKey_GamepadL1);  // (Cheats, Mods, Misc)
-    selected("sync");  // (the Hub heading first)
-    down(5);  // (lag compensation, village quests, urgent quests, hold A, then the HP heading is passed)
-    selected("hp.0");
-    down(5);
+    tab_to("sync", ImGuiKey_GamepadL1);  // (Misc: the Hub heading first)
+    down_to("hp.advanced");
     confirm();
     idle();
     assert(w->Pos.y == top);
@@ -670,15 +788,13 @@ int main() {
     assert(w->Size.x <= 640);
     assert(w->Size.y <= 480);
     assert(w->ContentSize.x <= w->InnerRect.GetWidth() + 1);
-    press(ImGuiKey_GamepadL1);
-    press(ImGuiKey_GamepadL1);
-    press(ImGuiKey_GamepadL1);
-    press(ImGuiKey_GamepadL1);  // (Friends, Network, Controls, Graphics & Audio)
-    selected("volume");
-    down(15 + BATTERY_ROW);  // (mutebg, audio.output, show.fps, [show.battery,] fps, vsync, prewarm, msaa, fxaa, fxaamode, drawdist, aniso, smooth, kerning, boldtext, fsr)
-    selected("fsr");
+    tab_to("volume", ImGuiKey_GamepadL1);  // (Graphics & Audio)
+    down_to("fsr");
     confirm();
     assert(settings_panel_dirty());
+    down();
+    selected("fsr.method");
+    press(ImGuiKey_GamepadDpadRight);  // FSR 3.1 -> SGSR 2
     down();
     selected("fsr.quality");
     press(ImGuiKey_GamepadDpadRight);
@@ -687,6 +803,7 @@ int main() {
     selected("save");
     confirm();
     assert(config_editable().fsr == 1);
+    assert(config_editable().upscaler_method == UPSCALER_SGSR2);
     assert(config_editable().fsr_quality == FSR_QUALITY);
     Config fsr_saved = config_editable();
     assert(config_restart_required(&fsr_saved));

@@ -483,6 +483,7 @@ static bool pt_init(void) {
     int n = plat_written_pages((uint64_t)(uintptr_t)G2H(HEAP_BASE), PT_PAGE, &one, 1, &pg);
     pt_state = n >= 0 && pg == PT_PAGE;
     if (!pt_state) { LOG("[vk] no page write tracking (%d): textures are checked by hashing\n", n); return false; }
+    LOG("[vk] page write tracking on (%s): textures and buffers are checked by the pages written\n", plat_write_watch_mode());
     pt_gen = calloc(HEAP_MAX / PT_PAGE, sizeof *pt_gen);
     pt_gen[0] = ++pt_cur;
     return true;
@@ -569,7 +570,21 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (t->flags & 0x10) b->dynamic = true;
     if (full_hash_budget_frame != frame + 1) { full_hash_budget_frame = frame + 1; full_hash_budget = 4 << 20; }
     const uint8_t *mem = (const uint8_t *)G2H((uint32_t)t->addr);
-    bool full = b->dynamic || !b->uploaded;
+    // MHGU_WW_VERIFY=1 (tests of the page write tracking): every texture hashed in full, and one the tracking calls
+    // unchanged whose data changed anyway is logged as a missed write (and uploaded)
+    static int verify = -1;
+    if (verify < 0) verify = getenv("MHGU_WW_VERIFY") != NULL;
+    static uint64_t vf_t0, vf_missed, vf_checked;
+    if (verify) {
+        uint64_t tn = plat_now_ns();
+        if (!vf_t0) vf_t0 = tn;
+        if (tn - vf_t0 > 2000000000ull) {
+            LOG("[ww] 2s: %llu unchanged textures verified, %llu missed writes, %llu write faults so far\n",
+                (unsigned long long)vf_checked, (unsigned long long)vf_missed, (unsigned long long)plat_write_watch_faults());
+            vf_t0 = tn, vf_checked = 0;
+        }
+    }
+    bool full = b->dynamic || !b->uploaded || verify;
     bool periodic = frame - b->full_frame >= 120 && full_hash_budget >= total;  // (safety net: a full hash now and then)
     if (!full && periodic) { full = true; full_hash_budget -= total; }
     // page write tracking: texture memory the CPU hasn't written since the last check is not hashed at all
@@ -577,7 +592,14 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     int ch = vk_pages_changed(t->addr, total, b->wgen, &now);
     if (ch >= 0) {
         b->wgen = now;
-        if (!ch && b->uploaded && !periodic) return;
+        if (!ch && b->uploaded && !periodic) {
+            if (!verify) return;
+            vf_checked++;
+            if (hash_full(mem, total) == b->data_hash) return;
+            if (vf_missed++ < 20)
+                LOG("[ww] missed write: texture at %08llx (%llu bytes) changed with no page written\n",
+                    (unsigned long long)t->addr, (unsigned long long)total);
+        }
     }
     if (!full) {
         uint64_t sh = fnv_sample(mem, total);

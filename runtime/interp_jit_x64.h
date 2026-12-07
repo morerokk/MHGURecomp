@@ -183,7 +183,8 @@ static void exit_direct(J *j, uint32_t target, int link, uint32_t pc) {
     for (int i = 0; i < n; i++) here32(e, to_stub[i]);
     here32(e, site);
     mov_ri_keep(e, RAX, target);
-    if (link) mov_mi(e, FL(JO_LINK), 1), mov_mi(e, FL(JO_RETPC), pc + 4);
+    if (link) mov_mi(e, FL(JO_LINK), 1);
+    mov_mi(e, FL(JO_RETPC), pc + 4);  // (a jump's too: the run loop tells a loop to the entry from a tail call by it)
     mov_ri_keep(e, RDX, (uint32_t)(site - j->t->base));
     exit_jmp(j);
 }

@@ -76,6 +76,12 @@ void kernel_signal(KObject *o) {
 }
 
 // ------------------------------------------------------------------ time
+static uint64_t uptime_base;  // (set as the main thread is made: before the game's own code runs)
+double rt_uptime(void) {
+    uint64_t now = plat_now_ns(), b = __atomic_load_n(&uptime_base, __ATOMIC_RELAXED);
+    return b ? (double)(now - b) / 1e9 : 0;
+}
+
 uint64_t rt_ticks(void) {  // 19.2 MHz system tick
     uint64_t ns = pause_clock_ns();  // (stopped while paused: runtime/pause.h. ns * 12 / 625 without a 128-bit division: called all the time)
     return ns / 625 * 12 + ns % 625 * 12 / 625;
@@ -235,6 +241,7 @@ static void thread_start(KThread *t) {
 }
 
 KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio) {
+    __atomic_store_n(&uptime_base, plat_now_ns(), __ATOMIC_RELAXED);
     stack_size = (stack_size + 0xFFFF) & ~0xFFFFu;
     uint32_t stack = STACK_BASE + STACK_SIZE - stack_size;
     region_add(stack, stack_size, 0xB, 3);
@@ -483,8 +490,7 @@ out:
 
 // ------------------------------------------------------------------ SVC dispatch
 static void debug_string(uint32_t p, uint32_t len) {
-    fprintf(stderr, "[guest] %.*s", (int)len, gstr(p));
-    if (len && gstr(p)[len - 1] != '\n') fputc('\n', stderr);
+    LOG("[guest] %.*s%s", (int)len, gstr(p), len && gstr(p)[len - 1] != '\n' ? "\n" : "");
 }
 
 static uint64_t get_info(uint32_t id0, uint32_t handle, uint64_t id1, uint32_t *res) {
@@ -616,7 +622,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         r[0] = R_OK_;
         r[1] = 0;
         break;
-    case 0x07: kernel_log_guest_stack("ExitProcess (the game quit)", c); exit(0);
+    case 0x07: kernel_log_guest_stack("ExitProcess (the game quit)", c); rt_exit(EXIT_NORMAL);
     case 0x08: {  // CreateThread(prio r0, entry r1, arg r2, stack_top r3, core r4) -> r1 handle
         KThread *t = thread_new(r[1], r[2], r[3], (int)r[0], (int)r[4]);
         t->handle = kernel_new_handle(&t->obj);
@@ -754,6 +760,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     }
     case 0x26:  // Break(reason, info, size)
         if (r[0] & 0x80000000u) { LOG("[kernel] Break notification %x\n", r[0]); r[0] = R_OK_; break; }
+        rt_blame(rt_blame_guest(pc, EXIT_CRASH_GAME));  // (the code that gave up: the game, or a mod's)
         FATAL("svcBreak(reason=%x, info=%x, size=%x) at %x\n", r[0], r[1], r[2], pc);
     case 0x27: debug_string(r[0], r[1]); r[0] = R_OK_; break;
     case 0x29: {  // GetInfo(id1 lo r0, id0 r1, handle r2, id1 hi r3) -> r1:r2

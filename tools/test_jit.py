@@ -64,7 +64,7 @@ def main():
     print(f'{len(words)} instruction words, {min(args.prog, 2 * len(starts))} whole runs', file=sys.stderr)
 
     rt = os.path.join(ROOT, 'runtime')
-    srcs = [os.path.join(HERE, 'test_jit.c')] + [os.path.join(rt, f) for f in ('interp.c', 'jit_mem.c', 'neon.c', 'simd_int.c')]
+    srcs = [os.path.join(HERE, 'test_jit.c')] + [os.path.join(rt, f) for f in ('interp.c', 'jit_mem.c', 'neon.c', 'simd_int.c', 'log.c')]
     linux = bool(args.wsl) or os.name != 'nt'
     conv = wslpath if args.wsl else (lambda p: p)
     exe = (work + '/test_jit' if not args.wsl else '/tmp/mhgu_test_jit') + ('.exe' if os.name == 'nt' and not args.wsl else '')
@@ -78,7 +78,7 @@ def main():
         cc = ['clang', '-march=armv8-a', '-fsigned-char']
         run = [exe]
     else:
-        cc = ['clang'] if sys.platform == 'darwin' and os.uname().machine == 'arm64' else ['clang', '-march=x86-64-v3']  # (native on Apple Silicon)
+        cc = ['clang'] if sys.platform == 'darwin' and os.uname().machine == 'arm64' else ['clang', '-march=x86-64-v2']  # (native on Apple Silicon)
         run = [exe]
     build = cc + ['-O1', '-w', '-I' + conv(rt), '-o', exe] + [conv(s) for s in srcs] + ([] if os.name == 'nt' and not args.wsl else ['-lpthread', '-lm'])
     steps = ' '.join(build) + ' && ' + ' '.join(run) + ' words ' + conv(os.path.join(work, 'words.txt'))

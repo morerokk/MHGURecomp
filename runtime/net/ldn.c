@@ -3680,9 +3680,16 @@ HLE_FUNC("_ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfi
 
 HLE_FUNC("_ZN2nn3ldn10DisconnectEv", ldn_disconnect) { NTRACE(); LDN_CALL();
     if (L.state != ST_STATION_CONNECTED && L.state != ST_ERROR) { RET(R_INVALID_STATE); return; }
-    if (L.state == ST_STATION_CONNECTED && !L.ryu && !L.room)  // (a menu choice, or Pia's connection check: "Connection lost")
-        LOG("[ldn] the game ended its connection to the host: its last game packet sent %.1f s ago, received %.1f s ago\n",
-            gap_since(&gap_tx), gap_since(&gap_rx[0]));
+    if (L.state == ST_STATION_CONNECTED && !L.ryu && !L.room) {  // (a menu choice, or Pia's connection check: "Connection lost")
+        // (the game's code that decided: a menu, a failed quest start... the network library's own frames take the
+        // first 4 KB of the stack, so the next 4 KB too)
+        char callers[160], outer[160];
+        kernel_game_callers(c->r[13], callers, sizeof callers);
+        kernel_game_callers(c->r[13] + 0x1000, outer, sizeof outer);
+        LOG("[ldn] the game ended its connection to the host: its last game packet sent %.1f s ago, received %.1f s ago "
+            "(%.1f s; thread %x, lr %x, game callers%s | further up%s)\n", gap_since(&gap_tx), gap_since(&gap_rx[0]),
+            rt_uptime(), kernel_current_thread_handle(), c->r[14], callers[0] ? callers : " ?", outer[0] ? outer : " ?");
+    }
     if (L.ryu) ryu_stop();
     else if (L.room) room_stop();
     else station_leave();

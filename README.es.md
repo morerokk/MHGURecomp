@@ -66,7 +66,7 @@ para el renderizado.
     - SteamOS 3.7
     - Arch
     - Fedora 40
-- CPU: cualquier CPU de 2014 o posterior (necesita AVX2)
+- CPU: cualquier CPU de 2009 o posterior (necesita SSE4.2: Intel Core i3/i5/i7 de 1.ª generación o posterior, AMD FX o Ryzen o posterior)
 - GPU: cualquier GPU de 2016 o posterior (necesita Vulkan 1.2), con al menos 1 GB de VRAM
 - RAM: 4 GB
 - Android (experimental): un dispositivo ARM de 64 bits con Android 10 o más reciente, Vulkan 1.1 y un mando. Consulta [Android](#android).
@@ -304,8 +304,8 @@ Detalles: [docs/SETTINGS_UI.md](docs/SETTINGS_UI.md).
   ubicar sus ventanas)
 - `[Anti-aliasing]`: `MSAA` (Off / 2x / 4x / 8x), `FXAA` (On / Off), `FXAAMode` (Original / 3_11: FXAA 3.11 en lugar
   del FXAA de GU, texturas más nítidas; Original por defecto)
-- `[Upscaler]`: `FSR` (Off / On, Off por defecto), `FSRQuality` (NativeAA / Quality / Balanced / Performance /
-  UltraPerformance), `Sharpness`. FSR sustituye a MSAA y FXAA mientras está activado. Detalles: `docs/FSR-PORT.md`
+- `[Upscaler]`: `FSR` (Off / On, Off por defecto), `Method` (FSR3 / SGSR2, FSR3 por defecto), `FSRQuality` (NativeAA / Quality / Balanced / Performance /
+  UltraPerformance), `Sharpness`. FSR sustituye a MSAA y FXAA mientras está activado. Detalles: `docs/FSR-PORT.md`, `docs/SGSR2-PORT.md`
 - `[Graphics]`: `DrawDistance` (hasta qué distancia se dibuja a la gente en las aldeas y las Salas: 1 = la del juego,
   2 = el doble, 0.5 = la mitad, 0 = sin límite; hasta 10)
 - `[HDR]`: `HDR` (Off / On, Off por defecto: salida HDR10 o scRGB nativa en una pantalla HDR, un port del mod HDR de
@@ -331,14 +331,16 @@ Detalles: [docs/SETTINGS_UI.md](docs/SETTINGS_UI.md).
 - `[Multiplayer]`: `Port`, `Join` (direcciones de anfitriones fuera de tu LAN), `Server` (servidor de salas por
   internet: vacío = el predeterminado, `Off` = ninguno, o `host[:puerto]`), `Key` (clave de emparejamiento: solo los
   jugadores con la misma clave ven las salas de los demás; vacío = públicas), `SyncSmallMonsters`, `ShareUrgentCredit` (On por defecto: una misión Urgente que publicó otra persona
-  también cuenta para ti al completarla, si la tienes desbloqueada)
+  también cuenta para ti al completarla, si la tienes desbloqueada), `ShareDeviantCredit` (On por defecto: lo mismo
+  para las misiones de permiso especial, así se te desbloquea también el siguiente nivel)
 - `[Monster HP]`: factores de vida de los monstruos y de sus partes (retrocesos, roturas, cortes) para 1 a 4 cazadores en las misiones de la Sala, y excepciones por misión (por
   defecto: todos 1, como el juego original)
 - `[Village Quests]`: `VillageQuestsInHub` (On por defecto), `HubHP` (1.5 por defecto: las misiones de la Aldea
   publicadas en la Sala multiplican primero la vida de sus monstruos y de sus partes por este valor y luego por el factor de
   `[Monster HP]`)
 - `[Quest Rewards]`: `HoldASend` (On por defecto: al final de una misión, mantén A en la pantalla Enviar a la caja de objetos
-  de la caja de recompensas para enviar los objetos a la caja uno tras otro)
+  de la caja de recompensas para enviar los objetos a la caja uno tras otro; lo mismo en las cajas del comerciante
+  Felyne y de los Cazadores Miaunstruo)
 - `[Discord]`: `RichPresence` (On por defecto: tu perfil de Discord muestra dónde estás, los monstruos que cazas y el
   mapa, y cuántos hay en tu sala o misión; Discord tiene que estar abierto en el mismo ordenador), `ShowHunter` (On
   por defecto: también el nombre de tu cazador, su RC y su tipo de arma)
@@ -475,8 +477,10 @@ juego al iniciarlo.
   registro indica qué se parcheó y qué se cargó (líneas `[mods]`).
 - Se cargan los plugins de Forge (`.nro` en `romfs\nativeNX\plugins\`). El cargador propio de Forge (el
   `exefs\subsdk9` que incluyen Forge y los mods con plugins de Forge) no hace falta y se ignora: el port ejecuta los
-  plugins él mismo. El menú de Forge con los ajustes de los plugins se abre con Insert (o la tecla del `config.ini`
-  de Forge, si un mod incluye los archivos de Forge, que también puede fijar `[log] level`) o, solo con mando, con
+  plugins él mismo. El menú de Forge con los ajustes de los plugins se abre con Insert, o con la tecla puesta como
+  **Menú de Forge** en Controles, Asignación de teclas (`[Controls] ForgeMenuKey`; el 0 del teclado numérico con Bloq
+  Num desactivado cuenta como Insert; el `config.ini` propio de Forge, si un mod lo incluye, aún puede fijar
+  `[log] level`) o, solo con mando, con
   **Abrir el menú de Forge** al final de la pestaña Mods de las opciones; usa el ratón, el teclado o el mando en él.
   Con mando, el botón que cancela en los menús del juego (cuando no queda nada que cancelar en la ventana de Forge) o
   Start + Back lo cierra. Mientras está abierto, el juego no recibe la entrada del mando. Las posiciones de las ventanas se
@@ -507,6 +511,11 @@ No son mods ni plugins de Forge, y **se ejecutan con los mismos permisos que el 
 confianza**. No se carga nada si no lo pides: pon la carpeta del módulo en `engine_modules\` y añade el nombre de su carpeta en
 una línea propia de `engine_modules\enabled.txt`. `log.txt` indica los que se han cargado. Detalles para quienes los programan:
 [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
+
+Para quienes crean mods: los mods del juego deberían ser siempre plugins de Forge (o mods de datos), no módulos del motor. Forge
+ya puede hacer casi cualquier cosa con el juego, y sus plugins también funcionan en una Switch y en emuladores. Los módulos del
+motor son para lo que solo tiene sentido en el port, como otro escalador o la integración con los amigos de Steam
+([más](docs/ENGINE-MODULES.md#use-forge-for-game-mods)).
 
 ## Trucos
 
@@ -591,7 +600,8 @@ Objetivos y opciones útiles:
 
 - `make test-lift`: comprueba el recompilador contra el emulador de CPU Unicorn con miles de instrucciones del juego.
 - `make clean`: borra los archivos compilados (`obj\` y los programas de `build\`). Conserva `build\data`.
-- `GENARCH=-march=x86-64-v2`: compila el código del juego sin AVX2, para CPU más antiguas. Sin probar.
+- `GENARCH=-march=x86-64-v3`: compila el código del juego con AVX2 + FMA (Haswell o posterior) en lugar del SSE4.2
+  por defecto (`-march=x86-64-v2`). En las pruebas hasta ahora no es más rápido de forma apreciable.
 - `FFMPEG=system`: enlaza las bibliotecas de FFmpeg del sistema en lugar de compilarlas (ver más abajo).
 - Linux: `SDL3=system`, `SHADERC=system`: enlaza el SDL3 / shaderc del sistema en lugar de compilarlos (ver Linux).
 

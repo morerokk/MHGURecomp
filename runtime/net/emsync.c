@@ -557,8 +557,9 @@ void emsync_tick(void) {
     int state = !g_shared ? 0 : g_master ? 1 : other_claim ? 2 : 0;
     if (state != was || ENV("MHGU_LOG_EMSYNC")) {
         if (state != was)
-            LOG("[emsync] slot %d, area %d, %d player(s) here: small monsters %s\n", me, area, here,
-                state == 0 ? "local (as the game does)" : state == 1 ? "run here, sent to the others" : "follow their owner");
+            LOG("[emsync] slot %d, area %d, %d player(s) here: small monsters %s (%.1f s)\n", me, area, here,
+                state == 0 ? "local (as the game does)" : state == 1 ? "run here, sent to the others" : "follow their owner",
+                rt_uptime());
         was = state;
     }
     for (int k = 0; k < 10; k++) {

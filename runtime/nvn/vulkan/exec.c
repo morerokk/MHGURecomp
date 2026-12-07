@@ -1041,6 +1041,12 @@ void vk_framebuffers_forget_view(VkImageView v) {
 
 // ================================================================== passes
 static VkFormat pass_color[8], pass_depth;
+// PipeRec / ListRec .pad: a pipeline only HDR draws (hdr.c), recorded so a pipeline list can leave it out without HDR:
+// PL_HDR: a target HDR made RGBA16F, or a pass's HDR variant; PL_SCENE: one such target is a scene target (RGBA16F
+// only with [HDR] UnclampedScene)
+#define PL_HDR 1u
+#define PL_SCENE 2u
+static uint32_t pass_hdr;  // (begin_pass) PL_* of the pass's targets
 static bool pass_d24_as_float;  // the depth attachment is a DEPTH24_STENCIL8 made as D32S8 (polygon offsets in D24 steps)
 static uint32_t pass_ncolor, pass_samples = 1, pass_w, pass_h;
 static bool ui_relax_scissor;  // the draw being set up moved a HUD piece out from under the game's scissor
@@ -1964,12 +1970,15 @@ static void begin_pass(void) {
     pass_samples = 1;
     pass_sx = pass_sy = 1.0f;
     bool fsr_standin = false;
+    pass_hdr = 0;
     for (int i = 0; i < st.rt.ncolor; i++) {
         NvnTexture *t = st.rt.color[i];
         pass_color[i] = VK_FORMAT_UNDEFINED;
         if (!t) continue;
         // (the game's own target: FSR 3 / 4 take no RGBA16 UNORM. HDR: the post chain and the scene as RGBA16F, hdr.c)
         vk_rt_widen(t, vk_fsr_input(t) ? WIDE_NONE : vk_hdr_rt_float(t) ? WIDE_FLOAT16 : vk_wide_rt_on() ? WIDE_UNORM16 : WIDE_NONE);
+        if (t->backend && ((TexBackend *)t->backend)->wide == WIDE_FLOAT16)
+            pass_hdr |= vk_hdr_post_target(t) ? PL_HDR : PL_HDR | PL_SCENE;
         if (g_fsr_on) {  // FSR: from the start of the HUD on, an output-size stand-in (fsr.c)
             NvnTexture *s = vk_fsr_map(t, false);
             if (s != t) pass_sx = (float)s->width / (float)t->width, pass_sy = (float)s->height / (float)t->height, t = s, fsr_standin = true;
@@ -2562,6 +2571,7 @@ typedef struct {
     uint64_t wk;            // its translated sources' hash: the warm-up's key (warmed.bin; 0: not translated)
     long src_off;           // program cache: where its sources are in programs.src (when src_saved)
     uint32_t vlen, flen;
+    uint64_t shash;         // program cache: hash of those sources (load_program checks them)
     bool src_saved;
     bool wanted;            // (under ready_lock) a draw needs it: a prewarm build goes on to make its modules
     struct Pipe *prewarm;   // pipelines of earlier runs to build once this is (pipeline cache)
@@ -2735,6 +2745,7 @@ typedef struct {
     uint64_t src_off;   // its sources in programs.src: vlen + flen bytes there
     uint32_t vlen, flen;
     uint64_t wk;        // (Prog's)
+    uint64_t shash;     // src_hash of them
 } ProgRec;
 #define PROGREC_MAGIC 0x31475250u  // "PRG1"
 #define PROGCACHE_PATH "cache/programs.bin"
@@ -2743,6 +2754,15 @@ static FILE *progcache_f, *progsrc_f;
 static bool progcache_on;
 typedef struct { char magic[8]; uint64_t stamp; } CacheHeader;
 #define CACHE_FORMAT 2  // bump when what a programs.bin / pipelines.bin record means changes here (ProgRec, PipeKey)
+// Another game started from this folder holds cache/lock: this one reads the caches and adds nothing to them (two
+// writers appending at once spliced programs into each other's sources in programs.src: a player's sky went white).
+static bool cache_readonly;
+
+static uint64_t src_hash(const char *vs, uint32_t vlen, const char *fs, uint32_t flen) {
+    uint64_t h = hash_words(0x6a09e667f3bcc909ull ^ vlen, vs, vlen);
+    h = hash_words(h ^ flen, fs, flen);
+    return h ? h : 1;
+}
 static void pipecache_init(const CacheHeader *hdr);
 static void warmed_init(void);
 static bool prebuild_on(void);
@@ -2804,6 +2824,8 @@ static FILE *progcache_rf;  // reads dormant programs' sources back from program
 static pthread_mutex_t progcache_rlock = PTHREAD_MUTEX_INITIALIZER;
 
 // A dormant program's sources, read back from programs.bin, then built (its SPIR-V is in cache/spirv: file reads).
+// Sources that don't match their hash (damaged: see cache_readonly; a disk error) are translated again from the game's
+// code, when it is still where the record says (code_hash), and the new record replaces the damaged one next run.
 static void load_program(void *arg) {
     Prog *p = arg;
     char *vs = malloc(p->vlen + 1), *fs = malloc(p->flen + 1);
@@ -2811,6 +2833,21 @@ static void load_program(void *arg) {
     bool ok = progcache_rf && !fseek(progcache_rf, p->src_off, SEEK_SET) && fread(vs, 1, p->vlen, progcache_rf) == p->vlen &&
               fread(fs, 1, p->flen, progcache_rf) == p->flen;
     pthread_mutex_unlock(&progcache_rlock);
+    if (ok && src_hash(vs, p->vlen, fs, p->flen) != p->shash) {
+        ok = false;
+        bool again = code_hash(p->code[0], p->cmax[0], 0) == p->chash[0] && code_hash(p->code[1], p->cmax[1], 1) == p->chash[1];
+        static _Atomic int nlog;
+        if (atomic_fetch_add(&nlog, 1) < 10)
+            LOG("[shader] program cache: program %016llx's sources in programs.src are damaged: %s\n", (unsigned long long)p->ck,
+                again ? "translated again" : "its code moved, not drawn");
+        if (again) {
+            free(vs);
+            free(fs);
+            p->src_saved = false;
+            run_translate(translate_program, p);  // (translate_core gives it new vi / fi; the record's are left behind)
+            return;
+        }
+    }
     if (!ok) { free(vs); free(fs); set_state(&p->state, 2, p->t_req); prewarm_pipelines(p); return; }
     vs[p->vlen] = fs[p->flen] = 0;
     p->vi->msl = vs;
@@ -2832,10 +2869,12 @@ static void progcache_open(void) {
     hdr.stamp = hash_words(hdr.stamp, (uint64_t[]){(uint64_t)es.st_size, (uint64_t)es.st_mtime}, 16);
 #endif
     mkdir("cache", 0755);
+    cache_readonly = !plat_lock_file("cache/lock");
     uint64_t t0 = plat_now_ns();
     int n = 0, used = 0;
     long good = 0;
-    FILE *f = fopen(PROGCACHE_PATH, "r+b"), *sf = fopen(PROGSRC_PATH, "r+b");
+    const char *mode = cache_readonly ? "rb" : "r+b";
+    FILE *f = fopen(PROGCACHE_PATH, mode), *sf = fopen(PROGSRC_PATH, mode);
     if (f && sf && fread(&fh, sizeof fh, 1, f) == 1 && !memcmp(&fh, &hdr, sizeof hdr)) {
         good = (long)sizeof hdr;
         fseek(sf, 0, SEEK_END);
@@ -2845,19 +2884,22 @@ static void progcache_open(void) {
             if (r.magic != PROGREC_MAGIC || r.size != sizeof r || r.vlen > (16u << 20) || r.flen > (16u << 20)) break;
             if (r.src_off + r.vlen + r.flen > send) break;  // (its sources cut short by a killed run)
             good = ftell(f);
-            long src = (long)r.src_off;
             Prog **slot = progcache_slot(r.ck, true);
-            if (!slot || *slot) continue;  // (a duplicate: translated twice in a run)
-            Prog *p = calloc(1, sizeof *p);
+            if (!slot) continue;
+            // (a later record of the same program wins: translated twice in a run, or again over damaged sources)
+            Prog *p = *slot;
+            if (p) { free(p->vi); free(p->fi); }
+            else { p = calloc(1, sizeof *p); n++; }
             p->vi = malloc(sizeof *p->vi);
             p->fi = malloc(sizeof *p->fi);
             *p->vi = r.vi;
             *p->fi = r.fi;
             p->vi->msl = p->fi->msl = NULL;
-            p->src_off = src;
+            p->src_off = (long)r.src_off;
             p->src_saved = true;
             p->vlen = r.vlen;
             p->flen = r.flen;
+            p->shash = r.shash;
             memcpy(p->code, r.code, sizeof p->code);
             memcpy(p->cmax, r.cmax, sizeof p->cmax);
             memcpy(p->chash, r.chash, sizeof p->chash);
@@ -2868,10 +2910,16 @@ static void progcache_open(void) {
             atomic_store(&p->state, 3);
             *slot = p;
             tex_limit_check(p);
-            n++;
         }
-        fseek(f, good, SEEK_SET);
-        if (ftruncate(fileno(f), good)) {}  // (a record cut short by a killed run)
+        if (!cache_readonly) {
+            fseek(f, good, SEEK_SET);
+            if (ftruncate(fileno(f), good)) {}  // (a record cut short by a killed run)
+        }
+    } else if (cache_readonly) {  // (the other game is making it anew: nothing to read yet)
+        if (f) fclose(f);
+        if (sf) fclose(sf);
+        LOG("[shader] program cache: another game started from this folder is making cache/ anew: not used\n");
+        return;
     } else {
         if (f) fclose(f);
         if (sf) fclose(sf);
@@ -2880,11 +2928,18 @@ static void progcache_open(void) {
         if (f) fwrite(&hdr, sizeof hdr, 1, f);
     }
     if (!f || !sf) { if (f) fclose(f); if (sf) fclose(sf); return; }
-    fflush(f);
-    fseek(sf, 0, SEEK_END);
-    progcache_f = f;
-    progsrc_f = sf;
-    progcache_rf = fopen(PROGSRC_PATH, "rb");
+    if (cache_readonly) {
+        fclose(f);
+        progcache_rf = sf;
+        LOG("[shader] program cache: another game started from this folder is using cache/: read only (this one's new "
+            "programs aren't kept)\n");
+    } else {
+        fflush(f);
+        fseek(sf, 0, SEEK_END);
+        progcache_f = f;
+        progsrc_f = sf;
+        progcache_rf = fopen(PROGSRC_PATH, "rb");
+    }
     progcache_on = true;
     pipecache_init(&hdr);  // (attaches the recorded pipelines to their programs before these are built)
     plist_load();          // (and the shipped list's whose programs are in programs.bin)
@@ -2942,6 +2997,7 @@ static void progcache_store(Prog *p) {
     r.vi.msl = r.fi.msl = NULL;
     r.vlen = (uint32_t)strlen(p->vi->msl);
     r.flen = (uint32_t)strlen(p->fi->msl);
+    r.shash = src_hash(p->vi->msl, r.vlen, p->fi->msl, r.flen);
     r.size = (uint32_t)sizeof r;
     long at = ftell(progsrc_f);
     if (at < 0 || fwrite(p->vi->msl, 1, r.vlen, progsrc_f) != r.vlen || fwrite(p->fi->msl, 1, r.flen, progsrc_f) != r.flen) return;
@@ -2952,6 +3008,7 @@ static void progcache_store(Prog *p) {
         p->src_saved = true;
         p->vlen = r.vlen;
         p->flen = r.flen;
+        p->shash = r.shash;
     }
     fflush(progcache_f);
 }
@@ -3279,7 +3336,7 @@ static void pipecache_init(const CacheHeader *hdr) {
     CacheHeader fh;
     int n = 0;
     long good = 0;
-    FILE *f = fopen(PIPECACHE_PATH, "r+b");
+    FILE *f = fopen(PIPECACHE_PATH, cache_readonly ? "rb" : "r+b");
     if (f && fread(&fh, sizeof fh, 1, f) == 1 && !memcmp(fh.magic, "MHGUPRG", 8) && fh.stamp == pipecache_stamp(hdr)) {
         good = (long)sizeof fh;
         PipeRec r;
@@ -3297,8 +3354,14 @@ static void pipecache_init(const CacheHeader *hdr) {
             (*c)->prewarm = pp;
             n++;
         }
-        fseek(f, good, SEEK_SET);
-        if (ftruncate(fileno(f), good)) {}
+        if (cache_readonly) { fclose(f); f = NULL; }  // (progcache_open: another game writes it)
+        else {
+            fseek(f, good, SEEK_SET);
+            if (ftruncate(fileno(f), good)) {}
+        }
+    } else if (cache_readonly) {
+        if (f) fclose(f);
+        f = NULL;
     } else {
         if (f) fclose(f);
         f = fopen(PIPECACHE_PATH, "wb");
@@ -3315,6 +3378,7 @@ static void pipecache_store(const Pipe *pp) {
     PipeRec r;
     memset(&r, 0, sizeof r);
     r.magic = PIPEREC_MAGIC;
+    r.pad = pass_hdr | (pp->k.prog->fkey.hdr ? PL_HDR : 0);
     r.ck = pp->k.prog->ck;
     memcpy(r.color, pass_color, sizeof r.color);
     r.depth = pass_depth;
@@ -3376,15 +3440,15 @@ static void plist_seen(const uint64_t code[2], const uint64_t cmax[2], const uin
     }
 }
 
-// (render thread) r's pipeline for program p, built once p is (as pipelines.bin's)
-static int plist_attach(Prog *p, const ListRec *r) {
+// (render thread) r's pipeline for program p with these colour formats, built once p is (as pipelines.bin's)
+static int plist_attach_as(Prog *p, const ListRec *r, const VkFormat color[8]) {
     PipeKey k = r->k;
     k.prog = p;
     for (int i = 0; i < 32; i++)
         if (k.attr_mask & (1u << i)) k.attr_fmt[i] = vertex_format_supported(k.attr_fmt[i]);
     VkFormat depth = r->depth;
     if (depth == VK_FORMAT_D24_UNORM_S8_UINT || depth == VK_FORMAT_D32_SFLOAT_S8_UINT) depth = vk_depth24_stencil8();
-    k.rp = vk_render_pass(r->color, k.ncolor, depth, k.samples);
+    k.rp = vk_render_pass(color, k.ncolor, depth, k.samples);
     bool created;
     Pipe *pp = pipe_slot(&k, &created);
     if (!pp || !created) return 0;
@@ -3395,6 +3459,29 @@ static int plist_attach(Prog *p, const ListRec *r) {
     if (s == 1) run_job(build_pipeline, pp);
     else if (s == 2) set_state(&pp->state, 2, 0);
     return 1;
+}
+
+// HDR (hdr.c): the pipelines it draws instead of the game's own. A record marked PL_HDR is one of them (a post-chain
+// target made RGBA16F, an HDR variant of the colour grading / bloom add / HUD), attached only while the window is
+// HDR (and with UnclampedScene when it needs it). With UnclampedScene every RGBA8 target is RGBA16F, so each SDR
+// record also gets that twin. Without these an HDR session built them all while playing: arriving in town on a first
+// run built ~130 pipelines on demand (and skipped ~50 draws) where SDR built 6, which a phone feels for seconds.
+static int plist_hdr_state;  // (render thread) what was attached for: 0 SDR, 1 HDR, 3 HDR with UnclampedScene
+static int plist_attach_hdr(Prog *p, const ListRec *r) {
+    if (!plist_hdr_state) return 0;
+    if (r->pad & PL_HDR) return !(r->pad & PL_SCENE) || plist_hdr_state == 3 ? plist_attach_as(p, r, r->color) : 0;
+    if (plist_hdr_state != 3) return 0;
+    VkFormat c[8];
+    bool any = false;
+    for (int i = 0; i < 8; i++) {
+        c[i] = r->color[i];
+        if (i < (int)r->k.ncolor && c[i] == VK_FORMAT_R8G8B8A8_UNORM) c[i] = VK_FORMAT_R16G16B16A16_SFLOAT, any = true;
+    }
+    return any ? plist_attach_as(p, r, c) : 0;
+}
+
+static int plist_attach(Prog *p, const ListRec *r) {
+    return ((r->pad & PL_HDR) ? 0 : plist_attach_as(p, r, r->color)) + plist_attach_hdr(p, r);
 }
 
 static void plist_load(void) {
@@ -3449,7 +3536,58 @@ static void plist_load(void) {
 }
 
 // (render thread) the programs of the records whose shader code the prewarm met, then their pipelines
+// (render thread) The window turned HDR (or UnclampedScene changed under it): the HDR pipelines of the records met so
+// far (plist_attach_hdr); later ones get theirs as the prewarm meets them. An HDR variant whose program isn't made yet
+// is made from its game program's (the same shader code, translated wrapped: hdr.c vk_hdr_wrap_fs).
+static void plist_hdr_check(void) {
+    int want = vk_hdr_tracking() ? (config_live_hdr_scene() ? 3 : 1) : 0;
+    if (want == plist_hdr_state) return;
+    plist_hdr_state = want;
+    if (!want || !plist_n) return;
+    int pipes = 0, made = 0;
+    for (int i = 0; i < plist_n; i++) {
+        ListRec *r = &plist[i];
+        if (!plist_done[i] || r->magic != LISTREC_MAGIC || r->k.ncolor > 8) continue;
+        if (!(r->pad & PL_HDR) && want != 3) continue;  // (nothing of HDR's in it)
+        uint64_t ck = prog_content_key(r->chash, &r->vkey, &r->fkey);
+        ShaderKey base = r->fkey;
+        base.hdr = 0;
+        Prog *p = NULL, *np = NULL;
+        pthread_mutex_lock(&progcache_lock);
+        Prog **c = progcache_slot(ck, false);
+        if (c && *c) {
+            p = *c;
+        } else if (r->fkey.hdr) {
+            Prog **b = progcache_slot(prog_content_key(r->chash, &r->vkey, &base), false);
+            Prog *bp = b ? *b : NULL;
+            if (bp && (c = progcache_slot(ck, true)) && !*c && (np = calloc(1, sizeof *np))) {
+                *c = np;
+                memcpy(np->code, bp->code, sizeof np->code);
+                memcpy(np->cmax, bp->cmax, sizeof np->cmax);
+            }
+        }
+        pthread_mutex_unlock(&progcache_lock);
+        if (np) {
+            memcpy(np->chash, r->chash, sizeof np->chash);
+            np->ck = ck;
+            np->vkey = r->vkey;
+            np->fkey = r->fkey;
+            np->wanted = true;
+            pipes += plist_attach_hdr(np, r);
+            run_translate(translate_program, np);
+            made++;
+        } else if (p) {
+            int k = plist_attach_hdr(p, r);
+            if (k) prog_want(p);  // (a dormant one is loaded)
+            pipes += k;
+        }
+    }
+    LOG("[vk] pipeline list: HDR%s on: %d pipelines to build (%d HDR variant programs)\n",
+        want == 3 ? " with UnclampedScene" : "", pipes, made);
+}
+
 static void plist_drain(void) {
+    plist_hdr_check();
     if (!atomic_load(&plist_qpending)) return;
     pthread_mutex_lock(&plist_lock);
     int n = plist_qn;
@@ -3464,6 +3602,7 @@ static void plist_drain(void) {
             if (plist_done[i] || r->chash[0] != q[j].chash[0] || r->chash[1] != q[j].chash[1]) continue;
             plist_done[i] = 1;
             plist_left--;
+            if ((r->pad & PL_HDR) && !plist_hdr_state) continue;  // (HDR's: plist_hdr_check if the window turns HDR)
             uint64_t ck = prog_content_key(r->chash, &r->vkey, &r->fkey);
             Prog *p = NULL, *have = NULL;
             pthread_mutex_lock(&progcache_lock);
@@ -3515,6 +3654,7 @@ static void plist_export_add(const Prog *p, const PipeRec *pr) {
     ListRec r;
     memset(&r, 0, sizeof r);
     r.magic = LISTREC_MAGIC;
+    r.pad = pr->pad;  // (PL_*)
     memcpy(r.chash, p->chash, sizeof r.chash);
     r.vkey = p->vkey;
     r.fkey = p->fkey;
@@ -3874,6 +4014,27 @@ static VkDescriptorBufferInfo zero_buffer(uint64_t size) {
     return (VkDescriptorBufferInfo){s.buf, s.off, size};
 }
 
+// The HUD's pieces are placed at half units of its 1280x720 layout (the Hunters for Hire icon at x 645.5, its figure at
+// 693.5), with whole-unit sizes. At 1080 lines a unit is 1.5 pixels, so their edges fall a quarter pixel from the pixel
+// centres; at 2160 (resolution scaling, or a 2160 window) it is 3, and every such edge runs through a pixel centre. That
+// pixel is drawn with the texture coordinate of the edge itself, and rounding takes the atlas texel beside the piece:
+// #506, a dark line down the Hire icon in the World Map's travel menu and down Meownster Hunters' backdrop, more with HD
+// texture mods (filtered). On such a pixel grid the piece is moved half a pixel, its edges onto pixel borders.
+// Returns whether m changed.
+static bool ui_edge_nudge(float *m) {
+    if (m[3] != 0.0f || m[7] != 0.0f || m[15] != 1.0f || !(fabsf(m[14]) <= 180.0f)) return false;  // (a 2D HUD layer's)
+    float f[2] = {(float)pass_w / 1280.0f, (float)pass_h / 720.0f};  // pixels per unit, sideways and down
+    bool moved = false;
+    for (int a = 0; a < 2; a++) {
+        float s0 = f[a] * m[a], s1 = f[a] * m[4 + a], o = f[a] * m[12 + a];  // (its axes and origin in pixels)
+        if (fabsf(s0 - roundf(s0)) > 0.001f || fabsf(s1 - roundf(s1)) > 0.001f) continue;  // (whole-unit edges off the grid)
+        if (fabsf(o - floorf(o) - 0.5f) > 0.01f) continue;
+        m[12 + a] += 0.5f / f[a];
+        moved = true;
+    }
+    return moved;
+}
+
 // Constant buffer k of a stage: 0 the driver's (storage buffer table, compute group counts), 1 the compiler constants
 // stored after the shader code, 3.. the game's bound uniform buffers. Copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
@@ -4167,6 +4328,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 m[1] *= sy; m[5] *= sy; m[9] *= sy;
                 m[12] = new_pos_x;
                 m[13] = new_pos_y;
+                ui_edge_nudge(m);
 
                 VkSpan sp = vk_transient_copy(G2H((uint32_t)r.addr), size, 256);  // (all of it, the matrix changed)
                 memcpy(sp.ptr, m, 64);
@@ -4184,6 +4346,15 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 }
                 return ubo_span(sp, size);
             }
+        }
+    }
+    if (screen_pass && !st.ds[0] && size >= 64) {
+        float m[16];
+        memcpy(m, G2H((uint32_t)r.addr), 64);
+        if (ui_edge_nudge(m)) {
+            VkSpan sp = vk_transient_copy(G2H((uint32_t)r.addr), size, 256);
+            memcpy(sp.ptr, m, 64);
+            return ubo_span(sp, size);
         }
     }
     return ubo_span(guest_copy(r.addr, size), size);
@@ -4623,6 +4794,50 @@ static uint32_t max_index16(const uint16_t *s, uint32_t n, uint16_t skip) {
     return max_index16_plain(s, n, skip);
 }
 
+// Full-screen post-effect draws (no depth test, one quad over the whole viewport) read the same textures every frame:
+// the post chain's render targets, whose shape (size, format, levels) only changes when the targets are made again.
+// The rare "a scene texture over the whole screen until the next area" bug is one of them reading another texture
+// (its slot given away: runtime/hle/texslots.c): logged here with the texture pool slot, so a player's log names the
+// draw (and objects.c's [texreg] line the slot).
+static void ghost_check(Prog *pr, uint32_t count, const float *vp, bool blend) {
+    if (count < 3 || count > 6 || !st.program || !st.tpool) return;
+    static struct { uint64_t fs; uint32_t vpw, vph, w, h, fmt, levels, tic; uint8_t bind; bool blend, rt, used; } seen[96];
+    static int nlogged;
+    uint64_t fs = st.program->stages[1].code_addr;
+    uint32_t vpw = (uint32_t)vp[2], vph = (uint32_t)fabsf(vp[3]);
+    for (int i = 0; i < pr->fi->ntex && i < 8; i++) {
+        ShaderTexture *stx = &pr->fi->tex[i];
+        int slot = ((int)stx->handle_offset - 0x20) / 8;
+        uint32_t tic = (slot >= 0 && slot < 32) ? (uint32_t)(st.tex[1][slot] & 0xFFFFF) : 0;
+        NvnTexture *t = shader_texture_object(1, stx);
+        uint32_t w = t ? t->width : 0, h = t ? t->height : 0, fmt = t ? t->format : 0, lv = t ? t->levels : 0;
+        bool rt = t && t->backend && ((TexBackend *)t->backend)->gpu_owned;  // (drawn into: a render target)
+        int k = -1, freek = -1;
+        for (int j = 0; j < 96; j++) {
+            if (!seen[j].used) { if (freek < 0) freek = j; continue; }
+            if (seen[j].fs == fs && seen[j].bind == i && seen[j].blend == blend && seen[j].vpw == vpw && seen[j].vph == vph) { k = j; break; }
+        }
+        if (k < 0) {
+            // (only draws that read a render target: 2D sprites have the whole screen as their viewport too, change
+            // pictures all the time and would fill the table)
+            if (!rt) continue;
+            if (freek < 0) return;
+            seen[freek].fs = fs, seen[freek].bind = (uint8_t)i, seen[freek].vpw = vpw, seen[freek].vph = vph, seen[freek].blend = blend, seen[freek].used = true;
+            seen[freek].w = w, seen[freek].h = h, seen[freek].fmt = fmt, seen[freek].levels = lv, seen[freek].tic = tic, seen[freek].rt = rt;
+            continue;
+        }
+        if (seen[k].w == w && seen[k].h == h && seen[k].fmt == fmt && seen[k].levels == lv) { seen[k].tic = tic, seen[k].rt = rt; continue; }
+        if (seen[k].rt && nlogged < 24) {
+            nlogged++;
+            LOG("[ghost] full-screen draw fs %llx (vp %ux%u, blend %d) texture %d: was %ux%u f%#x lv%u%s (slot %u), now %ux%u f%#x lv%u%s "
+                "(slot %u) at frame %llu%s\n", (unsigned long long)fs, vpw, vph, blend, i, seen[k].w, seen[k].h, seen[k].fmt,
+                seen[k].levels, seen[k].rt ? " rt" : "", seen[k].tic, w, h, fmt, lv, rt ? " rt" : "", tic, (unsigned long long)g_present_count,
+                nlogged == 24 ? " (no more of these logged)" : "");
+        }
+        seen[k].w = w, seen[k].h = h, seen[k].fmt = fmt, seen[k].levels = lv, seen[k].tic = tic, seen[k].rt = rt;
+    }
+}
+
 static void draw(CmdRec *r, bool indexed) {
     if (!st.program) { stat_skipped++; return; }
     ShaderKey vkey = {0}, fkey = {0};
@@ -4639,7 +4854,7 @@ static void draw(CmdRec *r, bool indexed) {
     FsrDraw fd = {0};
     if (g_fsr_on || vk_hdr_tracking()) {  // FSR / HDR: the frame's structure (fsr.c, hdr.c)
         fd = (FsrDraw){.color0 = st.rt.ncolor ? st.rt.color[0] : NULL, .depth = st.rt.depth, .count = (uint32_t)r->x[2],
-                       .depth_write = st.ds[0] && st.ds[1], .vubuf = &st.ubuf[0][0].addr, .nvubuf = 18,
+                       .depth_write = st.ds[0] && st.ds[1], .depth_test = st.ds[0] && st.rt.depth, .vubuf = &st.ubuf[0][0].addr, .nvubuf = 18,
                        .vp_w = st.viewport[0][2], .vp_h = st.viewport[0][3]};
         for (int i = 0; i < pr->fi->ntex && fd.ntex < 16; i++) fd.tex[fd.ntex++] = shader_texture_object(1, &pr->fi->tex[i]);
     }
@@ -4666,6 +4881,27 @@ static void draw(CmdRec *r, bool indexed) {
     if (in_pass && pass_models && !pass_msaa && ms_want_depth && !pass_want_depth) st.rt_dirty = true;
     if (in_pass && pass_models && pass_msaa && !ms_want_depth && !models_2d_in_samples()) st.rt_dirty = true;
     models_fxaa_track(ms_want_depth);  // (FXAA: the same, models_fxaa_end)
+    // RADV (g_vk.bias_sync, device.c): in a depth-only pass a draw whose program, polygon offset or polygon state (offset
+    // enable, culling, winding) differs from the draw before starts a new pass, behind a full barrier. Without it the
+    // Steam Deck's shadow cascades came out wrong one at a time (the terrain and its decals flickering black, or all but a
+    // square around the hunter: the near cascade; mostly with shadow casters at ground level: small monsters, the area 6
+    // rock sunk into the ground; Deserted Island harvest tours). Found on the Deck: RADV_DEBUG=syncshaders hid it;
+    // barriers in colour passes, the state sent again without a barrier, RADV_DEBUG=nobinning, or barriers where the
+    // depth / stencil state changes did not; a barrier before every draw of a depth-only pass did. Bisected live (paused,
+    // flickering): offset / polygon changes alone (0.20.3 - 0.21.4) left it in the harvest tours; with program changes
+    // it went, at about 0.75 ms of a 15 ms frame (1920x1080) there. Within a pass draws get no barrier otherwise.
+    if (g_vk.bias_sync) {
+        static float last_offset[3];
+        static uint8_t last_poly[4];
+        static NvnProgram *last_prog;
+        if (in_pass && pass_ncolor == 0 &&
+            (last_prog != st.program || memcmp(last_offset, st.poly_offset, sizeof last_offset) ||
+             memcmp(last_poly, st.poly, sizeof last_poly)))
+            st.rt_dirty = true;
+        memcpy(last_offset, st.poly_offset, sizeof last_offset);
+        memcpy(last_poly, st.poly, sizeof last_poly);
+        last_prog = st.program;
+    }
     if (st.rt_dirty) vk_end_pass();  // (MSAA: the ending pass marks its targets for resolving before they are read)
     ms_resolve_sampled(0, pr->vi);
     ms_resolve_sampled(1, pr->fi);
@@ -4926,6 +5162,7 @@ static void draw(CmdRec *r, bool indexed) {
         vkCmdBindVertexBuffers(cb, (uint32_t)s, 1, &sp.buf, &off);
     }
 
+    if (!k.depth_test && vp[0] == 0 && vp[1] == 0) ghost_check(pr, count, vp, k.blend_on != 0);
     if (g_dump_active) {
         int n = snprintf(dump_draw_info, sizeof dump_draw_info, "vs %llx fs %llx vp %.0f,%.0f %.0fx%.0f tex:",
                          (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)st.program->stages[1].code_addr,
@@ -4982,9 +5219,10 @@ static void draw(CmdRec *r, bool indexed) {
         }
     }
     if (g_dump_active && getenv("MHGU_DUMP_DRAWS"))  // (debug) every draw's program and depth / stencil use
-        LOG("[dump]   cdraw vs %llx fs %llx (code hash %016llx) count %u inst %u mode %u | z test %d write %d op %d stencil %d\n",
+        LOG("[dump]   cdraw vs %llx fs %llx (code hash %016llx) count %u inst %u mode %u | z test %d write %d op %d stencil %d blend %x | %.700s\n",
             (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)st.program->stages[1].code_addr,
-            (unsigned long long)prog_fs_hash(pr), count, inst, mode, k.depth_test, k.depth_write, k.depth_op, k.stencil_test);
+            (unsigned long long)prog_fs_hash(pr), count, inst, mode, k.depth_test, k.depth_write, k.depth_op, k.stencil_test,
+            k.blend_on, dump_draw_info);
     if (g_dump_active && !st.rt.ncolor && getenv("MHGU_DUMP_VERBOSE")) {  // (debug) depth-only passes: every draw
         Range v0 = st.vbuf[k.attr_bind[0] < 16 ? k.attr_bind[0] : 0];
         LOG("[dump]   draw vs %llx vp %.0f,%.0f %.0fx%.0f sc %d,%d %dx%d count %u inst %u vb %llx clamp %d\n",
@@ -5300,20 +5538,21 @@ VkRenderPass vk_window_pass(void);
 static VkPipelineLayout present_layout;
 static VkDescriptorSetLayout present_set_layout;
 
-// hdr: the HDR picture from a graded frame (BT.2020, hdr.c) into the composition image as BT.709 (signed: colours
-// outside BT.709 kept), where the overlay is drawn over it in BT.709
-static VkPipeline present_pipeline(bool hdr) {
-    static VkPipeline pp[2];
-    static VkRenderPass made[2];
-    VkRenderPass rp = vk_window_pass();
-    if (pp[hdr] && made[hdr] == rp) return pp[hdr];
-    VkPipeline *p = &pp[hdr];
-    VkRenderPass *made_for = &made[hdr];
+// PRESENT_COMPOSE: the HDR picture from a graded frame (BT.2020, hdr.c) into the composition image as BT.709 (signed:
+// colours outside BT.709 kept), where the overlay is drawn over it in BT.709. PRESENT_OUT: straight into the HDR10 /
+// scRGB window image (vk_present_draw_hdr). rp: the render pass it is drawn in.
+enum { PRESENT_SDR, PRESENT_COMPOSE, PRESENT_OUT };
+static VkPipeline present_pipeline(int kind, VkRenderPass rp) {
+    static VkPipeline pp[3];
+    static VkRenderPass made[3];
+    if (pp[kind] && made[kind] == rp) return pp[kind];
+    VkPipeline *p = &pp[kind];
+    VkRenderPass *made_for = &made[kind];
     if (!present_layout) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &present_set_layout));
-        VkPushConstantRange r = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
+        VkPushConstantRange r = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
         VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                          .pSetLayouts = &present_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &present_layout));
@@ -5322,7 +5561,9 @@ static VkPipeline present_pipeline(bool hdr) {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
          .module = vk_builtin_shader("present.vert"), .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-         .module = vk_builtin_shader(hdr ? "present.frag.hdr" : "present.frag"), .pName = "main"}};
+         .module = vk_builtin_shader(kind == PRESENT_OUT ? "present.frag.out" : kind == PRESENT_COMPOSE ? "present.frag.hdr"
+                                                                                                    : "present.frag"),
+         .pName = "main"}};
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
                                                  .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
@@ -5358,7 +5599,7 @@ static VkImageView raw_view(TexBackend *b) {
 void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, float vw, float vh) {
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
     bool hdr = vk_hdr_presented_bt2020();
-    VkPipeline p = present_pipeline(hdr);
+    VkPipeline p = present_pipeline(hdr ? PRESENT_COMPOSE : PRESENT_SDR, vk_window_pass());
     VkDescriptorSet ds = vk_alloc_set(present_set_layout);
     VkDescriptorImageInfo ii = {vk_default_sampler(true), raw_view(b), VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
@@ -5371,6 +5612,26 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     float pv[12] = {nvn_window_origin() == 0 ? 1.0f : 0.0f, 0, 0, 0, 0, 0, 1, 1,  // (flip, crop origin / size)
                     hdr ? vk_hdr_gamma() : 0, 0, 0, 0};                       // (HDR: the intermediate's gamma)
     vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pv);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+}
+
+// (HDR, a frame nothing is drawn over: device.c) The game image into (vx, vy, vw, vh) of the HDR10 / scRGB window
+// image, encoded on the way (hdr.c vk_hdr_out_params), inside the window image's render pass rp (cleared to black).
+void vk_present_draw_hdr(VkCommandBuffer cb, VkRenderPass rp, TexBackend *b, float vx, float vy, float vw, float vh) {
+    if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    VkPipeline p = present_pipeline(PRESENT_OUT, rp);
+    VkDescriptorSet ds = vk_alloc_set(present_set_layout);
+    VkDescriptorImageInfo ii = {vk_default_sampler(true), raw_view(b), VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_layout, 0, 1, &ds, 0, NULL);
+    VkViewport vp = {vx, vy, vw, vh, 0, 1};
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    float pv[16] = {nvn_window_origin() == 0 ? 1.0f : 0.0f, 0, 0, 0, 0, 0, 1, 1};  // (flip, crop origin / size)
+    vk_hdr_out_params(pv + 8, pv + 12);
+    vkCmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64, pv);
     vkCmdDraw(cb, 3, 1, 0, 0);
 }
 

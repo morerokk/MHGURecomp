@@ -8,6 +8,9 @@
 /release/
 /third_party/macos-deps/
 *.dylib
+# any side build (build-linux, build-android, build-v2, ...)
+/build-*/
+/obj-*/
 /run/
 /game/
 /save/
@@ -36,5 +39,3 @@ __pycache__/
 # the hub server built in place (server/README.md)
 server/mhgurecomp-hubserver
 server/mhgurecomp-hubserver.exe
-/build-android/
-/obj-android/

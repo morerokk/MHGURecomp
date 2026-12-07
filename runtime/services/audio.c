@@ -77,7 +77,8 @@ typedef struct Effect Effect;
 // per-buffer volumes. Channel c of a voice (buffer c of a sub mix) goes to destinations c, c + n, c + 2n... of its
 // splitter (n = its channel / buffer count).
 typedef struct { uint32_t ndest; int32_t *dest; } SplitInfo;
-typedef struct { int32_t mix; uint8_t in_use; float vol[MIXBUF_MAX], prev[MIXBUF_MAX]; } SplitDest;
+// (dirty: listed in the renderer's sd_dirty, its volumes changed since the last frame)
+typedef struct { int32_t mix; uint8_t in_use, dirty; float vol[MIXBUF_MAX], prev[MIXBUF_MAX]; } SplitDest;
 
 // MHGU_AUDIO_TRACE=1: a line per second on render pacing (frames, game updates, the longest stretch without one),
 // device queue underruns and the aux rings, plus a line for every voice lifetime (first wave buffer appended to stop /
@@ -122,9 +123,17 @@ typedef struct {
     uint32_t nmix;
     uint8_t sink_used, sink_inputs, sink_input[6];
     Effect *fx;
+    uint32_t *fx_seq, nseq;  // this frame's effects that do something, in the order they run (fx_order)
+    int32_t *fx_seq_mix;     // their mixes
+    uint32_t *fx_seq_ord;    // and order numbers
+    bool fx_dirty;           // an update changed the effects: fx_order again before the next frame
     SplitInfo *spl;
     SplitDest *sdest;
     uint32_t nsdest;
+    // The splitter destinations an update changed (each listed once, SplitDest.dirty): a frame copies prev <- vol for
+    // those alone. Every other one already has prev == vol, so the mix is the same bit for bit as copying all of them
+    // (MHGU has 1152, 96 bytes each, 200 times a second)
+    uint32_t *sd_dirty, nsd_dirty;
     SDL_AudioStream *stream;
     bool output;     // sound on (not MHGU_NO_AUDIO, SDL audio up): the stream follows [Audio] Output and Device
     SDL_AudioDeviceID dev;  // the device the stream was opened on (wanted_device), 0 none
@@ -144,6 +153,14 @@ static int audio_trace(void) {
     static int level = -1;
     if (level < 0) level = getenv("MHGU_AUDIO_TRACE") ? atoi(getenv("MHGU_AUDIO_TRACE")) : 0;
     return level;
+}
+
+// MHGU_AUDIO_LOG, read once: getenv walks the whole environment, and the updates asked for it on every effect and
+// voice, hundreds of times a second (1% of the game's audio thread)
+static int audio_log(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("MHGU_AUDIO_LOG") ? 1 : 0;
+    return on;
 }
 
 static double now_ms(void) {
@@ -225,6 +242,52 @@ static int16_t adpcm_next(const uint8_t *data, uint64_t size, uint32_t s, const 
     return (int16_t)v;
 }
 
+// adpcm_next for count samples from s on, a frame at a time: the same integer steps in the same order and the same
+// history, without a divide, a header read and a bounds check per sample. A frame the buffer ends in goes sample by
+// sample as adpcm_next does (past the end: 0, the history kept).
+static void adpcm_block(const uint8_t *data, uint64_t size, uint32_t s, int count, const int16_t *coefs, ChanState *cs,
+                        int16_t *out) {
+    uint32_t frame = s / 14, n = s % 14;
+    int16_t h0 = cs->h0, h1 = cs->h1;
+    for (int i = 0; i < count; frame++, n = 0) {
+        uint64_t hdr = (uint64_t)frame * 8;
+        if (hdr + 8 > size) {  // (not all 14 nibbles in the buffer)
+            for (; n < 14 && i < count; n++, i++) {
+                if (hdr + 1 + n / 2 >= size) { out[i] = 0; continue; }
+                uint8_t ps = data[hdr];
+                int scale = ps & 15, ci = (ps >> 4) & 7;
+                uint8_t b = data[hdr + 1 + n / 2];
+                int nib = (n & 1) ? (int8_t)(b << 4) >> 4 : (int8_t)b >> 4;
+                int pred = coefs[ci * 2] * h0 + coefs[ci * 2 + 1] * h1;
+                int v = ((nib * (2048 << scale)) + pred + 1024) >> 11;
+                if (v > 32767) v = 32767;
+                if (v < -32768) v = -32768;
+                h1 = h0;
+                h0 = (int16_t)v;
+                out[i] = (int16_t)v;
+            }
+            continue;
+        }
+        uint8_t ps = data[hdr], nb[7];
+        memcpy(nb, data + hdr + 1, 7);
+        int step = 2048 << (ps & 15), ci = (ps >> 4) & 7;
+        int c0 = coefs[ci * 2], c1 = coefs[ci * 2 + 1];
+        for (; n < 14 && i < count; n++, i++) {
+            uint8_t b = nb[n / 2];
+            int nib = (n & 1) ? (int8_t)(b << 4) >> 4 : (int8_t)b >> 4;
+            int pred = c0 * h0 + c1 * h1;
+            int v = ((nib * step) + pred + 1024) >> 11;
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            h1 = h0;
+            h0 = (int16_t)v;
+            out[i] = (int16_t)v;
+        }
+    }
+    cs->h0 = h0;
+    cs->h1 = h1;
+}
+
 static void mark_end(ChanState *cs, WaveBuf *wb, uint32_t *idx) {
     cs->valid[*idx] = 0;
     *idx = (*idx + 1) % WB_COUNT;
@@ -265,7 +328,8 @@ static int decode_voice(Voice *v, int ch, ChanState *cs, int16_t *out, int need)
                     out[y + n] = pcm[s * v->chans + ch];
                 }
             } else if (v->fmt == 6 && coefs) {
-                for (; n < want; n++) out[y + n] = adpcm_next(data, wb->size, start + cs->offset + n, coefs, cs);
+                if (want > 0) adpcm_block(data, wb->size, start + cs->offset, want, coefs, cs, out + y);
+                n = want > 0 ? want : 0;
             } else if (v->fmt == 3) {  // PCM float
                 const float *pcm = (const float *)data;
                 uint64_t nsamp = wb->size / 4 / v->chans;
@@ -802,7 +866,7 @@ static void aux_process(Effect *fx, Mix *m, uint32_t N, uint64_t frame, TraceSta
     int32_t tmp[4096];
     uint32_t wo = 0;
     static int aux_log = -1;
-    if (aux_log < 0) aux_log = getenv("MHGU_AUDIO_LOG") ? 1 : 0;
+    if (aux_log < 0) aux_log = audio_log();
     if (aux_log && frame % 1000 == 0) {
         const uint32_t *s = (const uint32_t *)G2H(fx->aux.send), *r = (const uint32_t *)G2H(fx->aux.ret);
         LOG("[audren] f%llu aux %x (%u ch, enabled %u): send cpu %u/%u dsp %u/%u, return cpu %u/%u dsp %u/%u\n",
@@ -851,7 +915,7 @@ static void effect_update(Effect *fx, const uint8_t *e) {
         memcpy(&send, e + 0x60, 8);
         memcpy(&ret, e + 0x70, 8);
         if (fx->aux.ch > 24) fx->aux.ch = 24;
-        if (getenv("MHGU_AUDIO_LOG") && (fx->aux.send != (uint32_t)send || fx->aux.ret != (uint32_t)ret))
+        if (audio_log() && (fx->aux.send != (uint32_t)send || fx->aux.ret != (uint32_t)ret))
             LOG("[audren] aux: %u channels, %u samples, send %llx (storage %llx) return %llx (storage %llx)\n",
                 fx->aux.ch, fx->aux.count_max, (unsigned long long)send, (unsigned long long)*(const uint64_t *)(e + 0x68),
                 (unsigned long long)ret, (unsigned long long)*(const uint64_t *)(e + 0x78));
@@ -871,7 +935,7 @@ static void effect_update(Effect *fx, const uint8_t *e) {
         if (e[1] || !i3->ready) {
             memcpy(i3->raw, d, sizeof i3->raw);
             memcpy(&i3->p, d, sizeof i3->p);
-            if (getenv("MHGU_AUDIO_LOG"))
+            if (audio_log())
                 LOG("[audren] i3dl2 init: ch %u rate %u room %.0f/%.0f hf ref %.0f decay %.2f/%.2f refl %.0f/%.3f "
                     "reverb %.0f/%.3f diffusion %.0f density %.0f dry %.3f\n", ch, i3->p.sample_rate, i3->p.room_gain,
                     i3->p.room_hf, i3->p.hf_reference, i3->p.decay_time, i3->p.hf_decay_ratio, i3->p.reflections_gain,
@@ -888,7 +952,7 @@ static void effect_update(Effect *fx, const uint8_t *e) {
     if (e[1] || !fx->rv.ready) {
         memcpy(fx->rv.raw, d, sizeof fx->rv.raw);
         memcpy(&fx->rv.p, d, sizeof fx->rv.p);
-        if (getenv("MHGU_AUDIO_LOG"))
+        if (audio_log())
             LOG("[audren] reverb init: ch %u rate %d early %d/%d pre %d late %d/%d decay %d hf %d col %d gains %d/%d/%d\n",
                 ch, fx->rv.p.sample_rate, fx->rv.p.early_mode, fx->rv.p.early_gain, fx->rv.p.pre_delay,
                 fx->rv.p.late_mode, fx->rv.p.late_gain, fx->rv.p.decay_time, fx->rv.p.hf_decay_ratio,
@@ -901,12 +965,43 @@ static void effect_update(Effect *fx, const uint8_t *e) {
     }
 }
 
+// The effects in the order the DSP runs them on a mix: by their order number (those past the effect count never run),
+// then by slot. apply_effects used to find them by trying every slot for every order number, on every mix: 70 slots
+// of 1.7 KB, 39,200 checks a frame and a cache miss on each (about half the audio thread). Slots that do nothing (no type, a buffer mixer turned off, a reverb not set up) are left out, as the old
+// loop skipped them. The effects only change in an update, under the same lock as the frame: the list is made again at
+// the next frame after one (fx_dirty).
+static void fx_order(Renderer *r) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < r->effects; i++) {
+        const Effect *fx = &r->fx[i];
+        bool does = (fx->type == 1 && fx->enabled) || fx->type == 2 || (fx->type == 4 && fx->rv.ready) ||
+                    (fx->type == 5 && fx->i3.ready);
+        if (!does || fx->order >= r->effects) continue;
+        uint32_t k = n++;  // (insertion: equal order numbers stay by slot)
+        while (k > 0 && r->fx_seq_ord[k - 1] > fx->order) {
+            r->fx_seq[k] = r->fx_seq[k - 1];
+            r->fx_seq_mix[k] = r->fx_seq_mix[k - 1];
+            r->fx_seq_ord[k] = r->fx_seq_ord[k - 1];
+            k--;
+        }
+        r->fx_seq[k] = i;
+        r->fx_seq_mix[k] = fx->mix_id;
+        r->fx_seq_ord[k] = fx->order;
+    }
+    r->nseq = n;
+}
+
 static void apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
     uint32_t N = r->sample_count;
-    for (uint32_t order = 0; order < r->effects; order++) {
-        for (uint32_t i = 0; i < r->effects; i++) {
-            Effect *fx = &r->fx[i];
-            if (fx->type == 1 && fx->enabled && fx->mix_id == mix_id && fx->order == order) {  // buffer mixer
+    static int no_aux = -1, no_reverb = -1, toggle = -1;
+    if (no_aux < 0) no_aux = getenv("MHGU_NO_AUX") ? 1 : 0;
+    if (no_reverb < 0) no_reverb = getenv("MHGU_NO_REVERB") ? 1 : 0;
+    if (toggle < 0) toggle = getenv("MHGU_REVERB_TOGGLE") ? atoi(getenv("MHGU_REVERB_TOGGLE")) : 0;
+    for (uint32_t q = 0; q < r->nseq; q++) {
+        if (r->fx_seq_mix[q] != mix_id) continue;
+        {
+            Effect *fx = &r->fx[r->fx_seq[q]];
+            if (fx->type == 1) {  // buffer mixer (on: fx_order leaves out those turned off)
                 for (uint32_t k = 0; k < fx->bm.n; k++) {
                     int a = fx->bm.in[k], b = fx->bm.out[k];
                     if (a < 0 || b < 0 || (uint32_t)a >= m->bufs || (uint32_t)b >= m->bufs || fx->bm.vol[k] == 0) continue;
@@ -915,10 +1010,7 @@ static void apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
                 }
                 continue;
             }
-            if (fx->mix_id != mix_id || fx->order != order) continue;
             if (fx->type == 2) {  // aux
-                static int no_aux = -1;
-                if (no_aux < 0) no_aux = getenv("MHGU_NO_AUX") ? 1 : 0;
                 if (!no_aux) aux_process(fx, m, N, r->elapsed_frames, r->vt ? &r->ts : NULL);
                 continue;
             }
@@ -934,11 +1026,7 @@ static void apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
                 out[c] = m->buf + (pout[c] % MIXBUF_MAX) * N;
             }
             if (!ok) continue;
-            static int no_reverb = -1;
-            if (no_reverb < 0) no_reverb = getenv("MHGU_NO_REVERB") ? 1 : 0;
-            static int toggle = -1;
-            if (toggle < 0) toggle = getenv("MHGU_REVERB_TOGGLE") ? atoi(getenv("MHGU_REVERB_TOGGLE")) : 0;
-            int off = no_reverb || !!getenv("MHGU_NO_REVERB") || (toggle && (r->elapsed_frames / toggle) % 2);
+            int off = no_reverb || (toggle && (r->elapsed_frames / toggle) % 2);
             if (fx->enabled && !off && fx->type == 5) i3dl2_process(&fx->i3, in, out, N);
             else if (fx->enabled && !off) reverb_process(&fx->rv, in, out, N);
             else
@@ -955,8 +1043,10 @@ static double hf[1024];
 static void render_frame(Renderer *r, float *sink) {
     if (hf_log < 0) hf_log = getenv("MHGU_AUDIO_HF") ? 1 : 0;
     uint32_t N = r->sample_count;
+    if (r->fx_dirty) fx_order(r), r->fx_dirty = false;
     for (uint32_t m = 0; m < r->nmix; m++)
-        if (r->mix[m].buf) memset(r->mix[m].buf, 0, sizeof(float) * MIXBUF_MAX * N);
+        if (r->mix[m].buf)  // (a mix's own buffers only: nothing reads or writes past m->bufs)
+            memset(r->mix[m].buf, 0, sizeof(float) * (r->mix[m].bufs < MIXBUF_MAX ? r->mix[m].bufs : MIXBUF_MAX) * N);
     int16_t tmp[HIST + 4096];
     float smp[4096];
     uint32_t playing = 0;
@@ -1060,7 +1150,13 @@ static void render_frame(Renderer *r, float *sink) {
         memset(hf, 0, sizeof hf);
     }
     if (playing > r->ts.playing_max) r->ts.playing_max = playing;
-    for (uint32_t d = 0; d < r->nsdest; d++) memcpy(r->sdest[d].prev, r->sdest[d].vol, sizeof r->sdest[d].prev);
+    // (prev <- vol only for the destinations an update changed: the others already have prev == vol)
+    for (uint32_t i = 0; i < r->nsd_dirty; i++) {
+        SplitDest *sd = &r->sdest[r->sd_dirty[i]];
+        memcpy(sd->prev, sd->vol, sizeof sd->prev);
+        sd->dirty = 0;
+    }
+    r->nsd_dirty = 0;
     // sub mixes, deepest first
     int depth[64] = {0};
     int maxd = 0;
@@ -1127,15 +1223,28 @@ static void to_device(const float *sink, float *out, uint32_t n, int channels) {
 // CoreAudio queue holds 3 of those (64 ms) and the renderer keeps 2 more queued ahead of it (pacing), about 105 ms in
 // all, on top of the device's own (~150 ms more for AirPods). At 256 it is about 50 ms. SDL_AUDIO_DEVICE_SAMPLE_FRAMES
 // in the environment still wins (a hint set at normal priority yields to it).
-static bool audio_init(void) {
+static int output_channels(void) { return config_audio_output() == AUDIO_OUT_51 ? 6 : 2; }
+static void apply_gain(SDL_AudioStream *st);
+
+// SDL's audio, started (both services call this). Android: SDL opens AAudio with 20 ms periods unless told otherwise,
+// twice what WASAPI gives on a PC, and every buffer along the way is sized from the period (renderer_tick's queue
+// target, SDL's two periods mixed ahead, AAudio's two periods): ~60 ms more delay than on a PC. 480 frames (10 ms)
+// as on a PC; the environment's SDL_AUDIO_DEVICE_SAMPLE_FRAMES (env.txt) still wins, e.g. 960 for the old size.
+// macOS: 256-frame device periods instead of SDL's 1024 at 48 kHz: SDL's CoreAudio queue holds 3 of those (64 ms) and
+// the renderer keeps 2 more queued ahead of it (pacing), about 105 ms in all, on top of the device's own (~150 ms more
+// for AirPods). At 256 it is about 50 ms. SDL_AUDIO_DEVICE_SAMPLE_FRAMES in the environment still wins (a hint set at
+// normal priority yields to it).
+static bool audio_start(void) {
 #ifdef SDL_PLATFORM_MACOS
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
 #endif
+#ifdef __ANDROID__
+    // (libc's getenv: env.txt's setenv may come after SDL took its own copy of the environment)
+    const char *e = getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, e && atoi(e) > 0 ? e : "480");  // (read when a device is opened)
+#endif
     return SDL_InitSubSystem(SDL_INIT_AUDIO);
 }
-
-static int output_channels(void) { return config_audio_output() == AUDIO_OUT_51 ? 6 : 2; }
-static void apply_gain(SDL_AudioStream *st);
 
 // [Audio] Device: SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK for the system's default (SDL itself moves a stream opened on it
 // to the new default when the system's changes: WASAPI, PipeWire, PulseAudio), else the named device's id while it
@@ -1359,7 +1468,7 @@ static void update_voice(Renderer *r, Voice *v, const uint8_t *p, uint8_t *out) 
         const uint8_t *b = p + 36 + f * 12;
         if (b[0] && !v->bq_on[f]) {
             v->bq_reset[f] = 1;
-            if (getenv("MHGU_AUDIO_LOG")) {
+            if (audio_log()) {
                 int16_t k[5];
                 memcpy(k, b + 2, 10);
                 LOG("[audren] v%ld biquad%d on: %d %d %d / %d %d\n", (long)(v - r->voice), f, k[0], k[1], k[2], k[3], k[4]);
@@ -1412,7 +1521,7 @@ static void update_voice(Renderer *r, Voice *v, const uint8_t *p, uint8_t *out) 
                 }
             }
             static int vlog = -1;
-            if (vlog < 0) vlog = getenv("MHGU_AUDIO_LOG") ? 1 : 0;
+            if (vlog < 0) vlog = audio_log();
             if (vlog)
                 LOG("[audren] f%llu v%ld wb%d fmt %u rate %u ch %u pitch %.3f vol %.3f mix %d res %u addr %llx size %llx "
                     "[%u,%u) loop %u/%d eos %u ctx %llx ds %llx\n", (unsigned long long)r->elapsed_frames,
@@ -1449,7 +1558,7 @@ static void update_mix(Renderer *r, const uint8_t *p, int id) {
     memcpy(&m->dest_splitter, p + 0x928, 4);
     memcpy(m->vol, p + 0x24, sizeof m->vol);
     if (!m->buf) m->buf = calloc(MIXBUF_MAX * r->sample_count, sizeof(float));
-    if (getenv("MHGU_AUDIO_LOG")) {
+    if (audio_log()) {
         LOG("[audren] mix %d used %u vol %.3f bufs %u dest %d:", id, m->used, m->volume, m->bufs, m->dest);
         for (int i = 0; i < MIXBUF_MAX * MIXBUF_MAX; i++)
             if (m->vol[i] != 0) LOG(" %d>%d=%.3f", i / MIXBUF_MAX, i % MIXBUF_MAX, m->vol[i]);
@@ -1535,7 +1644,7 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
     for (uint32_t i = 0; i < neffects && o + 0x10 <= out->size; i++, o += 0x10) {
         const uint8_t *e = ein + i * 0xC0;
         op[o] = e[2] ? 3 : 4;  // EffectState Enabled / Disabled
-        if (i < r->effects) effect_update(&r->fx[i], e);
+        if (i < r->effects) effect_update(&r->fx[i], e), r->fx_dirty = true;  // (fx_order at the next frame)
         static uint32_t seen_types;
         if (e[0] && e[0] < 32 && !(seen_types & (1u << e[0]))) {
             seen_types |= 1u << e[0];
@@ -1543,7 +1652,7 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
             LOG("[audren] effect type %u used%s: slot %u mix %d enabled %u\n", e[0], known ? "" : " (not implemented)", i,
                 *(const int32_t *)(e + 4), e[2]);
         }
-        if (e[0] && getenv("MHGU_AUDIO_LOG")) {
+        if (e[0] && audio_log()) {
             static uint8_t last[16][0xC0];
             if (i < 16 && memcmp(last[i], e, 0xC0)) {
                 memcpy(last[i], e, 0xC0);
@@ -1579,10 +1688,13 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
                 uint32_t nn = (uint32_t)id + 64;
                 r->sdest = realloc(r->sdest, nn * sizeof *r->sdest);
                 memset(r->sdest + r->nsdest, 0, (nn - r->nsdest) * sizeof *r->sdest);
+                r->sd_dirty = realloc(r->sd_dirty, nn * sizeof *r->sd_dirty);  // (each listed once: nsdest at most)
                 r->nsdest = nn;
             }
             SplitDest *d = &r->sdest[id];
             bool was = d->in_use;
+            if (!d->dirty && memcmp(d->vol, q + 8, sizeof d->vol))  // (the next frame copies prev <- vol for it)
+                d->dirty = 1, r->sd_dirty[r->nsd_dirty++] = (uint32_t)id;
             memcpy(d->vol, q + 8, sizeof d->vol);
             memcpy(&d->mix, q + 8 + 96, 4);
             d->in_use = q[8 + 96 + 4];
@@ -1637,7 +1749,7 @@ static void renderer_open_output(Renderer *r) {
         if (r->wav) wav_header(r->wav, 0, r->wav_ch);
     }
     if (getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) return;
-    if (!audio_init()) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
+    if (!audio_start()) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
     r->output = true;
     int n = 0;
     SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n);
@@ -1715,6 +1827,9 @@ SERVICE("audren:u", audren_u) {
         r->chst = calloc(r->voices, sizeof(ChanState));
         r->mix = calloc(r->nmix, sizeof(Mix));
         r->fx = calloc(r->effects ? r->effects : 1, sizeof(Effect));
+        r->fx_seq = calloc(r->effects ? r->effects : 1, sizeof *r->fx_seq);
+        r->fx_seq_mix = calloc(r->effects ? r->effects : 1, sizeof *r->fx_seq_mix);
+        r->fx_seq_ord = calloc(r->effects ? r->effects : 1, sizeof *r->fx_seq_ord);
         if (audio_trace()) {
             r->vt = calloc(r->voices, sizeof *r->vt);
             trace_reset_second(&r->ts);
@@ -1802,6 +1917,7 @@ RT_ON_RESET(audio_reset) {
             if (r->wav) { wav_header(r->wav, r->wav_bytes, r->wav_ch); fclose(r->wav); }
             for (uint32_t m = 0; m < r->nmix; m++) free(r->mix[m].buf);
             free(r->voice), free(r->chres), free(r->chst), free(r->mix), free(r->fx), free(r->vt);  // (reverb delay lines leak)
+            free(r->fx_seq), free(r->fx_seq_mix), free(r->fx_seq_ord), free(r->sd_dirty);
             free(r);
             g_rens[i] = NULL;
             n++;
@@ -1874,7 +1990,7 @@ static void *audout_thread(void *arg) {
 
 static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
     AudioOut *a = s->state;
-    if (getenv("MHGU_AUDIO_LOG") && req->cmd != 3 && req->cmd != 7) {
+    if (audio_log() && req->cmd != 3 && req->cmd != 7) {
         IpcBuf *ob = out_buf(req, 0);
         LOG("[audout] cmd %u out %llx/%llx\n", req->cmd, ob ? (unsigned long long)ob->addr : 0ull,
             ob ? (unsigned long long)ob->size : 0ull);
@@ -1887,7 +2003,7 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
         IpcBuf *b = in_buf(req, 0);
         uint64_t tag = IN(uint64_t, 0);
         uint64_t size = b && b->size >= 0x28 ? ((uint64_t *)G2H((uint32_t)b->addr))[3] : 0;
-        if (getenv("MHGU_AUDIO_LOG") && b)
+        if (audio_log() && b)
             LOG("[audout] append tag %llx buf %llx size %llx: %llx %llx %llx %llx %llx\n", (unsigned long long)tag,
                 (unsigned long long)b->addr, (unsigned long long)b->size, ((unsigned long long *)G2H((uint32_t)b->addr))[0],
                 ((unsigned long long *)G2H((uint32_t)b->addr))[1], ((unsigned long long *)G2H((uint32_t)b->addr))[2],
@@ -1913,7 +2029,7 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
         if (n > max) n = max;
         if (b && b->size) memset((void *)G2H((uint32_t)b->addr), 0, b->size);  // SDK reads entry 0 even when n == 0
         for (int i = 0; i < n; i++) ((uint64_t *)G2H((uint32_t)b->addr))[i] = a->released[i];
-        if (getenv("MHGU_AUDIO_LOG") && n) LOG("[audout] released %d (first %llx)\n", n, (unsigned long long)a->released[0]);
+        if (audio_log() && n) LOG("[audout] released %d (first %llx)\n", n, (unsigned long long)a->released[0]);
         memmove(a->released, a->released + n, (a->released_n - n) * 8);
         a->released_n -= n;
         pthread_mutex_unlock(&a->lock);
@@ -1950,7 +2066,7 @@ SERVICE("audout:u", audout_u) {
         pthread_mutex_init(&a->lock, NULL);
         a->event = kernel_create_event_pair(&a->ev_w, &a->ev_r);
         if (getenv("MHGU_AUDOUT_WAV")) a->wav = fopen(getenv("MHGU_AUDOUT_WAV"), "wb");
-        if (!(getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) && audio_init()) {
+        if (!(getenv("MHGU_NO_AUDIO") && strcmp(getenv("MHGU_NO_AUDIO"), "0")) && audio_start()) {
             char name[sizeof g_config.audio_device];
             SDL_AudioDeviceID dev = wanted_device(name, sizeof name);
             audout_open(a, dev, name);

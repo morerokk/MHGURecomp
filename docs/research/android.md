@@ -151,8 +151,9 @@ device neither is set and the same Vulkan calls and shaders are made as before.
 - Shaders: SPIR-V 1.3 instead of 1.5, in other files of cache/spirv/. The translated GLSL needs nothing newer.
 - Features: VkPhysicalDevice16BitStorageFeatures for what the Vulkan11 / Vulkan12 structures held; sampler mirror clamp
   from VK_KHR_sampler_mirror_clamp_to_edge (without it: mirrored repeat). shaderInt8 and scalarBlockLayout aren't asked for.
-- FSR 3.1 stays off (fsr.c says so in the log and the picture is scaled from the smaller 3D size). The other picture
-  settings are unchanged. A PC with both picks a Vulkan 1.2 GPU over a 1.1 one.
+- FSR 3.1 stays off on Vulkan 1.1 (fsr.c says so in the log and the picture is scaled from the smaller 3D size).
+  SGSR 2 (`Method = SGSR2`) does work on 1.1: it uses no FFX features. The other picture settings are unchanged. A PC
+  with both picks a Vulkan 1.2 GPU over a 1.1 one.
 - `MHGU_VK11=1` takes this path on a PC. R9 270X, Windows, quest 101, 14 minutes each: 53.6 fps on the 1.2 path, 53.7
   on the 1.1 path, the same picture, nothing in the log.
 
@@ -213,6 +214,15 @@ reach the game; closing the game's window while it is open is taken as the quit 
 MHGU_SECOND_DISPLAY_WINDOW=640x480 opens it as an ordinary window instead. Tested on Windows with that window: the panels,
 a touch (control file), closing either window. Not tested: a real second monitor (placement, Wayland's full screen),
 real touch and real clicks (a click posted as a window message carries no position SDL uses), Linux beyond compiling.
+
+[Dual Screen] Window = Windowed (2026-12-04, issue #518: portrait desktop monitors left big bars round it): an ordinary
+resizable window on any monitor, no second monitor needed, focusable (keys pressed on it go on to the game; F11 /
+Alt+Enter on it toggle borderless full screen on its monitor). Place, size and full screen kept in bottom_window.txt.
+The picture follows the window: 150 ms after the size settles the panel asks bottom_hud.c for the new size, which makes
+its images again (old ones deferred; the views must be dropped from the view cache with vk_views_forget, which knows them
+by the TexBackend's address: reusing it handed out the old image's view = device lost) and its host slots (marked
+pending, waited for while the panel reads one). Tested on one monitor with the windowed mode (resized tall, wide, a
+quick series of sizes, F11 both ways, Wallpaper, the kept place). MHGU_SECOND_DISPLAY_WINDOW is now this mode at a size.
 
 ## Open questions
 

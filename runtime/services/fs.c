@@ -52,7 +52,10 @@ static Service *open_romfs_storage(void) {
         snprintf(base, sizeof base, "%s/romfs", g_game_dir);
         const char *layers[64];
         int n = mods_romfs_layers(layers, 64);
-        if (!romfs_open(base, layers, n)) FATAL("cannot read the game's romfs folder (%s)\n", base);
+        if (!romfs_open(base, layers, n)) {
+            rt_blame(EXIT_CANT_START);  // (the game files: missing, or not readable)
+            FATAL("cannot read the game's romfs folder (%s)\n", base);
+        }
         opened = true;
     }
     return service_new("IStorage(romfs)", storage, NULL);
@@ -347,6 +350,32 @@ static bool fs_commit(HostFs *fs) {
     return ok;
 }
 
+// RenameFile on a save mount: the source's content (its uncommitted new content, else the file) becomes the
+// destination's new content and the source goes, both at the commit, as nn::fs does. A file created and renamed
+// before a commit has no file of its own yet (its content is in <path>.mhgu-tmp): mhgu-sdk.nro (Frontier Style)
+// writes mhgu-sdk-<slot>.tmp and renames it to .json, which a plain rename() failed with "path not found".
+static uint32_t journal_rename(HostFs *fs, const char *from, const char *to) {
+    struct stat sb;
+    Pending *qf = pending(fs, from), *qt = pending(fs, to);
+    bool from_real = !stat(from, &sb) && !S_ISDIR(sb.st_mode), to_real = !stat(to, &sb);
+    if (!(qf ? qf->created || (from_real && !qf->deleted) : from_real)) return FS_PATH_NOT_FOUND;
+    if (qt ? qt->created || (to_real && !qt->deleted) : to_real) return FS_PATH_EXISTS;
+    if (!(qf = pending_add(fs, from)) || !(qt = pending_add(fs, to))) {
+        LOG("[fs] %s: too many changes before a commit\n", to);
+        return MAKE_RESULT(2, 4000);
+    }
+    char tf[1200], tt[1200];
+    tmp_path(from, TMP_EXT, tf, sizeof tf);
+    tmp_path(to, TMP_EXT, tt, sizeof tt);
+    if (qf->created ? rename(tf, tt) != 0 : !copy_over(from, tt)) {
+        LOG("[fs] renaming %s to %s: %s\n", from, to, strerror(errno));
+        return errno_result();
+    }
+    qf->created = false, qf->deleted = from_real;
+    qt->created = true;
+    return 0;
+}
+
 // Unmounted without a commit (or a commit that stopped): what was never committed goes away.
 static void fs_discard(HostFs *fs) {
     for (int i = 0; i < fs->npending; i++) {
@@ -490,7 +519,7 @@ static void save_backup(const char *save) {
         delete_backup(part, 0);
         step[0] = 0;
     } else {
-        LOG("[fs] save backup: %s\n", path);
+        LOG("[fs] save backup: %s (%.1f s)\n", path, rt_uptime());
         if (replace) {
             if (strcmp(name, names[n - 1])) delete_backup(old, 1);
             LOG("[fs] (it replaces %s, the same save's first step)\n", names[n - 1]);
@@ -546,7 +575,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         int64_t off = IN(int64_t, 8), size = IN(int64_t, 16);
         IpcBuf *b = out_buf(req, 0);
         if ((uint64_t)size > b->size) size = (int64_t)b->size;
-        ssize_t n = pread_full(f->fd, BUFP(b), (size_t)size, off);
+        ssize_t n = (ssize_t)plat_pread_guest(f->fd, BUFP(b), (uint64_t)size, off);  // (into guest memory)
         if (n < 0) {
             LOG("[fs] reading %s: %s\n", f->path, strerror(errno));
             resp->result = errno_result();
@@ -693,8 +722,9 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 2: if (mkdir(p, 0755)) resp->result = errno_result(); break;
     case 3: if (rmdir(p)) resp->result = errno_result(); break;
     case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
-    case 5: case 6:
+    case 5: case 6:  // RenameFile, RenameDirectory
         host_path(fs, in_path(req, 1), p2, sizeof p2);
+        if (fs->journal && req->cmd == 5) { resp->result = journal_rename(fs, p, p2); break; }
         if (rename(p, p2)) resp->result = errno_result();
         break;
     case 7: {  // GetEntryType

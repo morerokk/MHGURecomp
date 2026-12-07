@@ -141,11 +141,17 @@ static int menu_ptr_hover = MENUPTR_NONE;  // the row the pointer was last over
 static bool menu_ptr_anchored;  // (not live) the pointer was seen at menu_ptr_ax/ay: it is live once it moves away from there
 static float menu_ptr_ax, menu_ptr_ay;
 #define MENU_PTR_WAKE_PX 8.0f
+// A left click held in such a menu is A held, as on a controller: Confirm repeats where the game repeats it (crafting
+// from the Combo List) and the Reward Boxes' Hold A sends the items one after another (hle/rewardbox.c). menu_lmb_down:
+// the left button went down on a cell (or as a click that is Confirm) and is still down; menu_a_hold: its Confirm was
+// pressed, so A stays down until the button is let go (a click let go before its cell is selected is the short press)
+static bool menu_lmb_down, menu_a_hold;
 static void menu_ptr_idle(void) { menu_ptr_live = menu_ptr_anchored = false, menu_ptr_hover = MENUPTR_NONE; }
 static bool menu_ptr_geometry(SDL_Window *w, float *left, float *top, float *sx, float *sy);
 static float mouse_dx, mouse_dy;  // counts moved since the last update
 // (tests: the control file's "mousemove <x> <y> <ms>", a mouse moving at that many counts a second, captured or not)
 static float test_vx, test_vy;
+static float test_btn_x, test_btn_y;  // (tests: where the control file's last "menuat" put the pointer, for "mousebtn")
 static uint64_t test_until;
 // (tests: the control file's "ptr <x> <y> [down]" / "ptr off": a pointer in the 1280x720 UI space, [Actions] Pointer=1)
 static struct { int x, y; bool down, valid; } test_ptr;
@@ -200,7 +206,7 @@ void host_input_mouse_take(HostMouse *out) {
 
 // ---- the key pressed, for a mod's own keybind menu (forge_input_getKeyPressed): the first key, mouse button or wheel
 // notch since the last take, as [Keybinds] codes it, whoever took it. Not the port's own keys (keymap.h), which a row
-// can't have, but Esc: to cancel with, as the settings menu does.
+// can't have, but Esc: to cancel with, as the settings menu does. Nor the Forge menu's key ([Controls] ForgeMenuKey).
 static SDL_AtomicInt mods_key;
 
 static void mods_key_event(const SDL_Event *e) {
@@ -218,7 +224,8 @@ static void mods_key_event(const SDL_Event *e) {
         break;
     }
     }
-    if (code && (code == SDL_SCANCODE_ESCAPE || !key_reserved(code))) SDL_CompareAndSwapAtomicInt(&mods_key, 0, code);
+    if (code && (code == SDL_SCANCODE_ESCAPE || (!key_reserved(code) && code != config_live_forge_key())))
+        SDL_CompareAndSwapAtomicInt(&mods_key, 0, code);
 }
 
 int host_input_key_take(void) { return SDL_SetAtomicInt(&mods_key, 0); }
@@ -238,7 +245,8 @@ static int nscript = -1;
 static const char *const button_names[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
                                            "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
 
-// One step: BUTTON (or STICK_<dir> / RSTICK_<dir>) held from presented frame `start` for `len` frames.
+// One step: BUTTON (or STICK_<dir> / RSTICK_<dir>, with @<percent> for less than full tilt: STICK_UP@30) held from
+// presented frame `start` for `len` frames. A scripted stick is what the game gets: no dead zone of ours.
 static bool add_step(const char *name, uint64_t start, uint64_t len) {
     ScriptStep st = {start, len, 0, -1, 0, 0};
     const char *dir = NULL;
@@ -248,6 +256,8 @@ static bool add_step(const char *name, uint64_t start, uint64_t len) {
         // UP, DOWN, LEFT, RIGHT or a diagonal (UPLEFT, DOWNRIGHT...)
         int dx = strstr(dir, "LEFT") ? -1 : strstr(dir, "RIGHT") ? 1 : 0, dy = strstr(dir, "DOWN") ? -1 : strstr(dir, "UP") ? 1 : 0;
         int m = dx && dy ? 23170 : 32767;  // (diagonals: full deflection, not beyond the circle)
+        const char *at = strchr(dir, '@');
+        if (at) m = (int)((double)m * atof(at + 1) / 100.0);
         st.x = dx * m, st.y = dy * m;
     } else {
         int b = -1;
@@ -305,6 +315,7 @@ static void script_parse(void) {
 //   menuat <x> <y> [btn]   the free pointer moved to that point of the 1280x720 screen (placed as the menu in focus is),
 //                          then that mouse button (1 left, 3 right) clicked there
 char g_shot_request[256];  // (runtime/nvn/vulkan/device.c saves it)
+bool g_shot_notify;        // the screenshot key's: "Screenshot saved" on screen once it is written (device.c)
 char g_burst_name[200];
 int g_burst_left, g_burst_index;
 volatile int g_dump_request;
@@ -409,6 +420,11 @@ static void control_poll(void) {
                 emtrace_request((uint32_t)atoi(arg), (uint32_t)atoi(arg2), (uint32_t)atoi(arg3));
                 continue;
             }
+            if (!strcmp(cmd, "art")) {  // art <0..2>: our hunter asks for that Hunter Art, as its buttons would (emtrace.c)
+                void emtrace_art(int);
+                emtrace_art(atoi(arg));
+                continue;
+            }
             if (!strcmp(cmd, "emsweep")) {  // emsweep <group> <first> <last>: each monster action in turn (emtrace.c)
                 void emtrace_sweep(uint32_t, uint32_t, uint32_t);
                 char arg3[16] = "";
@@ -510,20 +526,26 @@ static void control_poll(void) {
                 SDL_Event event = {0}; event.type = SDL_EVENT_QUIT; SDL_PushEvent(&event);
                 continue;
             }
-            if (!strcmp(cmd, "sdlkey")) {  // sdlkey [ctrl+|alt+]<SDL key name> [down|up]: a key pressed and released, or only one
-                                           // (held) (Insert: Forge's menu; alt+Return: full screen <-> window)
-                bool ctrl = !SDL_strncasecmp(arg, "ctrl+", 5), alt = !SDL_strncasecmp(arg, "alt+", 4);
+            if (!strcmp(cmd, "sdlkey")) {  // sdlkey [num+][ctrl+|alt+]<SDL key name> [down|up]: a key pressed and released, or only
+                                           // one (held) (Insert: Forge's menu; alt+Return: full screen <-> window)
+                // (num+: with Num Lock on; '_' in the name is a space: Keypad_0)
+                bool num = !SDL_strncasecmp(arg, "num+", 4);
+                const char *name = arg + (num ? 4 : 0);
+                bool ctrl = !SDL_strncasecmp(name, "ctrl+", 5), alt = !SDL_strncasecmp(name, "alt+", 4);
                 bool only_down = !strcmp(arg2, "down"), only_up = !strcmp(arg2, "up");
-                SDL_Scancode sc = SDL_GetScancodeFromName(arg + (ctrl ? 5 : alt ? 4 : 0));
+                char spaced[64];
+                SDL_strlcpy(spaced, name + (ctrl ? 5 : alt ? 4 : 0), sizeof spaced);
+                for (char *c = spaced; *c; c++) if (*c == '_') *c = ' ';
+                SDL_Scancode sc = SDL_GetScancodeFromName(spaced);
                 SDL_Event e = {0};
                 e.key.type = SDL_EVENT_KEY_DOWN, e.key.scancode = sc, e.key.key = SDL_GetKeyFromScancode(sc, 0, false);
-                e.key.down = true, e.key.mod = ctrl ? SDL_KMOD_LCTRL : alt ? SDL_KMOD_LALT : 0;
+                e.key.down = true, e.key.mod = (ctrl ? SDL_KMOD_LCTRL : alt ? SDL_KMOD_LALT : 0) | (num ? SDL_KMOD_NUM : 0);
                 if (!only_up) SDL_PushEvent(&e);
                 e.key.type = SDL_EVENT_KEY_UP, e.key.down = false;
                 if (!only_down) SDL_PushEvent(&e);
                 if ((ctrl || alt) && !only_down) {  // (then the modifier's own release, as a keyboard sends it: no modifier left)
                     e.key.scancode = ctrl ? SDL_SCANCODE_LCTRL : SDL_SCANCODE_LALT, e.key.key = ctrl ? SDLK_LCTRL : SDLK_LALT;
-                    e.key.mod = 0;
+                    e.key.mod = num ? SDL_KMOD_NUM : 0;
                     SDL_PushEvent(&e);
                 }
                 LOG("[control] key %s (%d)\n", arg, (int)sc);
@@ -532,20 +554,25 @@ static void control_poll(void) {
             if (!strcmp(cmd, "vpad")) {  // vpad: attach an SDL virtual controller (tests: picking the controller)
                 static SDL_Joystick *vpads[4];
                 static int nv;
-                if (!strcmp(arg, "") && nv < 4) {
+                if ((!strcmp(arg, "") || !strcmp(arg, "same")) && nv < 4) {  // ("vpad same": one just like the first)
+                    bool same = !strcmp(arg, "same");
                     SDL_VirtualJoystickDesc d;
                     SDL_INIT_INTERFACE(&d);
                     d.type = SDL_JOYSTICK_TYPE_GAMEPAD, d.naxes = SDL_GAMEPAD_AXIS_COUNT, d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-                    d.name = nv ? "Virtual pad 2" : "Virtual pad 1";
-                    d.vendor_id = 0x1234, d.product_id = (Uint16)(nv + 1);  // (SDL names it by its mapping: one per id)
+                    d.name = nv && !same ? "Virtual pad 2" : "Virtual pad 1";
+                    d.vendor_id = 0x1234, d.product_id = (Uint16)(same ? 1 : nv + 1);  // (SDL names it by its mapping: one per id)
                     SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
                     vpads[nv] = id ? SDL_OpenJoystick(id) : NULL;
                     LOG("[control] vpad %d: %s\n", nv, vpads[nv] ? "attached" : SDL_GetError());
                     nv++;
-                } else {  // vpad <n> <SDL button number> <0|1>: that button of virtual controller n up or down
-                    int n = atoi(arg), down = 0, btn = atoi(arg2);
+                } else {  // vpad <n> <SDL button number> <0|1>: that button of virtual controller n up or down;
+                          // vpad <n> a<SDL axis number> <-32768..32767>: that axis (0/1 left stick x/y, 2/3 right)
+                    int n = atoi(arg), down = 0, btn = atoi(arg2 + (arg2[0] == 'a'));
                     sscanf(line, "%*s %*s %*s %d", &down);
-                    if (n >= 0 && n < nv && vpads[n]) SDL_SetJoystickVirtualButton(vpads[n], btn, down != 0);
+                    if (n >= 0 && n < nv && vpads[n]) {
+                        if (arg2[0] == 'a') SDL_SetJoystickVirtualAxis(vpads[n], btn, (Sint16)(down < -32768 ? -32768 : down > 32767 ? 32767 : down));
+                        else SDL_SetJoystickVirtualButton(vpads[n], btn, down != 0);
+                    }
                 }
                 continue;
             }
@@ -622,6 +649,7 @@ static void control_poll(void) {
                 if (!strcmp(cmd, "menuat") && !menu_ptr_geometry(ui_window(), &left, &top, &sx, &sy)) continue;
                 float wx = left + (float)atof(arg) * sx, wy = top + (float)atof(arg2) * sy;
                 SDL_Event m = {0};
+                test_btn_x = wx, test_btn_y = wy;
                 m.motion.type = SDL_EVENT_MOUSE_MOTION, m.motion.x = wx, m.motion.y = wy, m.motion.xrel = 1;
                 SDL_PushEvent(&m);
                 if (btn > 0) {
@@ -636,11 +664,24 @@ static void control_poll(void) {
                 continue;
             }
             if (!strcmp(cmd, "mousebtn")) {  // mousebtn <1-5> <0|1>: that mouse button pressed / released (tests: SDL's own event)
-                SDL_Event b = {0};
+                SDL_Event b = {0};                   // where the last menuat put the pointer (a held click on a menu's cell)
                 int down = atoi(arg2);
+                b.button.x = test_btn_x, b.button.y = test_btn_y;
                 b.button.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, b.button.button = (Uint8)atoi(arg);
                 b.button.down = down != 0, b.button.clicks = 1;
                 SDL_PushEvent(&b);
+                continue;
+            }
+            if (!strcmp(cmd, "touchbtn")) {  // touchbtn <0|1>: a touch screen's left click (SDL_TOUCH_MOUSEID) down / up
+                SDL_Event b = {0};
+                int down = atoi(arg);
+                b.button.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP, b.button.button = SDL_BUTTON_LEFT;
+                b.button.which = SDL_TOUCH_MOUSEID, b.button.down = down != 0, b.button.clicks = 1;
+                SDL_PushEvent(&b);
+                continue;
+            }
+            if (!strcmp(cmd, "btnstat")) {  // btnstat: the mouse buttons held as game buttons (tests)
+                LOG("[control] btnstat mouse_held %#x captured %d\n", mouse_held, mouse_captured);
                 continue;
             }
             if (!strcmp(cmd, "keyev")) {  // keyev <SDL key name> <0|1>: that key pressed / released (tests: SDL's own event)
@@ -687,12 +728,16 @@ static void control_poll(void) {
                 continue;
             }
             if (!strcmp(cmd, "shot")) {
+                g_shot_notify = false;
                 snprintf(g_shot_request, sizeof g_shot_request, "shots/%s.png", arg[0] ? arg : "control");
             } else if (!strcmp(cmd, "frame")) {
                 LOG("[control] frame %llu\n", (unsigned long long)g_present_count);
             } else if (!strcmp(cmd, "fps")) {
                 config_set_live_fps(strtof(arg, NULL));
                 LOG("[control] frame rate target %.0f\n", (double)config_live_fps());
+            } else if (!strcmp(cmd, "hdr")) {  // hdr <0|1>: [HDR] HDR for now (not saved)
+                config_set_live_hdr(atoi(arg));
+                LOG("[control] HDR %s\n", atoi(arg) ? "on" : "off");
             } else if (!strcmp(cmd, "af")) {  // af <0|1|2|4|8|16>: [Graphics] AnisotropicFiltering for now (not saved;
                                               // 0: none, not even the game's own)
                 config_set_live_aniso(atoi(arg));
@@ -715,6 +760,128 @@ static void control_poll(void) {
 // into it, or Steam Input's virtual controller beside the real one). SDL calls other devices a gamepad as well (a
 // Steam Controller's puck, an analog keyboard's mouse interface), which would read as stuck buttons and sticks: so
 // every device and every change is logged, and MHGU_PAD=<part of the name, case-insensitive> says which one to use.
+// [Controls] Controller picks one of them for this window (two copies of the game on one computer, a controller
+// each): only that one is read, its presses alone make it the one in use, and while it isn't connected none is. Each
+// controller's value is "<vendor>:<product> <key> <name>", the key from what tells two of one model apart after a
+// restart: v<slot> Steam Input's slot for its virtual controller, else s<hash> its serial number (most Bluetooth and
+// HIDAPI controllers: PlayStation, Switch), else p<hash> its device path (the USB port it is in), else n<k> the k-th
+// open of that model (in the order they were connected).
+// Only vendor:product and key are compared: the name is for people (and for the menu's row of one not connected).
+static char pick[160];   // the value chosen, "" for Auto
+static int pick_gen = -1;
+static bool pick_swallow;  // a press chose the controller in the settings menu: it is no press in the menu
+static uint32_t fnv1a(const char *s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+    return h;
+}
+// Steam Input's virtual controller (Steam reads the real one, hides it from the game and feeds this one instead).
+// SDL gives it the real controller's name and vendor:product; only its GUID still says Valve's virtual gamepad,
+// 28de:11ff. It has no serial, and its device path (/dev/input/event<n>) can differ at the next start, but SDL makes
+// its player index Steam's slot for it.
+static bool steam_virtual_id(SDL_JoystickID id) {
+    Uint16 vid = 0, pid = 0;
+    SDL_GetJoystickGUIDInfo(SDL_GetJoystickGUIDForID(id), &vid, &pid, NULL, NULL);
+    return vid == 0x28de && pid == 0x11ff;
+}
+static bool pad_steam_virtual(SDL_Gamepad *p) { return steam_virtual_id(SDL_GetGamepadID(p)); }
+static void pad_value(SDL_Gamepad *p, char *out, size_t size) {
+    SDL_JoystickID id = SDL_GetGamepadID(p);
+    Uint16 vid = SDL_GetGamepadVendor(p), pid = SDL_GetGamepadProduct(p);
+    const char *serial = SDL_GetGamepadSerial(p), *path = SDL_GetGamepadPath(p), *name = SDL_GetGamepadName(p);
+    char key[16];
+    int slot = pad_steam_virtual(p) ? SDL_GetGamepadPlayerIndex(p) : -1;
+    if (slot >= 0) snprintf(key, sizeof key, "v%d", slot);
+    else if (serial && *serial) snprintf(key, sizeof key, "s%08x", fnv1a(serial));
+    else if (path && *path) snprintf(key, sizeof key, "p%08x", fnv1a(path));
+    else {
+        int k = 1;
+        for (int i = 0; i < npads; i++) {
+            SDL_Gamepad *o = pads[i].pad;
+            const char *os = SDL_GetGamepadSerial(o), *op = SDL_GetGamepadPath(o), *on = SDL_GetGamepadName(o);
+            if (o != p && SDL_GetGamepadID(o) < id && SDL_GetGamepadVendor(o) == vid && SDL_GetGamepadProduct(o) == pid &&
+                !(os && *os) && !(op && *op) && !strcmp(on ? on : "", name ? name : ""))
+                k++;
+        }
+        snprintf(key, sizeof key, "n%d", k);
+    }
+    int n = snprintf(out, size, "%04x:%04x %s %s", vid, pid, key, name && *name ? name : "Controller");
+    for (int i = 0; i < n && i < (int)size; i++)
+        if (strchr(";#\r\n", out[i])) out[i] = ' ';  // (one line of the ini, no comment)
+}
+static size_t controller_id_len(const char *v) {  // "<vendor>:<product> <key>": up to the second space
+    const char *s = strchr(v, ' '), *t = s ? strchr(s + 1, ' ') : NULL;
+    return t ? (size_t)(t - v) : strlen(v);
+}
+static bool same_controller(const char *a, const char *b) {
+    size_t n = controller_id_len(a);
+    return n == controller_id_len(b) && !strncmp(a, b, n);
+}
+static bool pad_usable(SDL_Gamepad *p) {
+    if (!*pick) return true;
+    char v[160];
+    pad_value(p, v, sizeof v);
+    return same_controller(v, pick);
+}
+
+// What the settings menu lists (host_input_controllers): rebuilt here as controllers come and go, read on its thread
+static SDL_SpinLock pads_lock;
+static HostPad pads_listed[MAX_PADS];
+static int npads_listed;
+static void pads_publish(void) {
+    HostPad list[MAX_PADS];
+    int n = 0;
+    for (int i = 0; i < npads; i++, n++) {
+        pad_value(pads[i].pad, list[n].value, sizeof list[n].value);
+        const char *name = SDL_GetGamepadName(pads[i].pad);
+        int same = 0, before = 0;
+        for (int j = 0; j < npads; j++) {
+            const char *o = SDL_GetGamepadName(pads[j].pad);
+            if (strcmp(o ? o : "", name ? name : "")) continue;
+            same++;
+            if (SDL_GetGamepadID(pads[j].pad) < SDL_GetGamepadID(pads[i].pad)) before++;
+        }
+        const char *via = pad_steam_virtual(pads[i].pad) ? " (Steam Input)" : "";  // (named after the real one)
+        if (same > 1)
+            snprintf(list[n].label, sizeof list[n].label, "%s (%d)%s", name ? name : "Controller", before + 1, via);
+        else snprintf(list[n].label, sizeof list[n].label, "%s%s", name ? name : "Controller", via);
+        list[n].in_use = pads[i].pad == pad;
+    }
+    SDL_LockSpinlock(&pads_lock);
+    memcpy(pads_listed, list, sizeof list);
+    npads_listed = n;
+    SDL_UnlockSpinlock(&pads_lock);
+}
+int host_input_controllers(HostPad *out, int max) {
+    SDL_LockSpinlock(&pads_lock);
+    int n = npads_listed < max ? npads_listed : max;
+    memcpy(out, pads_listed, sizeof *out * (size_t)n);
+    SDL_UnlockSpinlock(&pads_lock);
+    return n;
+}
+
+static void log_pad(SDL_JoystickID id, const char *tag);
+// The setting's value now (it changes at the settings menu's Save): the controller in use follows it
+static void pick_refresh(void) {
+    static char buf[160];
+    int gen = config_live_controller(buf, sizeof buf);
+    if (gen == pick_gen) return;
+    pick_gen = gen;
+    snprintf(pick, sizeof pick, "%s", SDL_strcasecmp(buf, "Auto") ? buf : "");
+    if (!*pick) {
+        LOG("[input] controller: any (Auto)\n");
+        if (!pad && npads) pad = pads[0].pad, log_pad(SDL_GetGamepadID(pad), "gamepad in use");
+    } else {
+        SDL_Gamepad *was = pad;
+        pad = NULL;
+        for (int i = 0; i < npads && !pad; i++)
+            if (pad_usable(pads[i].pad)) pad = pads[i].pad;
+        LOG("[input] controller: only %s%s\n", pick, pad ? "" : " (not connected: no controller in use until it is)");
+        if (pad && pad != was) log_pad(SDL_GetGamepadID(pad), "gamepad in use (the one chosen in the settings)");
+    }
+    pads_publish();
+}
+
 static bool pad_matches(SDL_JoystickID id) {
     const char *sel = getenv("MHGU_PAD");
     if (!sel || !*sel) return true;
@@ -725,10 +892,17 @@ static bool pad_matches(SDL_JoystickID id) {
     return name && SDL_strcasestr(name, sel);
 }
 
+static bool pad_can_rumble(SDL_Gamepad *p) {
+    return SDL_GetBooleanProperty(SDL_GetGamepadProperties(p), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+}
+
 static void log_pad(SDL_JoystickID id, const char *tag) {
     const char *name = SDL_GetGamepadNameForID(id);
-    LOG("[input] %s: %s (%04x:%04x), SDL mapping %s\n", tag, name ? name : "?", SDL_GetGamepadVendorForID(id),
-        SDL_GetGamepadProductForID(id), SDL_GetGamepadMappingForID(id) ? "known" : "NONE (SDL guesses the buttons)");
+    SDL_Gamepad *open = SDL_GetGamepadFromID(id);  // (rumble is known once it's open; skipped ones aren't)
+    LOG("[input] %s: %s (%04x:%04x)%s, SDL mapping %s%s\n", tag, name ? name : "?", SDL_GetGamepadVendorForID(id),
+        SDL_GetGamepadProductForID(id), steam_virtual_id(id) ? " via Steam Input" : "",
+        SDL_GetGamepadMappingForID(id) ? "known" : "NONE (SDL guesses the buttons)",
+        !open ? "" : pad_can_rumble(open) ? ", rumble yes" : ", rumble NO (SDL can't rumble it)");
 }
 
 static int find_pad(SDL_JoystickID id) {
@@ -744,17 +918,40 @@ static void open_pad(SDL_JoystickID id) {
     SDL_Gamepad *p = SDL_OpenGamepad(id);
     if (!p) { LOG("[input] gamepad %u failed to open: %s\n", (unsigned)id, SDL_GetError()); return; }
     pads[npads].pad = p, pads[npads++].opened_ns = plat_now_ns();
-    if (!pad) pad = p, log_pad(id, "gamepad in use");
+    pick_refresh();
+    if (*pick) {
+        char v[160];
+        pad_value(p, v, sizeof v);
+        LOG("[input] gamepad %s: %s\n", pad_usable(p) ? "is the one chosen in the settings" : "is not the one chosen in the settings", v);
+        if (pad_usable(p) && pad != p) pad = p, log_pad(id, "gamepad in use (the one chosen in the settings)");
+    } else if (!pad) pad = p, log_pad(id, "gamepad in use");
     else log_pad(id, "gamepad open too (a button pressed on it makes it the one in use)");
+    pads_publish();
 }
 
-// A button pressed on another open controller: that one is read from now on. Not in the first half second after it
-// opened (a device whose buttons read as held sends their presses then, and would take over at startup).
+// A button pressed on another open controller: that one is read from now on (with a controller chosen in the
+// settings, only that one). Not in the first half second after it opened (a device whose buttons read as held sends
+// their presses then, and would take over at startup). While the settings menu waits for a press to choose the
+// controller, any controller's press is that choice.
 static void pad_pressed(SDL_JoystickID id) {
     int i = find_pad(id);
-    if (i < 0 || pads[i].pad == pad || plat_now_ns() - pads[i].opened_ns < 500000000ull) return;
+    if (i < 0 || plat_now_ns() - pads[i].opened_ns < 500000000ull) return;
+    if (settings_panel_controller_capture()) {
+        char v[160];
+        pad_value(pads[i].pad, v, sizeof v);
+        settings_panel_controller(v);
+        pick_swallow = true;
+        LOG("[input] chosen in the settings menu: %s\n", v);
+        return;
+    }
+    if (pads[i].pad == pad || !pad_usable(pads[i].pad)) return;
     pad = pads[i].pad;
     log_pad(id, "gamepad in use (a button pressed on it)");
+    pads_publish();
+}
+static bool pad_id_usable(SDL_JoystickID id) {
+    int i = find_pad(id);
+    return i >= 0 && pad_usable(pads[i].pad);
 }
 
 static void close_pad(SDL_JoystickID id) {
@@ -765,10 +962,14 @@ static void close_pad(SDL_JoystickID id) {
     LOG("[input] gamepad removed%s: %s\n", was ? " (it was in use)" : "", name ? name : "?");
     SDL_CloseGamepad(pads[i].pad);
     pads[i] = pads[--npads];
-    if (was) {
+    if (was && *pick) {
+        pad = NULL;
+        LOG("[input] the controller chosen in the settings is gone: none in use until it is back\n");
+    } else if (was) {
         pad = npads ? pads[0].pad : NULL;
         if (pad) log_pad(SDL_GetGamepadID(pad), "gamepad in use");
     }
+    pads_publish();
 }
 
 static void pick_pad(void) {  // over every controller SDL sees now: those MHGU_PAD allows (all without it), first in use
@@ -889,13 +1090,13 @@ static void menu_ptr_click(int btn, float mx, float my, int clicks) {
     if (btn != SDL_BUTTON_LEFT) return;
     if (menu_ptr_slider(mx, my, clicks > 0 ? clicks : 1)) return;
     int hit = menu_ptr_hit(mx, my);
-    if (hit >= 0) menuptr_select_at(hit, true, menu_ptr_gx, menu_ptr_gy);
+    if (hit >= 0) menuptr_select_at(hit, true, menu_ptr_gx, menu_ptr_gy), menu_lmb_down = true;
     else if (hit == MENUPTR_PAGE_LEFT) host_input_press("LEFT", 12);
     else if (hit == MENUPTR_PAGE_RIGHT) host_input_press("RIGHT", 12);
     // (a screen of a hunt's menu with no known cells - an option being changed in Options, Quest Info..., a "how many?"
     // count or a message waiting for Confirm: the click is Confirm there, as a right click is Cancel; a click beside a
     // known menu's rows still does nothing)
-    else if (!menuptr_open() || menuptr_click_confirms()) host_input_press("A", 12);
+    else if (!menuptr_open() || menuptr_click_confirms()) host_input_press("A", 12), menu_lmb_down = menu_a_hold = true;
 }
 static void menu_ptr_wheel(int n) {  // (n > 0 up: a menu of pages turns to the previous one; else the row above)
     if (menuptr_slider_open()) return menuptr_slider_step(n > 0 ? 1 : -1);  // (Skin Tone: a tone a notch)
@@ -909,16 +1110,46 @@ static void menu_ptr_wheel(int n) {  // (n > 0 up: a menu of pages turns to the 
 }
 
 static volatile int g_last_dev = -1;  // the device a button was last pressed on: 0 controller, 1 keyboard and mouse
+// A touch screen's tap as SDL passes it on: a left click of SDL_TOUCH_MOUSEID (a Steam Deck's screen, a phone's). It
+// points at a menu, captures the mouse as a click does, and a finger dragged turns the captured camera, but a tap never
+// holds a button: a finger on the Deck's screen held X (Mouse Left's default), and the controller's X presses meanwhile were
+// no presses - for good when its release went missing (issue #470). Under gamescope the taps can come as a real mouse
+// instead: [Mouse] MouseInput = Off for those.
+static bool touch_mouse(const SDL_Event *e) {
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) return e->button.which == SDL_TOUCH_MOUSEID;
+    return e->type == SDL_EVENT_MOUSE_MOTION && e->motion.which == SDL_TOUCH_MOUSEID;
+}
 void host_input_event(const SDL_Event *e) {
-    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_last_dev = 0, pad_pressed(e->gbutton.which), menu_ptr_idle();
-    else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e->gaxis.value > 16000 || e->gaxis.value < -16000)) menu_ptr_idle();
-    else if ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) || e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) g_last_dev = 1;
+    bool touch = touch_mouse(e), mouse_on = config_live_mouse_input();
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        pad_pressed(e->gbutton.which);
+        if (pad_id_usable(e->gbutton.which)) g_last_dev = 0, menu_ptr_idle();  // (not another window's controller)
+    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e->gaxis.value > 16000 || e->gaxis.value < -16000) &&
+               pad_id_usable(e->gaxis.which))
+        menu_ptr_idle();
+    else if ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) || (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && !touch && mouse_on))
+        g_last_dev = 1;  // (a tap is no keyboard and mouse: the controller's prompts stay)
     if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) {
         if (e->key.scancode < SDL_SCANCODE_COUNT) ui_keys[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
     } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) ui_mouse |= 1u << e->button.button;
     else if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) ui_mouse &= ~(1u << e->button.button);
     else if (e->type == SDL_EVENT_MOUSE_WHEEL && e->wheel.integer_y) ui_wheel_until[e->wheel.integer_y > 0 ? 0 : 1] = plat_now_ns() + 150000000ull;
     else if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) memset(ui_keys, 0, sizeof ui_keys), ui_mouse = 0;
+    // (a release lets go whoever takes the event below: one lost there held that button - Mouse Left's X - until Forge's
+    // menu opened)
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_UP && e->button.button >= 1 && e->button.button <= SDL_BUTTON_X2)
+        mouse_held &= ~(1u << e->button.button);
+    if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {  // (the log: each device's first click, a touch screen's or a mouse's)
+        static SDL_MouseID seen[8];
+        static int nseen;
+        bool known = false;
+        for (int i = 0; i < nseen && !known; i++) known = seen[i] == e->button.which;
+        if (!known && nseen < 8) {
+            seen[nseen++] = e->button.which;
+            LOG("[input] first click from mouse %u%s\n", (unsigned)e->button.which,
+                touch ? " (a touch screen: never a button held)" : "");
+        }
+    }
     mods_mouse_event(e);  // (the mouse for mods: every event, whoever takes it)
     mods_key_event(e);
     if (overlay_event(e)) return;  // (Forge's menu open: keyboard and mouse are its)
@@ -946,9 +1177,10 @@ void host_input_event(const SDL_Event *e) {
             } else if (e->key.scancode == SDL_SCANCODE_ESCAPE) {
                 if (mouse_grab || mouse_captured) LOG("[input] mouse released\n");
                 mouse_grab = false, mouse_released = true;
-            } else if (e->key.scancode == SDL_SCANCODE_F12 && !(e->key.mod & SDL_KMOD_SHIFT))
+            } else if (e->key.scancode == SDL_SCANCODE_F12 && !(e->key.mod & SDL_KMOD_SHIFT)) {
+                g_shot_notify = true;
                 snprintf(g_shot_request, sizeof g_shot_request, "shots/shot_%llu_%d.png", (unsigned long long)t, nshot++);
-            else if (e->key.scancode == SDL_SCANCODE_F11) {
+            } else if (e->key.scancode == SDL_SCANCODE_F11) {
                 ui_toggle_fullscreen();
             } else if (e->key.scancode == SDL_SCANCODE_F12) {
                 snprintf(g_burst_name, sizeof g_burst_name, "burst_%llu_%d", (unsigned long long)t, nshot++);
@@ -974,11 +1206,12 @@ void host_input_event(const SDL_Event *e) {
         // (only a captured mouse: the hunt camera's counts, elsewhere the right stick. A free pointer moves nothing: the
         // game's menus can't be pointed at, so a pointer passing over the window must not turn the stick; a menu whose rows
         // are known is the exception: it selects the row under it)
+        if (!mouse_on) break;  // ([Mouse] MouseInput = Off. A finger dragged still turns a captured camera)
         if (mouse_captured) mouse_dx += e->motion.xrel, mouse_dy += e->motion.yrel;
         else if (menu_ptr) menu_ptr_move(e->motion.x, e->motion.y);
         break;
     case SDL_EVENT_MOUSE_WHEEL: {  // (what [Keybinds] says: by default the item bar)
-        int n = wheel_notches(e);
+        int n = mouse_on ? wheel_notches(e) : 0;
         if (mouse_captured && n) wheel_turn(n);
         else if (menu_ptr && n) menu_ptr_wheel(n);
         break;
@@ -988,14 +1221,16 @@ void host_input_event(const SDL_Event *e) {
         if (btn < 1 || btn > SDL_BUTTON_X2) break;
         if (!e->button.down) {
             mouse_held &= ~(1u << btn);
-            if (btn == SDL_BUTTON_LEFT) menu_ptr_drag = false;
-        } else if (host_input_mouse_free()) {
-            break;  // (a mod's free pointer: the click is the mod's only)
+            if (btn == SDL_BUTTON_LEFT) menu_ptr_drag = menu_lmb_down = menu_a_hold = false;
+        } else if (!mouse_on || host_input_mouse_free()) {
+            break;  // ([Mouse] MouseInput = Off; a mod's free pointer: the click is the mod's only)
         } else if (menu_ptr && !mouse_captured) {
             menu_ptr_click(btn, e->button.x, e->button.y, e->button.clicks);  // (the menu's: not a capture, not a button)
         } else if (!mouse_captured && !mouse_no_capture) {  // (the click that captures the mouse is not a button press)
             if (!mouse_grab) LOG("[input] capturing the mouse\n");
             mouse_grab = true, mouse_released = false;
+        } else if (touch) {
+            break;  // (a tap: never a button held - touch_mouse. Its capture above lets a finger turn the camera)
         } else {
             mouse_held |= 1u << btn;
         }
@@ -1004,6 +1239,7 @@ void host_input_event(const SDL_Event *e) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:
         memset(keys, 0, sizeof keys);
         mouse_held = 0, mouse_grab = false, mouse_released = true;
+        menu_lmb_down = menu_a_hold = false;
         config_window_focus(false);  // ([Audio] MuteInBackground)
         if (config_editable().mute_in_background) LOG("[input] window in the background: sound muted\n");
         break;
@@ -1058,12 +1294,15 @@ static void mouse_update(int *rx, int *ry) {
     if (menuptr_open()) menu_tree = true;
     else if (!input_view_hunt_menu_open()) menu_tree = false;
     // ([Mouse] MenuMouse = Off: never - the mouse stays the camera / right stick and its clicks the keybinds' buttons)
-    bool menu = menu_tree && config_live_menu_mouse() && !overlay_menu_open() && !chat_active() && !host_input_mouse_free();
+    // ([Mouse] MouseInput = Off: nothing - no pointer, no capture, no button held)
+    bool mouse_on = config_live_mouse_input();
+    if (!mouse_on) mouse_held = 0, mouse_grab = false;
+    bool menu = mouse_on && menu_tree && config_live_menu_mouse() && !overlay_menu_open() && !chat_active() && !host_input_mouse_free();
     // (a mouse captured with a controller in use - MouseCapture = Hunt, or a click long ago - is not the one in use)
     if (menu && !menu_ptr) menu_ptr_idle(), menu_ptr_live = menu_ptr_warp = mouse_captured && host_input_last_device() == 1;
     if (!menu) menu_ptr_idle(), menu_ptr_warp = false;
     menu_ptr = menu;
-    bool want = (mouse_grab || auto_cap) && !menu && !overlay_menu_open() && !chat_active() && !host_input_mouse_free();
+    bool want = (mouse_grab || auto_cap) && mouse_on && !menu && !overlay_menu_open() && !chat_active() && !host_input_mouse_free();
     SDL_Window *w = ui_window();
     if (want != mouse_captured && w) {
         if (SDL_SetWindowRelativeMouseMode(w, want) || !want) {
@@ -1131,23 +1370,74 @@ static void mouse_update(int *rx, int *ry) {
 // only its stop time moves).
 #define RUMBLE_STEP 0x0C00            // (of 0xFFFF: ~5%; the DualSense's motors take 8 bits)
 #define RUMBLE_CHANGE_NS 50000000ull
+// The game sends its rumble every 5 ms while its vibration thread runs (each target, zero too). A strength it stopped
+// sending is dropped after RUMBLE_STALE_NS: else a rumble the game never sent a zero for runs on (issue 520, a roar
+// cut short), and so does one left when the game is held (paused, in the background).
+#define RUMBLE_STALE_NS 250000000ull
+
+#ifdef __ANDROID__
+// Android: the device's own vibrator for a controller SDL can't rumble. SDL's Android backend rumbles a controller only
+// when InputDevice.getVibratorManager() lists a motor for it, and handhelds' built-in pads (AYN Odin / Thor, Retroid...)
+// list none: their motors are the system vibrator, which SDL's haptic subsystem has as "VIBRATOR_SERVICE" (Java's
+// SDLHapticHandler; one strength, as Vibrator.vibrate's amplitude). Opened the first time it's needed. A phone with a
+// controller that has no motors vibrates itself then.
+static SDL_Haptic *device_vibrator(void) {
+    static bool tried;
+    static SDL_Haptic *vib;
+    if (tried) return vib;
+    tried = true;
+    if (!SDL_InitSubSystem(SDL_INIT_HAPTIC)) {
+        LOG("[input] device vibrator: SDL haptics won't start: %s\n", SDL_GetError());
+        return NULL;
+    }
+    int n = 0;
+    SDL_HapticID *ids = SDL_GetHaptics(&n);
+    for (int i = 0; i < n && !vib; i++) {
+        SDL_Haptic *h = SDL_OpenHaptic(ids[i]);
+        if (h && SDL_InitHapticRumble(h)) vib = h;
+        else if (h) SDL_CloseHaptic(h);
+    }
+    SDL_free(ids);
+    if (vib) LOG("[input] device vibrator: %s, rumble for controllers without their own\n", SDL_GetHapticName(vib));
+    else LOG("[input] device vibrator: none (%d haptic device(s))\n", n);
+    return vib;
+}
+#endif
+
 static void rumble_update(void) {
     static uint32_t sent, peak, sends;
     static uint64_t sent_ns, on_ns;
     static SDL_Gamepad *sent_pad;
-    static bool wireless;
+    static bool wireless, failed_logged, stale;
+    static SDL_Haptic *vib;  // (Android: the device's vibrator stands in for this controller's motors)
     uint32_t v = input_rumble();
-    uint64_t now = plat_now_ns();
+    uint64_t at = input_rumble_ns(), now = plat_now_ns();  // (in that order: a newer `at` than `now` would wrap)
+    if (v && now - at >= RUMBLE_STALE_NS) {
+        if (!stale) LOG("[input] rumble: the game stopped sending (low %u high %u), motors off\n", v >> 16, v & 0xFFFF);
+        stale = true, v = 0;
+    } else if (v) {
+        stale = false;
+    }
     if (v && !on_ns) on_ns = now, peak = 0, sends = 0;  // (the log: each rumble's length, strongest motor values, reports)
     if (v) peak = ((v >> 16) > (peak >> 16) ? v & 0xFFFF0000u : peak & 0xFFFF0000u) | ((v & 0xFFFF) > (peak & 0xFFFF) ? v & 0xFFFF : peak & 0xFFFF);
     if (!v && on_ns) {
         LOG("[input] rumble %.0f ms, low %u high %u, %u strength(s) sent%s\n", (now - on_ns) / 1e6, peak >> 16, peak & 0xFFFF,
-            sends, pad ? (wireless ? " (wireless)" : "") : " (no controller)");
+            sends, !pad ? " (no controller)" : vib ? " (device vibrator)" : wireless ? " (wireless)" : "");
         on_ns = 0;
     }
-    if (!pad) { sent_pad = NULL; return; }
-    if (pad != sent_pad)
+    if (!pad) {
+        if (vib && sent) SDL_StopHapticRumble(vib);
+        sent_pad = NULL, vib = NULL;
+        return;
+    }
+    if (pad != sent_pad) {
+        if (vib && sent) SDL_StopHapticRumble(vib);
         sent = 0, sent_pad = pad, wireless = SDL_GetGamepadConnectionState(pad) == SDL_JOYSTICK_CONNECTION_WIRELESS;
+        vib = NULL;
+#ifdef __ANDROID__
+        if (!pad_can_rumble(pad)) vib = device_vibrator();
+#endif
+    }
     bool change;
     if (!v || !sent) {
         change = v != sent;  // (start, stop)
@@ -1155,10 +1445,18 @@ static void rumble_update(void) {
         int dl = abs((int)(v >> 16) - (int)(sent >> 16)), dh = abs((int)(v & 0xFFFF) - (int)(sent & 0xFFFF));
         change = (dl >= RUMBLE_STEP || dh >= RUMBLE_STEP) && now - sent_ns >= RUMBLE_CHANGE_NS * (wireless ? 2 : 1);
     }
-    bool renew = v && now - sent_ns >= 100000000ull;
+    // (the vibrator less often, for longer: each call restarts Android's one-shot vibration, a stutter on some motors)
+    bool renew = v && now - sent_ns >= (vib ? 500000000ull : 100000000ull);
     if (!change && !renew) return;
     uint32_t out = change ? v : sent;
-    SDL_RumbleGamepad(pad, (Uint16)(out >> 16), (Uint16)out, out ? 200 : 0);
+    if (vib) {  // (one motor: the stronger of the two)
+        uint32_t m = (out >> 16) > (out & 0xFFFF) ? out >> 16 : out & 0xFFFF;
+        if (m) SDL_PlayHapticRumble(vib, m / 65535.0f, 1000);
+        else SDL_StopHapticRumble(vib);
+    } else if (!SDL_RumbleGamepad(pad, (Uint16)(out >> 16), (Uint16)out, out ? 200 : 0) && !failed_logged) {
+        failed_logged = true;  // (once a run: it fails the same way every 5 ms)
+        LOG("[input] rumble not sent: %s\n", SDL_GetError());
+    }
     if (change && v) sends++;
     sent = out, sent_ns = now;
 }
@@ -1288,10 +1586,32 @@ static void act_update(uint64_t b, uint64_t script_b, bool suppress) {
     input_act_stage(&s);
 }
 
+// A controller stick's dead zone ([Controls] Left/RightStickDeadzone, percent of a full tilt). The game itself ignores
+// either stick below about 39% tilt (a round dead zone, the same on both: measured 2026-12-02 with scripted tilts,
+// the hunter stands still at 39.0% and walks at 39.3%, diagonals too; the camera, 2026-10-23, turns from 40%). So the
+// stick is rescaled: below the setting it is centred, from there the tilt starts just past the game's dead zone and
+// reaches full tilt with the stick, so a smaller setting makes small tilts count and 39 is what the game had alone.
+// Round, not per axis: the old fixed dead zone (each axis below 9% dropped) pulled a slightly slanted stick onto the
+// nearest straight direction.
+#define GAME_STICK_DEADZONE 0.395f
+static void stick_deadzone(int *x, int *y, int percent) {
+    float fx = (float)*x / 32767.0f, fy = (float)*y / 32767.0f, d = (float)percent / 100.0f;
+    float m = sqrtf(fx * fx + fy * fy);
+    if (m <= d || m <= 0.0f) {
+        *x = *y = 0;
+        return;
+    }
+    float tilt = GAME_STICK_DEADZONE + (1.0f - GAME_STICK_DEADZONE) * ((m > 1.0f ? 1.0f : m) - d) / (1.0f - d);
+    *x = (int)lrintf(fx / m * tilt * 32767.0f), *y = (int)lrintf(fy / m * tilt * 32767.0f);
+}
+
 void host_input_update(void) {
     if (nscript < 0) script_parse();
     rumble_update();
-    if (menuptr_take_confirm()) host_input_press("A", 12);  // (a menu's row clicked and now selected)
+    if (menuptr_take_confirm()) {  // (a menu's row clicked and now selected; held on: A held with it)
+        host_input_press("A", 12);
+        menu_a_hold = menu_lmb_down;
+    }
     {   // (a menu that runs its cursor only on a press: a short Down makes it run, and the jump or page goes with it; one
         // whose cursor never runs - a prompt: a step toward the cell, given time to show before the next)
         static uint64_t nudged, wait_ns = 60000000ull;
@@ -1304,6 +1624,7 @@ void host_input_update(void) {
         }
     }
     control_poll();
+    pick_refresh();
     quickhunt_poll();  // (debug, MHGU_QUICKHUNT: runtime/hle/quickhunt.c)
     textinput_update();
     uint64_t b = 0;
@@ -1372,11 +1693,11 @@ void host_input_update(void) {
         overlay_face_positions(menu_positions);
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) b |= B(BTN_ZL);
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) b |= B(BTN_ZR);
-        // sticks: SDL's y is down; a small dead zone against drift
+        // sticks: SDL's y is down; the dead zones of the settings
         int ax[4] = {SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
                      SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)};
-        for (int i = 0; i < 4; i++)
-            if (ax[i] > -3000 && ax[i] < 3000) ax[i] = 0;
+        stick_deadzone(&ax[0], &ax[1], config_live_stick_deadzone(0));
+        stick_deadzone(&ax[2], &ax[3], config_live_stick_deadzone(1));
         lx += ax[0], ly += ax[1], rx += ax[2], ry += ax[3];
         static const char *dbg;  // (MHGU_PAD_DEBUG=1) every raw SDL controller change: finds a button that presses itself
         if (!dbg) dbg = getenv("MHGU_PAD_DEBUG") ? "1" : "";
@@ -1412,6 +1733,7 @@ void host_input_update(void) {
         if (st->stick == 0) lx = st->x, ly = st->y;
         if (st->stick == 1) rx = st->x, ry = st->y;
     }
+    if (menu_a_hold) b |= B(BTN_A), script_b |= B(BTN_A);  // (a menu's left click held: no key behind it, as a press)
 
     // A controller can reach host settings without needing a keyboard.
     static bool settings_chord;
@@ -1435,9 +1757,10 @@ void host_input_update(void) {
                         b & B(BTN_LEFT), b & B(BTN_RIGHT), b & B(BTN_L), b & B(BTN_R), b & B(BTN_PLUS),
                         b & B(BTN_MINUS), clamp_axis(lx) / 32767.0f, clamp_axis(ly) / 32767.0f};
         static bool swallow;  // the button chosen stays down for a while: it is not a press in the menu either
-        bool choosing = settings_panel_pad_capture();
-        int chosen = pad_capture_poll(choosing);
+        bool choosing = settings_panel_pad_capture() || settings_panel_controller_capture();
+        int chosen = pad_capture_poll(settings_panel_pad_capture());
         if (chosen) settings_panel_pad(chosen), swallow = true;
+        if (pick_swallow) pick_swallow = false, swallow = true;
         else if (swallow && !pad_any_held()) swallow = false;
         if (choosing || swallow) memset(&p, 0, sizeof p);
         overlay_pad(&p);

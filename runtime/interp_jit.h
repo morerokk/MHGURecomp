@@ -49,7 +49,7 @@ void jit_mem_free(void *base, size_t n, void *rf);
 #define JO_RET   128  // the run's return address (a direct branch to it goes back to the loop)
 #define JO_LINK  132  // set by an exit through a call (BL / BLX)
 #define JO_SITE  136  // the exit's patchable jump (offset in the arena; 0: none); JO_EXIT 1: the stale block's entry
-#define JO_RETPC 140  // a call's return address (the instruction after it)
+#define JO_RETPC 140  // a call's or a direct jump's return address (the instruction after it; 0: an indirect jump)
 #define JO_EXIT  144  // 1: the block at eax changed and must be rebuilt
 #define JO_GEN   148  // g_code_gen the arena's blocks were made for
 #define JO_INSNS 152  // (u64) instructions run (MHGU_INTERP_STATS)
@@ -77,7 +77,7 @@ typedef struct JitTls {
 } JitTls;
 static __thread JitTls *t_jit;
 static __thread int t_jit_failed;
-static int jit_mode = -1;  // 0 off, 1 on
+static int jit_mode = -1;  // 0 off, 1 on (g_interp_jit: interp.c)
 // (debug) MHGU_JIT_DUMP=<file>: every block made, as {u64 host address, u32 guest pc, u32 instructions, u32 bytes,
 // the code} records, for a disassembler (with a sampling profile: where JIT code spends its time)
 static FILE *jit_dump;
@@ -274,7 +274,7 @@ static void jit_run(Cpu *c, JitTls *t) {
         uint8_t *code = jit_get(t, pc, ret);
         if (code) {
             ep = t->epoch;
-            JF(c, JO_RET) = ret, JF(c, JO_GEN) = t->gen, JF(c, JO_LINK) = 0, JF(c, JO_EXIT) = 0;
+            JF(c, JO_RET) = ret, JF(c, JO_GEN) = t->gen, JF(c, JO_LINK) = 0, JF(c, JO_EXIT) = 0, JF(c, JO_RETPC) = 0;
             uint64_t i0 = *(uint64_t *)((uint8_t *)c + JO_INSNS);
             t->in_jit++;
             next = t->enter(c, code, t->ptrs);
@@ -298,7 +298,7 @@ static void jit_run(Cpu *c, JitTls *t) {
             retpc = last + 4;
         }
         if (next == ret && !link && c->r[13] >= sp) break;
-        if (interp_owns(next)) {
+        if (interp_owns(next) && !hooked_entry(next, link, retpc ? retpc - 4 : 0, pc)) {
             if (site && t->epoch == ep) {  // chain the exit to the next block
                 uint8_t *nb = jit_get(t, next, ret);
                 if (nb && t->epoch == ep) jit_patch_site(t, site, nb);
@@ -328,11 +328,13 @@ static void jit_run(Cpu *c, JitTls *t) {
 static int jit_enabled(void) {
     if (jit_mode < 0) {
         const char *s = getenv("MHGU_JIT");
-        jit_mode = !(s && (!strcmp(s, "0") || !strcmp(s, "off")));
+        bool env_off = s && (!strcmp(s, "0") || !strcmp(s, "off"));
+        jit_mode = !env_off && g_interp_jit;
         const char *d = getenv("MHGU_JIT_DUMP");
         if (jit_mode && d && *d) jit_dump = fopen(d, "wb");
         LOG("[interp] JIT %s\n", jit_mode ? "on (" JIT_ARCH "): interpreted code runs as host code (MHGU_JIT=0: off)"
-                                          : "off (MHGU_JIT=0)");
+                                 : env_off ? "off (MHGU_JIT=0)"
+                                           : "off ([Performance] JIT = Off)");
     }
     return jit_mode;
 }

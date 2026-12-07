@@ -9,7 +9,12 @@
 // gamma) that the game presents.
 //  - H is learnt each frame: the first texture the last draw before a present sampled (P is the presented texture).
 //  - The start of the HUD: the first draw into H that is not a post pass (a draw of <= 6 vertices that samples a
-//    render target other than H), or else the draw into a window texture that samples H. There, before that draw:
+//    render target other than H) nor late 3D, or else the draw into a window texture that samples H. Late 3D: draws
+//    into H that test the scene's depth target (>= 16 depth-writing draws this frame) before any 2D draw into H, the
+//    game's translucent pass after its post passes (Astalos's wing membranes, Glavenus quests' 7b4c0100). They sample
+//    the post-processed picture at FragCoord / the render size (their uniform buffer), so they belong to the scene:
+//    drawn on the output-size stand-in they read it 1.7x off at Balanced (the wings showed the screen shrunk towards
+//    its top-left corner) and lost the scene's depth. There, before that draw:
 //      scene frame (D had >= 16 depth-writing draws this frame and the main camera was captured): prep (D -> R32F
 //        depth, camera motion vectors from it and the current / previous camera: fsr_prep below), then FSR with H as
 //        its colour input, into H' (H's stand-in at the output size);
@@ -56,6 +61,7 @@
 #include "fsr.h"
 #include "metalfx.h"
 #include "shaders.h"
+#include "sgsr2.h"
 
 bool g_fsr_on;
 static bool use_mfx;  // [Upscaler] MetalFX: Apple's temporal scaler takes FSR's inputs instead of FSR (metalfx.m)
@@ -1234,7 +1240,7 @@ static FfxVkPortableImage ffx_image(TexBackend *b, VkImageUsageFlags usage) {
 static NvnTexture *g_h;                        // the full-screen image (learnt at the presents)
 static NvnTexture *last_target, *last_src;     // the frame's last draw: its target, the first texture it sampled
 static bool frame_open, redirect, frame_fsr;   // a draw seen since the present; from the start of the HUD on; FSR ran
-static uint32_t h_draws;                       // draws into H so far (post passes)
+static uint32_t h_draws, h_late;               // draws into H so far: post passes, late 3D (see the top)
 static struct { NvnTexture *t; uint32_t n; } depths[4];
 static NvnTexture *mask_first;                 // the first render-size colour target drawn with depth (frame_mask)
 static struct { NvnTexture *t; uint32_t n; } colors[4];  // depth-writing draws per render-size colour target
@@ -1256,7 +1262,7 @@ static uint64_t last_dispatch_ns, frame_id;
 // per-second log (MHGU_FSR_LOG)
 static uint32_t n_fsr, n_scaled, n_none, n_match, n_nomatch, n_reset, lag_hist[4], n_objv_frames, n_react_frames;
 static uint64_t log_t0;
-static char why_last[96];
+static char why_last[128];
 
 static bool is_rt(NvnTexture *t) { return t && t->backend && ((TexBackend *)t->backend)->gpu_owned; }
 
@@ -1482,6 +1488,12 @@ static NvnTexture *scene_depth(uint32_t *draws) {
     return best >= 0 ? depths[best].t : NULL;
 }
 
+// The depth-writing draws into depth target t so far this frame (0: none, or not a render-size target).
+static uint32_t scene_depth_draws(NvnTexture *t) {
+    for (int i = 0; t && i < 4; i++) if (depths[i].t == t) return depths[i].n;
+    return 0;
+}
+
 // The camera capture of this frame (see the top).
 static bool frame_camera(CamRecord *c) {
     if (matched_seq && camjit_get(matched_seq, c)) return true;
@@ -1577,7 +1589,7 @@ static void frame_begin(void) {
     menu_cams_late = menu_cams;
     menu_2d = false, menu_2d_scene = menu_models = menu_cams = 0;
     redirect = frame_fsr = false;
-    h_draws = 0;
+    h_draws = h_late = 0;
     memset(depths, 0, sizeof depths);
     matched_seq = 0;
     match_tries = 0;
@@ -1614,7 +1626,8 @@ static void scale_to_stand(NvnTexture *h, NvnTexture *hs) {
 
 // prep + FSR: H -> H'. false: not done (H' untouched).
 static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture *mask, const CamRecord *cam) {
-    if (!use_mfx && !ctx_make()) return false;
+    bool sgsr2 = !use_mfx && g_config.upscaler_method == UPSCALER_SGSR2;  // (MetalFX takes the Mac's place of both)
+    if (!use_mfx && !sgsr2 && !ctx_make()) return false;  // SGSR 2 needs no FFX context (and no FFX device capabilities)
     TexBackend *hb = vk_tex(h, true), *db = vk_tex(depth, true), *ob = hs->backend;
     if (hb->width != rw || hb->height != rh || db->width != rw || db->height != rh) {
         static int nlog;
@@ -1650,6 +1663,16 @@ static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture
         } else {
             reset = true;
         }
+    }
+    // SGSR 2's bSameCamera / minLerpContribution: the camera matrices of this frame and the last FSR frame
+    bool same_camera = !reset;
+    if (same_camera) {
+        double vc[16], vp[16];
+        view_proj(cam, vc);
+        view_proj(&prev_cam, vp);
+        float diff = 0.0f;
+        for (int i = 0; i < 16; i++) diff += (float)fabs(vc[i] - vp[i]);
+        if (diff >= 1e-5f) same_camera = false;  // (Qualcomm's sample: the sum of |VP - prevVP|)
     }
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
@@ -1719,59 +1742,70 @@ static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture
         ts_write(cb, TS_UP1);
         goto upscaled;
     }
-    // 2. FSR
-    uint64_t now = plat_now_ns();
-    float dt = last_dispatch_ns ? (float)((now - last_dispatch_ns) / 1e6) : 16.7f;
-    if (dt < 1.0f) dt = 1.0f;
-    if (dt > 100.0f) dt = 100.0f;
-    last_dispatch_ns = now;
-    FfxVkPortableUpscaleDispatchInfo di = {.structSize = sizeof di, .commandBuffer = cb};
-    di.color = ffx_image(hb, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    di.depth = ffx_image(&img_depth, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-    di.motionVectors = ffx_image(&img_mvf, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-    di.exposure = ffx_image(NULL, 0);
-    di.reactiveMask = ffx_image(react ? &img_react : NULL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-    di.transparencyAndCompositionMask = ffx_image(NULL, 0);
-    di.output = ffx_image(ob, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    static float jsign[2] = {0, 0};  // (debug) MHGU_FSR_JITTER_SIGN=sx,sy: other sign conventions, to check this one
-    if (!jsign[0]) {
-        const char *e = getenv("MHGU_FSR_JITTER_SIGN");
-        if (!e || sscanf(e, "%f,%f", &jsign[0], &jsign[1]) != 2) jsign[0] = jsign[1] = 1.0f;
+    // 2. the upscaler: Qualcomm's SGSR 2 or AMD's FSR 3.1, into the same output stand-in
+    if (sgsr2) {
+        ts_write(cb, TS_UP0);
+        if (!vk_sgsr2_dispatch(cb, hb, db, &img_vel, ob, push, cam, objv, same_camera, reset)) {
+            static int nlog;
+            if (nlog++ < 20) LOG("[sgsr2] dispatch failed: the picture is scaled this frame\n");
+            ts_frame_end(true);
+            return false;
+        }
+        ts_write(cb, TS_UP1);
+    } else {
+        uint64_t now = plat_now_ns();
+        float dt = last_dispatch_ns ? (float)((now - last_dispatch_ns) / 1e6) : 16.7f;
+        if (dt < 1.0f) dt = 1.0f;
+        if (dt > 100.0f) dt = 100.0f;
+        last_dispatch_ns = now;
+        FfxVkPortableUpscaleDispatchInfo di = {.structSize = sizeof di, .commandBuffer = cb};
+        di.color = ffx_image(hb, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        di.depth = ffx_image(&img_depth, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        di.motionVectors = ffx_image(&img_mvf, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        di.exposure = ffx_image(NULL, 0);
+        di.reactiveMask = ffx_image(react ? &img_react : NULL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        di.transparencyAndCompositionMask = ffx_image(NULL, 0);
+        di.output = ffx_image(ob, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        static float jsign[2] = {0, 0};  // (debug) MHGU_FSR_JITTER_SIGN=sx,sy: other sign conventions, to check this one
+        if (!jsign[0]) {
+            const char *e = getenv("MHGU_FSR_JITTER_SIGN");
+            if (!e || sscanf(e, "%f,%f", &jsign[0], &jsign[1]) != 2) jsign[0] = jsign[1] = 1.0f;
+        }
+        di.jitterOffset = (FfxVkPortableFloat2){jsign[0] * cam->jitter[0], jsign[1] * cam->jitter[1]};  // (the picture shift)
+        di.motionVectorScale = (FfxVkPortableFloat2){1.0f, 1.0f};
+        di.renderSize = (FfxVkPortableExtent2D){rw, rh};
+        di.outputSize = (FfxVkPortableExtent2D){ow, oh};
+        di.frameTimeMilliseconds = dt;
+        di.preExposure = 1.0f;
+        float n = cam->near, f = cam->far;
+        if (!(n > 0.0f) || !(f > n)) n = 8.0f, f = 50000.0f;
+        di.cameraNear = n, di.cameraFar = f;
+        di.cameraVerticalFovRadians = cam->fovy > 0.05f && cam->fovy < 3.0f ? cam->fovy : 1.0f;
+        di.viewSpaceToMeters = 0.01f;
+        di.sharpness = sharpness;
+        di.enableSharpening = sharpness > 0.0f;
+        di.reset = reset;
+        di.frameId = ++frame_id;
+        uint64_t issues = ffxVkPortableValidateUpscaleDispatchInfo(&ctx_ci, &di);
+        if (issues) {
+            static int nlog;
+            for (uint64_t bit = 1; bit && nlog < 20; bit <<= 1)
+                if (issues & bit) { nlog++; LOG("[fsr] dispatch rejected: %s\n", ffxVkPortableValidationIssueName(bit)); }
+            return false;
+        }
+        ts_write(cb, TS_UP0);
+        FfxVkPortableResult r = ffxVkPortableUpscaleContextRecordDispatch(ctx, &di);
+        if (r != FFX_VK_PORTABLE_OK) {
+            static int nlog;
+            if (nlog++ < 20) LOG("[fsr] dispatch failed: %d\n", r);
+            ts_frame_end(true);
+            return false;
+        }
+        vk_full_barrier(cb);
+        ts_write(cb, TS_UP1);
     }
-    di.jitterOffset = (FfxVkPortableFloat2){jsign[0] * cam->jitter[0], jsign[1] * cam->jitter[1]};  // (the picture shift)
-    di.motionVectorScale = (FfxVkPortableFloat2){1.0f, 1.0f};
-    di.renderSize = (FfxVkPortableExtent2D){rw, rh};
-    di.outputSize = (FfxVkPortableExtent2D){ow, oh};
-    di.frameTimeMilliseconds = dt;
-    di.preExposure = 1.0f;
-    float n = cam->near, f = cam->far;
-    if (!(n > 0.0f) || !(f > n)) n = 8.0f, f = 50000.0f;
-    di.cameraNear = n, di.cameraFar = f;
-    di.cameraVerticalFovRadians = cam->fovy > 0.05f && cam->fovy < 3.0f ? cam->fovy : 1.0f;
-    di.viewSpaceToMeters = 0.01f;
-    di.sharpness = sharpness;
-    di.enableSharpening = sharpness > 0.0f;
-    di.reset = reset;
-    di.frameId = ++frame_id;
-    uint64_t issues = ffxVkPortableValidateUpscaleDispatchInfo(&ctx_ci, &di);
-    if (issues) {
-        static int nlog;
-        for (uint64_t bit = 1; bit && nlog < 20; bit <<= 1)
-            if (issues & bit) { nlog++; LOG("[fsr] dispatch rejected: %s\n", ffxVkPortableValidationIssueName(bit)); }
-        return false;
-    }
-    ts_write(cb, TS_UP0);
-    FfxVkPortableResult r = ffxVkPortableUpscaleContextRecordDispatch(ctx, &di);
-    if (r != FFX_VK_PORTABLE_OK) {
-        static int nlog;
-        if (nlog++ < 20) LOG("[fsr] dispatch failed: %d\n", r);
-        ts_frame_end(true);
-        return false;
-    }
-    vk_full_barrier(cb);
-    ts_write(cb, TS_UP1);
 upscaled:
     if (anim) anim_bypass(cb, hb, ob, cam->jitter);  // (animated surfaces: the current input there)
     prev_store(cb, hb);
@@ -1819,7 +1853,9 @@ static void hud_start(const char *why) {
         vkCmdClearDepthStencilImage(vk_cmd(), b->image, VK_IMAGE_LAYOUT_GENERAL, &far, 1, &rg);
         vk_full_barrier(vk_cmd());
     }
-    if (logging) snprintf(why_last, sizeof why_last, "%s, %u post draws before it, depth draws %u", why, h_draws, dn);
+    if (logging)
+        snprintf(why_last, sizeof why_last, "%s, %u post draws and %u late 3D draws before it, depth draws %u", why, h_draws,
+                 h_late, dn);
 }
 
 void vk_fsr_draw(const FsrDraw *d) {
@@ -1849,6 +1885,7 @@ void vk_fsr_draw(const FsrDraw *d) {
         bool reads_rt = false;
         for (int i = 0; i < d->ntex; i++) reads_rt |= d->tex[i] != g_h && is_rt(d->tex[i]);
         if (post && reads_rt) { h_draws++; return; }
+        if (!menu_2d && d->depth_test && scene_depth_draws(d->depth) >= 16) { h_late++; return; }  // (late 3D, see the top)
         if (!menu_2d) menu_2d = true, scene_depth(&menu_2d_scene);
         bool late = menu_models_late || menu_cams_late;  // (menus: their models first)
         if (late && (menu_models < menu_models_late || menu_cams < menu_cams_late || d->depth_write)) return;
@@ -2004,19 +2041,23 @@ void vk_fsr_init(void) {
     if (!g_config.fsr || !g_fsr_output[0]) return;
     rw = g_render_size[0], rh = g_render_size[1], ow = g_fsr_output[0], oh = g_fsr_output[1];
     logging = getenv("MHGU_FSR_LOG") != NULL;
-    if (g_vk.api11) { LOG("[fsr] FSR 3.1 needs Vulkan 1.2: FSR off, the picture is scaled from %ux%u\n", rw, rh); return; }
+    bool sgsr2 = g_config.upscaler_method == UPSCALER_SGSR2;
+    if (g_vk.api11 && !sgsr2) { LOG("[fsr] FSR 3.1 needs Vulkan 1.2: FSR off, the picture is scaled from %ux%u\n", rw, rh); return; }
     if (g_config.fsr_metalfx) {
         if (!g_vk.metal_objects || g_vk.fences)
-            LOG("[fsr] MetalFX needs MoltenVK's VK_EXT_metal_objects and timeline semaphores: FSR 3.1 instead\n");
+            LOG("[fsr] MetalFX needs MoltenVK's VK_EXT_metal_objects and timeline semaphores: the other upscaler instead\n");
         else if (!(use_mfx = vk_mfx_init(g_vk.dev, g_vk.timeline, rw, rh, ow, oh)))
-            LOG("[fsr] MetalFX is not available: FSR 3.1 instead\n");
+            LOG("[fsr] MetalFX is not available: the other upscaler instead\n");
     }
-    FfxVkPortableDeviceCapabilities caps = {.structSize = sizeof caps};
-    if (!use_mfx && (ffxVkPortableQueryDeviceCapabilities(g_vk.phys, &caps) != FFX_VK_PORTABLE_OK ||
-                     !caps.fsr3ComputePrerequisites || !g_vk.fsr_storage_wo_format)) {
-        LOG("[fsr] this GPU lacks what FSR 3.1 needs (subgroup operations, storage formats, storage writes without a "
-            "format): FSR off, the picture is scaled from %ux%u\n", rw, rh);
-        return;
+    sgsr2 = !use_mfx && g_config.upscaler_method == UPSCALER_SGSR2;
+    if (!use_mfx && !sgsr2) {
+        FfxVkPortableDeviceCapabilities caps = {.structSize = sizeof caps};
+        if (ffxVkPortableQueryDeviceCapabilities(g_vk.phys, &caps) != FFX_VK_PORTABLE_OK || !caps.fsr3ComputePrerequisites ||
+            !g_vk.fsr_storage_wo_format) {
+            LOG("[fsr] this GPU lacks what FSR 3.1 needs (subgroup operations, storage formats, storage writes without a "
+                "format): FSR off, the picture is scaled from %ux%u\n", rw, rh);
+            return;
+        }
     }
     if (g_config.fsr_objmotion) {  // (device.c enables both where the GPU has them)
         VkPhysicalDeviceFeatures f;
@@ -2027,9 +2068,13 @@ void vk_fsr_init(void) {
                 "camera motion only (the reactive mask still covers moving objects)\n");
     }
     if (!prep_init()) { LOG("[fsr] the prep shader could not be built: FSR off\n"); g_fsr_objvel = false; return; }
+    if (sgsr2 && !vk_sgsr2_init(rw, rh, ow, oh)) {
+        LOG("[sgsr2] SGSR 2 could not be set up: the picture is scaled\n");
+        return;
+    }
     g_fsr_on = true;
     camjit_set(false, rw, rh, 8);
     LOG("[fsr] on (%s): %ux%u -> %ux%u, sharpness %.2f, fp16 %d, object motion %s, reactive %.2f\n",
-        use_mfx ? "MetalFX" : "FSR 3.1", rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16, g_fsr_objvel ? "on" : "off",
-        g_config.fsr_reactive);
+        use_mfx ? "MetalFX" : sgsr2 ? "SGSR 2" : "FSR 3.1", rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16,
+        g_fsr_objvel ? "on" : "off", g_config.fsr_reactive);
 }

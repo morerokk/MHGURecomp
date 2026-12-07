@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/ucontext.h>
@@ -93,6 +94,20 @@ void plat_commit(uint64_t addr, uint64_t size) {
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page) {
     (void)addr; (void)size; (void)pages; (void)max; (void)page;
     return -1;  // no write watching here: the renderer compares contents
+}
+
+const char *plat_write_watch_mode(void) { return "none"; }
+uint64_t plat_write_watch_faults(void) { return 0; }
+// (the kernel's own writes into lazily backed pages are no concern here: callers plat_commit the range first)
+int64_t plat_pread_guest(int fd, void *dst, uint64_t n, int64_t off) {
+    uint64_t done = 0;
+    while (done < n) {
+        ssize_t r = pread(fd, (char *)dst + done, (size_t)(n - done), (off_t)(off + (int64_t)done));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return done ? (int64_t)done : r;
+        done += (uint64_t)r;
+    }
+    return (int64_t)done;
 }
 
 bool plat_committed(uint64_t addr, uint64_t *end) {
@@ -183,6 +198,15 @@ bool plat_wait_process(unsigned long pid) {
         nanosleep(&pause, NULL);
     }
     return false;
+}
+
+bool plat_lock_file(const char *path) {
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return true;
+    if (!flock(fd, LOCK_EX | LOCK_NB)) return true;  // (fd stays open: the lock goes with the process)
+    int e = errno;
+    close(fd);
+    return e != EWOULDBLOCK;
 }
 
 bool plat_exe_path(char *buf, size_t size) {
@@ -316,6 +340,29 @@ static int count_files(const char *dir, int depth) {
     return n;
 }
 int plat_count_files(const char *dir) { return count_files(dir, 0); }
+
+bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *dd = fd >= 0 ? fdopendir(fd) : NULL;
+    if (!dd) {
+        if (fd >= 0) close(fd);
+        return false;
+    }
+    struct dirent *e;
+    while ((e = readdir(dd))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (e->d_type == DT_DIR) {  // (a folder: nothing else wanted of it)
+            fn(e->d_name, PLAT_ENT_DIR, 0, 0, arg);
+            continue;
+        }
+        struct stat st;  // (a file, a link: stat says, following a link)
+        if (fstatat(dirfd(dd), e->d_name, &st, 0) != 0) continue;
+        fn(e->d_name, S_ISDIR(st.st_mode) ? PLAT_ENT_DIR : S_ISREG(st.st_mode) ? PLAT_ENT_FILE : PLAT_ENT_OTHER,
+           (uint64_t)st.st_size, (int64_t)st.st_mtime, arg);
+    }
+    closedir(dd);
+    return true;
+}
 
 void plat_error_box(const char *msg) {
     fprintf(stderr, "\n*** %s\n", msg);

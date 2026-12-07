@@ -9,7 +9,8 @@
 //     waits for plugin code)
 //   - the host's main thread passes input on: while the menu is open, keyboard and mouse go to ImGui, and the
 //     controller moves through the menu (runtime/host_input.c then gives the game none)
-// The menu opens and closes with the key of Forge's config (nativeNX/forge/config.ini [menu] key; Insert by default).
+// The menu opens and closes with [Controls] ForgeMenuKey (Insert by default; Numpad 0 with Num Lock off counts as Insert:
+// some keyboards have no Insert key of their own). Forge's own config.ini [menu] key is not used (runtime/forge.c).
 // With a controller alone (an Android TV box): the settings' Mods tab opens it, over the settings, which wait under
 // it (g_forge_over); Cancel in the Forge window (nothing else to cancel) or Start + Back closes it, back to them.
 #include <algorithm>
@@ -57,6 +58,7 @@ static void ImGui_ImplVulkan_UpdateTexture(ImTextureData *) {}
 #endif
 #include "hdr_stats.h"
 #include "forge.h"
+#include "log.h"
 #include "menu_confirm.h"
 #include "overlay.h"
 #include "pause.h"
@@ -66,7 +68,7 @@ static void ImGui_ImplVulkan_UpdateTexture(ImTextureData *) {}
 
 extern "C" volatile uint64_t g_present_count;  // (runtime/rt.h: frames the game presented)
 
-#define LOG(...) fprintf(stderr, __VA_ARGS__)
+#define LOG(...) rt_log(__VA_ARGS__)  // (log.c: each line stamped with the local time)
 
 extern "C" {
 void vk_lock(void);
@@ -92,12 +94,34 @@ static std::atomic<bool> g_forge_frames;  // forge.c's frame hook builds the fra
 static std::atomic<bool> g_settings_open, g_forge_open;
 static std::atomic<bool> g_forge_over;  // the Forge menu was opened from the settings: they wait under it, not drawn
 static std::mutex g_frame_lock;  // ImGui's frame: the game's thread, or the loading screen's before the game's first
-static int g_menu_key;
 static float g_font_size;
 static ImGuiStyle g_base_style;  // (unscaled; scaled copies follow the window's height)
 static float g_scale;
 
 // ------------------------------------------------------------------ input (main thread -> game thread)
+// Is this key press the Forge menu's key ([Controls] ForgeMenuKey)? Also a keypad key that stands for it with Num Lock
+// off: Numpad 0 is Insert then (on keyboards without an Insert key of their own), Numpad . Delete, 7 Home, 1 End...
+static bool is_menu_key(const SDL_KeyboardEvent &k) {
+    int key = config_live_forge_key();
+    if (!key)
+        return false;
+    if ((int)k.scancode == key)
+        return true;
+    if (k.mod & SDL_KMOD_NUM)
+        return false;
+    static const struct { SDL_Scancode pad, nav; } pads[] = {
+        {SDL_SCANCODE_KP_0, SDL_SCANCODE_INSERT},   {SDL_SCANCODE_KP_PERIOD, SDL_SCANCODE_DELETE},
+        {SDL_SCANCODE_KP_7, SDL_SCANCODE_HOME},     {SDL_SCANCODE_KP_1, SDL_SCANCODE_END},
+        {SDL_SCANCODE_KP_9, SDL_SCANCODE_PAGEUP},   {SDL_SCANCODE_KP_3, SDL_SCANCODE_PAGEDOWN},
+        {SDL_SCANCODE_KP_8, SDL_SCANCODE_UP},       {SDL_SCANCODE_KP_2, SDL_SCANCODE_DOWN},
+        {SDL_SCANCODE_KP_4, SDL_SCANCODE_LEFT},     {SDL_SCANCODE_KP_6, SDL_SCANCODE_RIGHT},
+    };
+    for (const auto &p : pads)
+        if (k.scancode == p.pad)
+            return (int)p.nav == key;
+    return false;
+}
+
 struct Ev {
     enum { POS, BUTTON, WHEEL, KEY, TEXT, FOCUS, CLEAR } kind;
     bool down;
@@ -225,7 +249,7 @@ bool overlay_event(const SDL_Event *e) {
         overlay_toggle_settings();
         return true;
     }
-    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && g_menu_key > 0 && (int)e->key.scancode == g_menu_key) {
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && is_menu_key(e->key)) {
         set_open(!g_forge_open);
         return true;
     }
@@ -684,68 +708,91 @@ void overlay_init_early(void) {
 #endif
 }
 
-void overlay_init(const char *font_path, const char *cjk_font, float font_size, int menu_key) {
+void overlay_init(const char *font_path, const char *cjk_font, float font_size) {
 #ifdef MHGU_NULL_BACKEND
     return;
 #endif
     std::lock_guard<std::mutex> l(g_frame_lock);
     bool font = context_init(font_path, cjk_font, font_size);
-    g_menu_key = menu_key;
     g_enabled = true;
-    if (menu_key > 0)
-        LOG("[forge] ImGui %s overlay: %s opens the menu (font %s, %.0f px; mod's Chinese glyphs %s; CJK glyphs %s)\n",
-            IMGUI_VERSION, SDL_GetScancodeName((SDL_Scancode)menu_key), font ? font_path : "ImGui's", g_font_size,
-            g_ui_cjk.empty() ? "none" : g_ui_cjk.c_str(), g_ui_release ? "the release's" : "none");
+    LOG("[forge] ImGui %s overlay: %s opens the menu (font %s, %.0f px; mod's Chinese glyphs %s; CJK glyphs %s)\n",
+        IMGUI_VERSION, config_live_forge_key() ? SDL_GetScancodeName((SDL_Scancode)config_live_forge_key()) : "(no key) the settings' Mods tab",
+        font ? font_path : "ImGui's", g_font_size,
+        g_ui_cjk.empty() ? "none" : g_ui_cjk.c_str(), g_ui_release ? "the release's" : "none");
 }
 
 static bool notice_due(uint64_t now);
 
 void overlay_tick(void) {
     if (g_forge_frames || (!g_enabled && !notice_due(SDL_GetTicksNS()))) return;
-    if (!g_enabled) overlay_init(nullptr, nullptr, 0, 0);  // (ImGui's own font; no menu)
+    if (!g_enabled) overlay_init(nullptr, nullptr, 0);  // (ImGui's own font; no menu)
     overlay_frame(nullptr);
 }
 
 // ------------------------------------------------------------------ notices (any thread -> game thread)
 // A few seconds at the top of the screen, menus open or not (runtime/net/ldn.c: the hub server's failures, friends).
-// Drawn on the foreground draw list: over every window, taking no input or focus. They queue: one at a time, each its
-// NOTICE_NS from when it is first drawn (a loading screen doesn't use its time up), the same one not twice in the queue,
-// at most NOTICES_MAX waiting (the oldest waiting one goes).
+// Drawn on the foreground draw list: over every window, taking no input or focus. They queue: one at a time, each for
+// its own time from when it is first drawn (NOTICE_MS unless given; a loading screen doesn't use it up), the same one
+// not twice in the queue, at most NOTICES_MAX waiting (the oldest waiting one goes).
 struct Notice {
     std::string title, text;
     uint64_t shown;  // when it was first drawn (SDL_GetTicksNS); 0: not yet
+    uint64_t ns;     // how long it stays, fade-out included
 };
 static std::mutex g_notice_lock;
 static std::deque<Notice> g_notices;
-static const uint64_t NOTICE_NS = 7000000000ull;
+static const uint32_t NOTICE_MS = 7000;
 static const size_t NOTICES_MAX = 6;
 
-void overlay_notice(const char *title, const char *text) {
+static Notice notice_make(const char *title, const char *text, uint32_t ms) {
+    return Notice{title ? title : "", text ? text : "", 0, (uint64_t)std::max<uint32_t>(ms, 1000) * 1000000ull};
+}
+
+void overlay_notice(const char *title, const char *text) { overlay_notice_for(title, text, NOTICE_MS); }
+void overlay_notice_for(const char *title, const char *text, uint32_t ms) {
     std::lock_guard<std::mutex> l(g_notice_lock);
-    Notice n{title ? title : "", text ? text : "", 0};
+    Notice n = notice_make(title, text, ms);
     for (const Notice &q : g_notices)
         if (q.title == n.title && q.text == n.text) return;
     if (g_notices.size() >= NOTICES_MAX) g_notices.erase(g_notices.begin() + 1);  // (not the one on screen)
     g_notices.push_back(std::move(n));
 }
 
+// As overlay_notice_for, but a notice with the same title is replaced (screenshots taken one after another: the
+// latest one's, not a queue of them). One on screen keeps its place and shows the new text for its full time again.
+void overlay_notice_replace(const char *title, const char *text, uint32_t ms) {
+    std::lock_guard<std::mutex> l(g_notice_lock);
+    Notice n = notice_make(title, text, ms);
+    if (!g_notices.empty() && g_notices.front().title == n.title && g_notices.front().shown) {
+        Notice &f = g_notices.front();
+        uint64_t now = SDL_GetTicksNS(), in = 150000000ull;  // (already faded in: no new fade-in)
+        f.text = n.text, f.ns = n.ns, f.shown = std::max<uint64_t>(now > in ? now - in : 1, 1);
+        return;
+    }
+    for (auto it = g_notices.begin(); it != g_notices.end();)
+        it = it->title == n.title ? g_notices.erase(it) : it + 1;
+    if (g_notices.size() >= NOTICES_MAX) g_notices.erase(g_notices.begin() + 1);
+    g_notices.push_back(std::move(n));
+}
+
 static bool notice_due(uint64_t now) {
     std::lock_guard<std::mutex> l(g_notice_lock);
-    if (!g_notices.empty() && g_notices.front().shown && now - g_notices.front().shown >= NOTICE_NS) g_notices.pop_front();
+    if (!g_notices.empty() && g_notices.front().shown && now - g_notices.front().shown >= g_notices.front().ns)
+        g_notices.pop_front();
     return !g_notices.empty();
 }
 
 static void draw_notice(uint64_t now, float scale) {
     std::string title, text;
-    uint64_t at;
+    uint64_t at, ns;
     {
         std::lock_guard<std::mutex> l(g_notice_lock);
         if (g_notices.empty()) return;
         Notice &n = g_notices.front();
         if (!n.shown) n.shown = std::max<uint64_t>(now, 1);
-        title = n.title, text = n.text, at = n.shown;
+        title = n.title, text = n.text, at = n.shown, ns = n.ns;
     }
-    float age = (now - at) / 1e9f, alpha = std::clamp(std::min(age / .15f, (NOTICE_NS / 1e9f - age) / .5f), 0.f, 1.f);
+    float age = (now - at) / 1e9f, alpha = std::clamp(std::min(age / .15f, (ns / 1e9f - age) / .5f), 0.f, 1.f);
     auto color = [alpha](float r, float g, float b, float a) {
         return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a * alpha));
     };
@@ -1056,6 +1103,8 @@ static void draw_loading(uint64_t now, float scale, float alpha) {
 // ------------------------------------------------------------------ frames (game thread)
 static std::mutex g_snap_lock;  // the copy the render thread draws
 static ImDrawData g_snap;
+static bool g_snap_notice;  // (under g_snap_lock) g_snap draws a notice
+static std::atomic<bool> g_notice_hold;  // notices left out of the frames built (overlay_notice_hold)
 static std::atomic<uint32_t> g_disp_w, g_disp_h;
 static bool g_plugins_init;
 static uint64_t g_last_ns;
@@ -1082,6 +1131,15 @@ static void snap_clear(void) {
     g_snap.CmdLists.resize(0);
     g_snap.CmdListsCount = g_snap.TotalIdxCount = g_snap.TotalVtxCount = 0;
     g_snap.Valid = false;
+    g_snap_notice = false;
+}
+
+// The screenshot key's picture is taken without a notice on it (the last one's "Screenshot saved"): device.c holds
+// the shot while the frame drawn has one, and asks for the frames built from now on to leave notices out.
+void overlay_notice_hold(bool hold) { g_notice_hold = hold; }
+bool overlay_notice_drawn(void) {
+    std::lock_guard<std::mutex> l(g_snap_lock);
+    return g_snap.Valid && g_snap_notice;
 }
 
 // A texture ImGui wants made whose descriptor set could not be had (VK_ERROR_OUT_OF_POOL_MEMORY: the backend's pool
@@ -1116,7 +1174,7 @@ void overlay_frame(void *cpu) {
     if (!g_settings_open) { bool closed = false; settings_panel(&closed); }
     bool open = g_open, free_render = cpu && forge_plugins_have(FORGE_IMGUI_FREE_RENDER);
     uint64_t now = SDL_GetTicksNS();
-    bool notice = notice_due(now);
+    bool notice = notice_due(now) && !g_notice_hold;
     char line[256];
     bool chat = chat_composing(line, sizeof line);
     ImGuiIO &io = ImGui::GetIO();
@@ -1177,7 +1235,7 @@ void overlay_frame(void *cpu) {
         ImGui::SetNextWindowSize(ImVec2(420 * scale, 360 * scale), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("forge", &keep)) {
             if (ImGui::CollapsingHeader("About Forge")) {
-                ImGui::Text("Version: %s", "1.5.1");
+                ImGui::Text("Version: %s", FORGE_VERSION_STRING);
                 ImGui::SeparatorText("Developers");
                 ImGui::BulletText("Fexty");
                 ImGui::BulletText("jeffi2287");
@@ -1231,6 +1289,7 @@ void overlay_frame(void *cpu) {
     g_snap.FramebufferScale = dd->FramebufferScale;
     g_snap.Textures = nullptr;  // (done above)
     g_snap.Valid = true;
+    g_snap_notice = notice;
 }
 
 // ------------------------------------------------------------------ drawing (render thread)
@@ -1426,6 +1485,17 @@ void overlay_draw(VkCommandBuffer cb, const OverlayTarget *t) {
     }
     std::lock_guard<std::mutex> l(g_snap_lock);
     if (g_snap.Valid && g_snap.CmdListsCount) draw_snap(cb);
+#endif
+}
+
+bool overlay_busy(void) {
+#ifndef MHGU_NULL_BACKEND
+    if (!g_enabled) return false;
+    if (g_present_count < 60) return true;  // (overlay_draw's loading indicator)
+    std::lock_guard<std::mutex> l(g_snap_lock);
+    return g_snap.Valid && g_snap.CmdListsCount && g_snap.TotalVtxCount;
+#else
+    return false;
 #endif
 }
 

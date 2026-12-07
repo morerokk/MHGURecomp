@@ -38,16 +38,34 @@
 // report to each other. Games without either never open that port. The plugin itself isn't started in the port
 // (forge.c), so hits are never reported twice.
 //
+// Reports are the hunter's own game's word, so an owner stops using them for the rest of the quest, and counts that
+// hunter's copy's hits as the original game does, from a hunter who plays something this game doesn't have (a mod it
+// lacks; with the same mods on both games nothing changes) or whose reports don't fit what its copy does (trust_*):
+//   - a weapon class or weapon this game has no data for (equipcheck.c stands a Great Sword in, or the game swaps the
+//     weapon for an empty one), or a hunting style with no w<class>_m<style> archive here;
+//   - two weapon actions within a minute that this game's code has nothing for (the weapon's action switch, player
+//     vtable +0x324, or +0x7cc for 800 and up: past its last case, or a case that is its default, which ends the
+//     action), that this game's own hunter hasn't run either, and that this game then ended at once. A mod's new move
+//     in an empty slot shows up as such an action on its copy (netPlAction, 0x3ff308). Nothing is a fixed list: each
+//     game reads its own code, so a mod that adds cases, or runs the action some other way (the copy keeps it going), or
+//     hooks the switch (then that weapon isn't judged), makes those actions known on that game;
+//   - damage: each report is paired with its copy's hit on the same monster within PAIR_NS (the copy hits about one
+//     network delay after the hunter, the report arrives about one delay after the hit); after PAIR_MIN pairs, reports
+//     adding up to more than PAIR_RATIO times the copy's hits in those pairs (a damage cheat counted only on the
+//     hunter's own game). Unpaired hits (lag) don't count either way, and pairs where the copy did more pull it down.
+//
 // Debug: MHGU_LOG_HITSYNC=1 logs each report and copy's hit and adds up per hunter what a report said against what the
 // hunter's copy did on the owner (how much the original game would have lost or added). MHGU_HITSYNC_DIFF=1 instead
 // logs every byte range one hit changes on the monster (for checking the list above).
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "../config.h"
 #include "../hle.h"
+#include "../romfs.h"
 #include "net.h"
 
 // Game data (main, v1.4.0; runtime addresses)
@@ -143,7 +161,8 @@ static void hs_send(const void *m, uint32_t len) {
     ldn_send(&p, m, len);
 }
 
-static bool reports(int slot, uint64_t now) { return g_hello[slot] && now - g_hello[slot] < HELLO_STALE; }
+static volatile uint8_t g_distrust[4];  // TRUST_* reasons: this quest, that hunter's reports aren't used
+static bool reports(int slot, uint64_t now) { return g_hello[slot] && now - g_hello[slot] < HELLO_STALE && !g_distrust[slot]; }
 static bool reports_shots(int slot, uint64_t now) { return reports(slot, now) && (g_caps[slot] & HELLO_SHOTS); }
 
 // A bow or bowgun shell's attack, from a hunter: fills *player with that hunter.
@@ -187,6 +206,274 @@ static bool large(uint32_t en, uint32_t *info) {
     return LD16(in + INFO_ID) < ZAKO_FIRST;
 }
 
+// ---- Whose reports to use (the header's list). All of it on the game's thread, apart from trust_tick.
+#define FN_PL_ACTION  0x3ff308u   // netPlAction's apply (message r0, the copy r1): sets the copy's action through "do"
+#define PL_ACT_ST     0x2506u     // u16 the current action's group, u16 its number at +0x250a
+#define PL_ACT_NO     0x250au
+#define PL_INFO       0x13c4u     // *: the hunter's equipment record
+#define REC_CLASS     0x4d4u      // u8 weapon class (15: a Prowler)
+#define REC_STYLE     0x4d9u      // u8 hunting style (0 Guild .. 5 Valor in the original game)
+#define REC_WEAPON    0x18u       // the weapon piece: u16 kind (& 0x1f) at +4, u16 id at +6
+#define CLASS_PALICO  15u
+#define KIND_WEAPON_FIRST 7u
+#define KIND_WEAPON_LAST  21u
+#define ACT_WEAPON    0x10u       // the weapon's own actions (0x4b8178: below 800 vtable +0x324, else +0x7cc)
+#define VT_ACTS       0x324u
+#define VT_ACTS_HI    0x7ccu
+#define ACTS_HI       800u
+#define FN_EQ_LOOKUP  0x33c208u   // (manager, piece kind, id): the piece's data, 0 if this game has none
+#define EQ_MGR_LIT    0x46ee4cu   // f_46ec84's literal: from 0x46ece8, the GOT entry of the manager's pointer
+#define G_SQUEST      0x1a8ad90u  // sQuest *: +0xa4 the quest being played (cQuestData, +8 its number)
+#define BAD_MOVE_NS   60000000000ull
+#define PAIR_NS       1500000000ull
+#define PAIR_MIN      20
+#define PAIR_RATIO_X10 13         // 1.3
+enum { TRUST_WEAPON = 1, TRUST_STYLE = 2, TRUST_MOVES = 4, TRUST_DAMAGE = 8 };
+
+uint32_t equipcheck_panel_class(uint32_t rec);  // (equipcheck.c) the class a Great Sword stands in for
+bool equipcheck_class_known(uint32_t cls);
+
+static bool g_trust_log;  // (debug) MHGU_LOG_TRUST=1: every copy action checked, the action switches read
+static volatile int g_trust_reset;
+static uint32_t g_slot_pl[4];  // the copy the state below is about
+static uint64_t g_bad_at[4];
+static struct { uint32_t pl, st, no; uint64_t at; } g_pend[4];  // a copy's action with no case here, until it's clear
+typedef struct { uint64_t at; uint16_t id; int dmg; } PHit;
+#define PQ 24
+static struct { PHit rep[PQ], copy[PQ]; int nrep, ncopy, pairs; int64_t rep_dmg, copy_dmg; } g_pair[4];
+
+static uint32_t quest_no(void) {
+    uint32_t q = LD32(G_SQUEST);
+    if (!sane(q)) return 0;
+    uint32_t qd = LD32(q + 0xa4);
+    return sane(qd) ? LD32(qd + 8) : 0;
+}
+
+static void trust_clear(int s) {
+    g_distrust[s] = 0, g_bad_at[s] = 0, g_slot_pl[s] = 0, g_pend[s].pl = 0;
+    memset(&g_pair[s], 0, sizeof g_pair[s]);
+}
+
+// Each time before the state is used: a new quest (trust_tick saw none being played), or another copy in that slot.
+static void trust_sync(int slot, uint32_t pl) {
+    if (__atomic_exchange_n(&g_trust_reset, 0, __ATOMIC_ACQ_REL))
+        for (int s = 0; s < 4; s++) trust_clear(s);
+    if (slot >= 0 && slot < 4 && g_slot_pl[slot] != pl) {
+        trust_clear(slot);
+        g_slot_pl[slot] = pl;
+    }
+}
+
+static void distrust(int slot, int why, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void distrust(int slot, int why, const char *fmt, ...) {
+    if (g_distrust[slot] & why) return;
+    char what[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof what, fmt, ap);
+    va_end(ap);
+    bool first = !g_distrust[slot];
+    g_distrust[slot] |= (uint8_t)why;
+    LOG("[hitsync] slot %d: %s%s\n", slot, what,
+        first ? ": its hit reports aren't used for the rest of this quest (its copy's hits count, as in the original game)" : "");
+}
+
+// -- gear
+static bool piece_known(Cpu *c, uint32_t kind, uint32_t id) {
+    uint32_t got = LD32(0x46ece8u + LD32(EQ_MGR_LIT)), mgr = got ? LD32(got) : 0;
+    if (!sane(mgr)) return true;  // (can't tell)
+    uint32_t saved[16];
+    memcpy(saved, c->r, sizeof saved);
+    c->r[0] = mgr, c->r[1] = kind, c->r[2] = id;
+    guest_call(c, FN_EQ_LOOKUP);
+    uint32_t data = c->r[0];
+    memcpy(c->r, saved, sizeof saved);
+    return data != 0;
+}
+
+static bool style_known(uint32_t cls, uint32_t style) {
+    static int8_t known[16][8];  // 0 not looked up, 1 yes, -1 no
+    int8_t *k = style < 8 ? &known[cls & 15][style] : NULL;
+    if (k && *k) return *k > 0;
+    char path[64];
+    snprintf(path, sizeof path, "nativeNX/arc/player/quest/w%02u_m%u.arc", cls, style);
+    bool yes = romfs_host_path(path) != NULL;
+    if (k) *k = yes ? 1 : -1;
+    return yes;
+}
+
+static void check_gear(Cpu *c, int slot, uint32_t pl) {
+    uint32_t rec = LD32(pl + PL_INFO);
+    if (!sane(rec)) return;
+    uint32_t cls = equipcheck_panel_class(rec);
+    if (cls == CLASS_PALICO) return;
+    if (!equipcheck_class_known(cls)) { distrust(slot, TRUST_WEAPON, "weapon class %u isn't in this game", cls); return; }
+    uint32_t w = rec + REC_WEAPON, kind = LD16(w + 4u) & 0x1fu, id = LD16(w + 6u);
+    if (kind >= KIND_WEAPON_FIRST && kind <= KIND_WEAPON_LAST && (!id || !piece_known(c, kind, id)))  // (0: the game took it off)
+        distrust(slot, TRUST_WEAPON, "its weapon (kind %u, id %u) isn't in this game", kind, id);
+    uint32_t style = LD8(rec + REC_STYLE);
+    if (!style_known(cls, style)) distrust(slot, TRUST_STYLE, "hunting style %u of weapon class %u isn't in this game", style, cls);
+}
+
+// -- actions: the weapon's action switch, as this game's code has it
+#define SW_MAX 24
+typedef struct { uint32_t fn, bias, count, base, def; bool ok; uint8_t ran[128]; } Sw;  // ran: this game's hunter (n < 1024)
+static Sw g_sw[SW_MAX];
+static int g_nsw;
+static pthread_mutex_t g_swlock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t arm_imm(uint32_t w) {
+    uint32_t r = ((w >> 8) & 0xfu) * 2u, v = w & 0xffu;
+    return r ? (v >> r) | (v << (32u - r)) : v;
+}
+
+// `movw rX, #0x250a; ldrh rX, [r4, rX]; [sub rX, rX, #bias;] cmp rX, #last; bhi default; add rY, pc, #4;
+// ldr rX, [rX, rY]; add pc, rX, rY; .word case offsets from the table...` within its first 16 words.
+static bool sw_parse(uint32_t fn, Sw *s) {
+    uint32_t w;
+    if (fnhook_get(fn) || fnhook_entry_word(fn, &w) || fnhook_entry_word(fn + 4u, &w)) return false;  // (hooked here)
+    bool num = false;
+    for (uint32_t i = 0; i < 16; i++) {
+        uint32_t a = fn + 4u * i;
+        w = LD32(a);
+        if ((w & 0x0ff00000u) == 0x03000000u && (((w >> 4) & 0xf000u) | (w & 0xfffu)) == PL_ACT_NO) {
+            num = true;
+        } else if (num && !s->count && (w & 0x0ff00000u) == 0x02400000u) {  // sub rd, rn, #imm
+            s->bias = arm_imm(w);
+        } else if (num && !s->count && (w & 0x0ff0f000u) == 0x03500000u) {  // cmp rn, #imm
+            uint32_t b = LD32(a + 4u);
+            if ((b & 0xff000000u) != 0x8a000000u) return false;  // bhi
+            s->count = arm_imm(w) + 1u;
+            s->def = a + 12u + (uint32_t)((int32_t)(b << 8) >> 6);
+        } else if (s->count && (w & 0x0fe0f000u) == 0x0080f000u) {  // add pc, rn, rm
+            s->base = a + 4u;
+            return s->count < 4096u;
+        }
+    }
+    return false;
+}
+
+static Sw *sw_of(uint32_t fn) {
+    for (int i = 0; i < g_nsw; i++)
+        if (g_sw[i].fn == fn) return &g_sw[i];
+    Sw *s = &g_sw[g_nsw < SW_MAX ? g_nsw++ : SW_MAX - 1];
+    memset(s, 0, sizeof *s);
+    s->fn = fn;
+    s->ok = sw_parse(fn, s);
+    if (g_trust_log) {
+        int empty = 0;
+        for (uint32_t k = 0; s->ok && k < s->count; k++) empty += s->base + LD32(s->base + 4u * k) == s->def;
+        LOG("[trust] action switch %08x: %s, %u cases from %u, %d of them the default %08x\n", fn, s->ok ? "read" : "not judged (hooked or unknown)",
+            s->count, s->bias, empty, s->def);
+    }
+    return s;
+}
+
+// 1: the player's weapon has nothing for that action number (0: it has, -1: can't tell). mark: this game's own hunter
+// runs it (a mod here gives it a meaning), so it never counts against another's.
+static int move_empty(uint32_t pl, uint32_t no, bool mark) {
+    uint32_t vt = LD32(pl);
+    if (vt < 0x200000u || (vt & 3u)) return -1;
+    uint32_t fn = LD32(vt + (no < ACTS_HI ? VT_ACTS : VT_ACTS_HI));
+    if (!fn) return -1;
+    pthread_mutex_lock(&g_swlock);
+    Sw *s = sw_of(fn);
+    int r = -1;
+    if (s->ok && no >= s->bias) {
+        uint32_t k = no - s->bias;
+        bool empty = k >= s->count || s->base + LD32(s->base + 4u * k) == s->def;
+        bool ran = k < 1024u && (s->ran[k >> 3] >> (k & 7u) & 1u);
+        if (empty && mark && k < 1024u && !ran) {
+            s->ran[k >> 3] |= (uint8_t)(1u << (k & 7u));
+            LOG("[hitsync] this game's hunter ran weapon action %u, which the weapon's code has no case for (a mod's): "
+                "other hunters may too\n", no);
+        }
+        r = empty && !ran && !mark;
+    }
+    pthread_mutex_unlock(&g_swlock);
+    return r;
+}
+
+// A copy's action the switch has no case for counts only once this game itself ended it (the default case swaps it for
+// another through vtable +0x2f4 on the copy's next update), before any new action arrived for it: a mod here that runs
+// that action some other way keeps it going, and then it never counts.
+#define KEPT_NS 300000000ull  // still running after this: something here runs it
+
+static void bad_move(int slot, uint32_t no) {
+    uint64_t now = plat_now_ns();
+    LOG("[hitsync] slot %d's copy started weapon action %u, which this game has nothing for (it ended it at once)\n", slot, no);
+    if (g_bad_at[slot] && now - g_bad_at[slot] < BAD_MOVE_NS)
+        distrust(slot, TRUST_MOVES, "two weapon actions this game has nothing for within a minute (the last %u)", no);
+    g_bad_at[slot] = now;
+}
+
+// The pending action of that slot: ended by this game (counts), still running (doesn't), or not yet known.
+static void pend_check(int slot, uint64_t now, bool replaced) {
+    if (!g_pend[slot].pl) return;
+    uint32_t pl = g_pend[slot].pl;
+    if (slot_of(pl) != slot) { g_pend[slot].pl = 0; return; }  // (that copy is gone)
+    bool same = LD16(pl + PL_ACT_ST) == g_pend[slot].st && LD16(pl + PL_ACT_NO) == g_pend[slot].no;
+    if (same && !replaced && now - g_pend[slot].at < KEPT_NS) return;
+    if (!same) bad_move(slot, g_pend[slot].no);
+    else if (g_trust_log) LOG("[trust] slot %d's copy kept action %u running: something here runs it\n", slot, g_pend[slot].no);
+    g_pend[slot].pl = 0;
+}
+
+static void pl_action(Cpu *c) {
+    uint32_t pl = c->r[1];
+    int slot = active() && quest_no() ? slot_of(pl) : -1;
+    if (slot >= 0 && slot != local_slot()) pend_check(slot, plat_now_ns(), true);  // (before the new action replaces it)
+    fnhook_call_next(c, FN_PL_ACTION);
+    if (slot < 0 || slot == local_slot()) return;
+    trust_sync(slot, pl);
+    check_gear(c, slot, pl);
+    uint32_t st = LD16(pl + PL_ACT_ST), no = LD16(pl + PL_ACT_NO);
+    int e = st == ACT_WEAPON ? move_empty(pl, no, false) : -1;
+    if (g_trust_log) LOG("[trust] slot %d's copy: action %04x:%u%s\n", slot, st, no, e > 0 ? " (no case for it here)" : e < 0 ? "" : " (known)");
+    if (e > 0) g_pend[slot].pl = pl, g_pend[slot].st = st, g_pend[slot].no = no, g_pend[slot].at = plat_now_ns();
+}
+
+// From hitsync_tick (each frame, not the game's thread): a new quest resets the state; our own hunter's action marks
+// a slot its weapon's switch has no case for.
+static void trust_tick(void) {
+    if (!quest_no()) { __atomic_store_n(&g_trust_reset, 1, __ATOMIC_RELEASE); return; }
+    int me = local_slot();
+    uint32_t sp = LD32(G_SPLAYER), pl = sane(sp) && me >= 0 ? LD32(sp + 0x1c + 4u * (uint32_t)me) : 0;
+    if (sane(pl) && LD16(pl + PL_ACT_ST) == ACT_WEAPON) move_empty(pl, LD16(pl + PL_ACT_NO), true);
+}
+
+// -- damage: a report against its copy's hit
+static void pair_drop_old(PHit *q, int *n, uint64_t now) {
+    int k = 0;
+    for (int i = 0; i < *n; i++)
+        if (now - q[i].at <= PAIR_NS) q[k++] = q[i];
+    *n = k;
+}
+
+static void pair_add(int slot, bool report, uint16_t id, int dmg) {
+    if (slot < 0 || slot > 3 || g_distrust[slot]) return;
+    uint64_t now = plat_now_ns();
+    typeof(g_pair[0]) *p = &g_pair[slot];
+    pair_drop_old(p->rep, &p->nrep, now), pair_drop_old(p->copy, &p->ncopy, now);
+    PHit *other = report ? p->copy : p->rep, *mine = report ? p->rep : p->copy;
+    int *nother = report ? &p->ncopy : &p->nrep, *nmine = report ? &p->nrep : &p->ncopy;
+    for (int i = 0; i < *nother; i++) {
+        if (other[i].id != id) continue;
+        int r = report ? dmg : other[i].dmg, cp = report ? other[i].dmg : dmg;
+        memmove(&other[i], &other[i + 1], sizeof *other * (size_t)(*nother - i - 1));
+        (*nother)--;
+        p->pairs++, p->rep_dmg += r, p->copy_dmg += cp;
+        if (g_log) LOG("[hitsync] slot %d: report %d paired with its copy's %d (%d pairs: %lld against %lld)\n", slot, r, cp, p->pairs,
+                       (long long)p->rep_dmg, (long long)p->copy_dmg);
+        if (p->pairs >= PAIR_MIN && p->rep_dmg * 10 > p->copy_dmg * PAIR_RATIO_X10)
+            distrust(slot, TRUST_DAMAGE, "its reports did %lld damage where its copy did %lld, in %d hits both made", (long long)p->rep_dmg,
+                     (long long)p->copy_dmg, p->pairs);
+        return;
+    }
+    if (*nmine == PQ) memmove(mine, mine + 1, sizeof *mine * (PQ - 1)), (*nmine)--;
+    mine[(*nmine)++] = (PHit){now, id, dmg};
+}
+
 typedef struct { uint8_t p[P_SIZE], react[EN_REACT_SIZE], hit; uint16_t info_flags; } Snap;
 
 static void snap_take(Snap *s, uint32_t en, uint32_t info) {
@@ -210,6 +497,8 @@ static int damage_of(const int16_t *parts) {
     for (int i = 0; i < 8; i++) d += parts[i];
     return d;
 }
+
+static int g_fake_x;  // (debug) MHGU_HITSYNC_FAKE_X=<n>: our reports say n times the damage (tests the damage check)
 
 // The change this hit made (s: the fields before it), to the other games.
 static void report_send(const Snap *s, uint32_t en, uint32_t info, int slot, bool shot) {
@@ -250,6 +539,8 @@ static void report_send(const Snap *s, uint32_t en, uint32_t info, int slot, boo
     }
     r.aggro = t_aggro_sum, r.aggro_flag = t_aggro_flag;
     if (!any) return;
+    if (g_fake_x > 1)  // (debug) a damage cheat's reports
+        for (int i = 0; i < 8; i++) r.parts[i] = (int16_t)(r.parts[i] * g_fake_x);
     hs_send(&r, sizeof r);
     int d = damage_of(r.parts);
     __atomic_add_fetch(&g_st[slot].sent, 1, __ATOMIC_RELAXED);
@@ -291,6 +582,7 @@ static void hit(Cpu *c) {
     if (slot < 0 || me < 0) { fnhook_call_original(c, FN_HIT); return; }
     Snap s;
     uint64_t now = plat_now_ns();
+    if (owner && slot != me) trust_sync(slot, player);
     if (owner && slot != me && (shot ? reports_shots(slot, now) : reports(slot, now))) {  // our copy of a hunter who reports: its hit doesn't count
         snap_take(&s, en, info);
         t_aggro = 2;
@@ -304,6 +596,7 @@ static void hit(Cpu *c) {
         __atomic_add_fetch(&g_st[slot].copy, 1, __ATOMIC_RELAXED);
         __atomic_add_fetch(&g_st[slot].copy_dmg, (uint32_t)d, __ATOMIC_RELAXED);
         if (g_log) LOG("[hitsync] slot %d's copy %s monster %u: damage %d, ignored\n", slot, shot ? "shot" : "hit", LD16(info + INFO_ID), d);
+        pair_add(slot, false, LD16(info + INFO_ID), d);
         return;
     }
     if (!owner && slot == me) {  // our hunter's hit on a monster someone else runs: to the owner
@@ -372,6 +665,10 @@ static void report_apply(Cpu *c, const Report *r, uint32_t en, uint32_t info) {
 
 static void en_apply(Cpu *c) {
     uint32_t en = c->r[0], info;
+    if (g_pend[0].pl | g_pend[1].pl | g_pend[2].pl | g_pend[3].pl) {  // (every update, every large monster: the game's thread)
+        uint64_t now = plat_now_ns();
+        for (int s = 0; s < 4; s++) pend_check(s, now, false);
+    }
     if (__atomic_load_n(&g_nq, __ATOMIC_ACQUIRE) && large(en, &info)) {
         uint32_t saved[16];
         memcpy(saved, c->r, sizeof saved);
@@ -379,6 +676,7 @@ static void en_apply(Cpu *c) {
         uint16_t id = LD16(info + INFO_ID);
         bool owner = LD8(en + EN_RUNS) != 0 && config_live_lag_compensation();
         uint64_t now = plat_now_ns();
+        trust_sync(-1, 0);
         static Report take[QUEUE];  // (one game thread runs the monsters)
         int n = 0;
         pthread_mutex_lock(&g_lock);
@@ -404,6 +702,7 @@ static void en_apply(Cpu *c) {
             __atomic_add_fetch(&g_st[s].applied, 1, __ATOMIC_RELAXED);
             __atomic_add_fetch(&g_st[s].applied_dmg, (uint32_t)d, __ATOMIC_RELAXED);
             if (g_log) LOG("[hitsync] report %u from slot %d applied: monster %u, damage %d, HP now %d\n", take[i].seq, s, id, d, (int)LD32(info + INFO_HP));
+            pair_add(s, true, id, d);
         }
         memcpy(c->r, saved, sizeof saved);
         c->v.f[0] = s0;
@@ -430,6 +729,7 @@ void hitsync_tick(void) {
     } else if (me < 0) {
         was = false;
     }
+    if (on) trust_tick();
     if (g_log && now - last_log >= 10000000000ull) {
         last_log = now;
         for (int i = 0; i < 4; i++)
@@ -511,7 +811,10 @@ void hitsync_init(void) {
         fnhook_set(FN_HIT, hle_register("hitsync:trace", hit_trace));
         return;
     }
+    g_trust_log = getenv("MHGU_LOG_TRUST") && atoi(getenv("MHGU_LOG_TRUST"));
+    g_fake_x = getenv("MHGU_HITSYNC_FAKE_X") ? atoi(getenv("MHGU_HITSYNC_FAKE_X")) : 0;
     fnhook_set(FN_HIT, hle_register("hitsync:hit", hit));
     fnhook_set(FN_AGGRO, hle_register("hitsync:aggro", aggro));
     fnhook_set(FN_EN_APPLY, hle_register("hitsync:apply", en_apply));
+    fnhook_set_outer(FN_PL_ACTION, hle_register("hitsync:plaction", pl_action));
 }

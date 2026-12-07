@@ -14,6 +14,7 @@
 
 #include "../app_actions.h"
 #include "../config.h"
+#include "../settings_panel.h"  // (HostPad, host_input_controllers)
 #include "darwin_ui.h"
 
 void ui_setting_changed(const char *key);  // (runtime/ui.c)
@@ -86,6 +87,20 @@ static void fill_devices(NSComboBox *c) {
     [c addItemsWithObjectValues:items];
 }
 
+// [Controls] Controller's choices: Auto, and the controllers connected now by the values the file keeps for them
+// ("<vendor>:<product> <key> <name>": the F1 menu shows their names). Looked up as the devices are.
+static void fill_controllers(NSComboBox *c) {
+    NSMutableArray<NSString *> *items = [NSMutableArray arrayWithObject:@"Auto"];
+    HostPad pads[8];
+    int n = host_input_controllers(pads, 8);
+    for (int i = 0; i < n; i++) {
+        NSString *s = str(pads[i].value);
+        if (s.length && ![items containsObject:s]) [items addObject:s];
+    }
+    [c removeAllItems];
+    [c addItemsWithObjectValues:items];
+}
+
 @implementation MHGUSettingsWindow
 
 // ---- values
@@ -112,7 +127,9 @@ static void fill_devices(NSComboBox *c) {
             [p selectItemAtIndex:at];
         } else if (row.control.currentEditor == nil) {  // (not while the player is typing in it)
             if (!strcmp(st->key, "Device")) fill_devices((NSComboBox *)row.control);
-            row.control.stringValue = !strcmp(st->key, "Device") && !now.length ? @"Default" : now;  // (empty = the default)
+            if (!strcmp(st->key, "Controller")) fill_controllers((NSComboBox *)row.control);
+            row.control.stringValue = !strcmp(st->key, "Device") && !now.length ? @"Default"
+                                      : !strcmp(st->key, "Controller") && !now.length ? @"Auto" : now;  // (empty = the default)
             ((NSTextField *)row.control).textColor = NSColor.controlTextColor;
         }
         bool pending = !st->live && config_restart_pending(st->key);

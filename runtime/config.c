@@ -51,6 +51,23 @@
 #else
 #define PAUSE_KEY_DEFAULT "Pause"
 #endif
+// [HDR] UnclampedScene: off by default on Android (every scene target in 16-bit float doubles the frame's colour
+// bandwidth, which phones' GPUs can least afford: HDR was reported very laggy there)
+#ifdef __ANDROID__
+#define HDR_SCENE_DEFAULT 0
+#define HDR_SCENE_DEFAULT_INI "Off"
+#else
+#define HDR_SCENE_DEFAULT 1
+#define HDR_SCENE_DEFAULT_INI "On"
+#endif
+// [Anti-aliasing] FXAA: off by default on Android
+#ifdef __ANDROID__
+#define FXAA_DEFAULT 0
+#define FXAA_DEFAULT_INI "Off"
+#else
+#define FXAA_DEFAULT 1
+#define FXAA_DEFAULT_INI "On"
+#endif
 #define CONFIG_DEFAULT_VALUES                                                                       \
     /* [Display] */                                                                                 \
     .display_mode = DISPLAY_BORDERLESS,                                                             \
@@ -63,7 +80,7 @@
     .ui_anchor = UI_CENTER,                                                                         \
     /* [Anti-aliasing] */                                                                           \
     .msaa = 1,                                                                                      \
-    .fxaa = 1,                                                                                      \
+    .fxaa = FXAA_DEFAULT,                                                                           \
     .fxaa_mode = FXAA_ORIGINAL,                                                                     \
     /* [Upscaler] */                                                                                \
     .fsr = 0,                                                                                       \
@@ -73,10 +90,12 @@
     .fsr_reactive = 0.9f,                                                                           \
     .fsr_animsurf = 1,                                                                              \
     .fsr_metalfx = 0,                                                                               \
+    .upscaler_method = UPSCALER_FSR3,                                                               \
     /* [Graphics] */                                                                                \
     .draw_distance = 1.0f,                                                                          \
     .aniso = 1,                                                                                     \
     .smooth_gradients = 0,                                                                         \
+    .fix_walk_cycle = 1,                                                                            \
     .fix_kerning = 1,                                                                               \
     .bold_text = BOLD_TEXT_DEFAULT,                                                                 \
     /* [HDR] */                                                                                 \
@@ -94,7 +113,7 @@
     .hdr_highlight_saturation = 82.0f,                                                          \
     .hdr_flare = 0.0f,                                                                          \
     .hdr_bloom = 100.0f,                                                                        \
-    .hdr_scene = 1,                                                                             \
+    .hdr_scene = HDR_SCENE_DEFAULT,                                                             \
     .hdr_format = HDR_FORMAT_AUTO,                                                              \
     .hdr_analysis = 0,                                                                          \
     /* [Performance] */                                                                             \
@@ -105,14 +124,18 @@
     .vsync = 1,                                                                                     \
     .shader_prewarm = 1,                                                                            \
     .loading_indicator = 1,                                                                         \
+    .jit = 1,                                                                                       \
     /* [Controls] */                                                                                \
     .face_buttons = FACE_POSITION,                                                                  \
+    .stick_deadzone = {39, 39},                                                                     \
+    .controller = "Auto",                                                                           \
     .menu_confirm = MENU_CONFIRM_ORIGINAL,                                                          \
     .background_input = 1,                                                                          \
     .kbm_prompts = 1,                                                                               \
     .combo_window = COMBO_LENIENT,                                                                  \
     .chat_key = "/",                                                                                \
     .pause_key = PAUSE_KEY_DEFAULT,                                                                 \
+    .forge_key = "Insert",                                                                          \
     .menu_chord = 1,                                                                                \
     .title_back_exit = 1,                                                                           \
     /* [Mouse] */                                                                                   \
@@ -122,6 +145,7 @@
     .mouse_smoothing = 0.0f,                                                                        \
     .mouse_capture = MOUSE_CAPTURE_CLICK,                                                           \
     .menu_mouse = 1,                                                                                \
+    .mouse_input = 1,                                                                               \
     /* [Keybinds] */                                                                                \
     .binds = DEFAULT_BINDS,                                                                         \
     /* [Multiplayer] */                                                                             \
@@ -138,6 +162,7 @@
     .sync_small_monsters = 1,                                                                       \
     .lag_compensation = 1,                                                                          \
     .share_urgent = 1,                                                                              \
+    .share_deviant = 1,                                                                             \
     /* [Monster HP, Village Quests] */                                                              \
     .hp = {{1, 1, 1, 1}, 1.5f},                                                                     \
     .village_in_hub = 1,                                                                            \
@@ -167,6 +192,7 @@
     .bottom_panels = BOTTOM_PANELS_DEFAULT,                                                         \
     .bottom_background = BOTTOM_BG_DARK,                                                            \
     .bottom_wallpaper = "",                                                                         \
+    .bottom_window = BOTTOM_WINDOW_FULL,                                                            \
 
 Config g_config = {CONFIG_DEFAULT_VALUES};
 Config config_defaults(void) { Config c = {CONFIG_DEFAULT_VALUES}; return c; }
@@ -216,9 +242,14 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "MSAA = Off\n"
     "\n"
+#ifdef __ANDROID__
+    "; GU's default FXAA. It costs GPU time: off by default on Android\n"
+    "; Default: On (Off on Android)\n"
+#else
     "; GU's default FXAA\n"
     "; Default: On\n"
-    "FXAA = On\n"
+#endif
+    "FXAA = " FXAA_DEFAULT_INI "\n"
     "\n"
     "; Which FXAA method to use.\n"
     "; Original, 3_11\n"
@@ -226,9 +257,14 @@ static const char DEFAULT_INI[] =
     "FXAAMode = Original\n"
     "\n"
     "[Upscaler]\n"
-    "; FSR temporal upscaling\n"
+    "; Temporal upscaling\n"
     "; Default: Off\n"
     "FSR = Off\n"
+    "\n"
+    "; Temporal upscaler to use when FSR is On.\n"
+    "; FSR3 (AMD FSR 3.1), SGSR2 (Qualcomm Snapdragon GSR 2, the mobile 2-pass variant)\n"
+    "; Default: FSR3\n"
+    "Method = FSR3\n"
     "\n"
     "; FSR quality\n"
     "; NativeAA, Quality, Balanced, Performance, UltraPerformance\n"
@@ -281,6 +317,10 @@ static const char DEFAULT_INI[] =
     "; (closer pairs such as \"Va\" and \"To\"). Off: the text as the game sets it\n"
     "; Default: On\n"
     "FixKerning = On\n"
+    "\n"
+    "; Evens out the lurch forward the village walk makes once every stride\n"
+    "; Default: On\n"
+    "FixWalkCycle = On\n"
     "\n"
     "; Draws letters slightly thicker and wider, as the original game does. Some players, including players with\n"
     "; dyslexia, find this easier to read. Off: letters at their true size, thinner and crisper\n"
@@ -351,14 +391,15 @@ static const char DEFAULT_INI[] =
     "\n"
     "; Everything the game renders (the 3D scene, depth of field, bloom) is 16-bit float, not only the post-processing,\n"
 #ifdef __APPLE__
-    "; so the sun, fire and sparks keep their brightness and glow. Turn it off if anything looks wrong with HDR. In the\n"
-    "; Settings window, not the F1 menu\n"
-#else
-    "; so the sun, fire and sparks keep their brightness and glow. Turn it off if anything looks wrong with HDR. Not in\n"
-    "; the settings menu\n"
-#endif
+    "; so the sun, fire and sparks keep their brightness and glow. Turn it off if anything looks wrong with HDR. It costs\n"
+    "; GPU time. In the Settings window, not the F1 menu\n"
     "; Default: On\n"
-    "UnclampedScene = On\n"
+#else
+    "; so the sun, fire and sparks keep their brightness and glow. Turn it off if anything looks wrong with HDR. It costs\n"
+    "; GPU time: off by default on Android. Not in the settings menu\n"
+    "; Default: On (Off on Android)\n"
+#endif
+    "UnclampedScene = " HDR_SCENE_DEFAULT_INI "\n"
     "\n"
 #ifdef __APPLE__
     "; The HDR signal: Auto (scRGB on the Mac), HDR10 (10-bit PQ) or scRGB (16-bit linear).\n"
@@ -424,11 +465,32 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "LoadingIndicator = On\n"
     "\n"
+    "; Runs Forge plugins and code changed by cheats as native code instead of interpreting it, which is much faster.\n"
+    "; Turn it off if the game crashes with plugins or cheats. Takes effect after a restart.\n"
+    "; Default: On\n"
+    "JIT = On\n"
+    "\n"
     "[Controls]\n"
     "; Controller face button layout. Set to \"Label\" to reverse A/B and X/Y on XBox controllers to match the button prompts (not recommended)\n"
     "; Position, Label\n"
     "; Default: Position\n"
     "FaceButtons = Position\n"
+    "\n"
+    "; How far the left stick (moving) has to be tilted before the game sees it, in percent of a full tilt. Lower lets\n"
+    "; small tilts count. Too low and a stick that doesn't rest exactly in the middle moves the hunter by itself\n"
+    "; Between 0 and 90\n"
+    "; Default: 39 (the game's own)\n"
+    "LeftStickDeadzone = 39\n"
+    "\n"
+    "; The same for the right stick (the camera)\n"
+    "; Between 0 and 90\n"
+    "; Default: 39 (the game's own)\n"
+    "RightStickDeadzone = 39\n"
+    "\n"
+    "; The controller this window reads. Auto: any controller, the one a button was last pressed on. Pick one in the\n"
+    "; " IN_GAME_MENU " (Controls) when two copies of the game run on one computer, one controller each\n"
+    "; Default: Auto\n"
+    "Controller = Auto\n"
     "\n"
     "; Confirm button in the " IN_GAME_MENU " (F1, or Minus + Plus on a controller). The game's own menus are unchanged.\n"
     "; Original, South (bottom button), East (right button)\n"
@@ -475,6 +537,11 @@ static const char DEFAULT_INI[] =
     "; Default: " PAUSE_KEY_DEFAULT "\n"
     "PauseKey = " PAUSE_KEY_DEFAULT "\n"
     "\n"
+    "; The key that opens and closes the Forge menu (the Forge plugins' settings). Numpad 0 with Num Lock off counts as\n"
+    "; Insert. A key's name as the " KEY_NAMES_SHOWN_IN " shows it, or nothing for none (the " IN_GAME_MENU "'s Mods tab still opens it)\n"
+    "; Default: Insert\n"
+    "ForgeMenuKey = Insert\n"
+    "\n"
     "[Mouse]\n"
     "; Mouse sensitivity\n"
     "; Default: 1.0\n"
@@ -503,12 +570,22 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "MenuMouse = On\n"
     "\n"
+#ifdef __APPLE__
+    "; Off: the game takes nothing from the mouse or trackpad - no camera, no clicks, no menu pointer. The keyboard still\n"
+    "; works. For playing on a controller only\n"
+#else
+    "; Off: the game takes nothing from the mouse - no camera, no clicks, no menu pointer - and a touch screen's taps\n"
+    "; (a Steam Deck's) can't press anything either. The keyboard still works. For playing on a controller only\n"
+#endif
+    "; Default: On\n"
+    "MouseInput = On\n"
+    "\n"
     "[Keybinds]\n"
     "; The keys or mouse buttons for each Switch button, for moving (the left stick) and for turning the item bar\n"
     "; (ItemLeft / ItemRight: one item per press, in a hunt, without holding L).\n"
     "; Up to two each, separated by a comma, or None.\n"
     "; Mouse buttons: Mouse Left, Mouse Right, Mouse Middle, Mouse 4, Mouse 5, Wheel Up, Wheel Down.\n"
-    "; Esc, Insert, F1 and F7 to F12 are the recomp's own keys.\n"
+    "; Esc, F1 and F7 to F12 are the recomp's own keys.\n"
     "MoveUp = W\n"
     "MoveDown = S\n"
     "MoveLeft = A\n"
@@ -601,6 +678,12 @@ static const char DEFAULT_INI[] =
     "; quest have their own setting.\n"
     "; Default: On\n"
     "ShareUrgentCredit = On\n"
+    "\n"
+    "; Clearing a Deviant (Special Permit) quest posted by someone else also counts for you, if you have unlocked it\n"
+    "; yourself, so the next level unlocks as if you had posted it. The original game only counts it for the hunter who\n"
+    "; posted it. This only changes your own save, the others in the quest have their own setting.\n"
+    "; Default: On\n"
+    "ShareDeviantCredit = On\n"
     "; Crossplay with Ryujinx players. RyuServers: Ryujinx LDN servers whose lobbies show up in Search Hubs next to\n"
     "; the others (host or host:port, comma separated; default port 30456). Empty: no crossplay. RyuHost: the server a\n"
     "; hub you create is made on, so Ryujinx players can join it (their LDN server = the same address); empty: a\n"
@@ -651,6 +734,7 @@ static const char DEFAULT_INI[] =
     "; Playercount-specific HP multipliers for monsters in Hub quests.\n"
     "; Only affects large monster health.\n"
     "; When joining a hub, the host's scaling settings are always used.\n"
+    "; From 0.5 to 10.\n"
     "; Default: 1.0\n"
     "1Player = 1.0\n"
     "2Players = 1.0\n"
@@ -667,11 +751,12 @@ static const char DEFAULT_INI[] =
     "\n"
     "; When playing a Village Quest from the Hub, first multiply the monster HP by this amount.\n"
     "; This amount is then scaled again by the [Monster HP] settings.\n"
+    "; From 1 to 10.\n"
     "; Default: 1.5\n"
     "HubHP = 1.5\n"
     "\n"
     "[Quest Rewards]\n"
-    "; At the end of a quest, press and hold A on the Reward Box (Send to the Item Box option) to rapidly send items one-by-one, similar to World/Rise/Wilds.\n"
+    "; At the end of a quest, press and hold A on the Reward Box (Send to the Item Box option) to rapidly send items one-by-one, similar to World/Rise/Wilds. The same on the Palico Trader's and the Meownster Hunters' boxes.\n"
     "; Default: On\n"
     "HoldASend = On\n"
     "\n"
@@ -831,6 +916,19 @@ static const char DEFAULT_INI[] =
     "; Empty: each BMP of the folder in turn, 30 seconds each\n"
     "; Default: (empty)\n"
     "Wallpaper =\n"
+#ifndef __ANDROID__
+    "\n"
+    "; The bottom screen's window: FullScreen (it fills the first monitor the game isn't on and never takes the focus from\n"
+#ifdef __APPLE__
+    "; the game) or Windowed (an ordinary window you move and size on any monitor, the panels kept in shape; click it and\n"
+    "; press F11 for full screen on its monitor and back)\n"
+#else
+    "; the game: a small touch screen, a dual-screen handheld's second panel) or Windowed (an ordinary window you move and\n"
+    "; size on any monitor, the panels kept in shape; click it and press F11 for full screen on its monitor and back)\n"
+#endif
+    "; Default: FullScreen\n"
+    "Window = FullScreen\n"
+#endif
 #endif
     ;
 
@@ -855,7 +953,9 @@ const SettingRow g_setting_rows[] = {
     {"Graphics", "Anti-aliasing", "FXAA", "FXAA", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"Graphics", "Anti-aliasing", "FXAAMode", "FXAA Type", SETTING_CHOICE, "Original|3_11", "Original (the game's)|FXAA 3.11",
      true, true},
-    {"Graphics", "Upscaler", "FSR", "FSR 3.1 Upscaler", SETTING_CHOICE, ONOFF, NULL, false, true},
+    {"Graphics", "Upscaler", "FSR", "Upscaler (FSR 3.1 or SGSR 2)", SETTING_CHOICE, ONOFF, NULL, false, true},
+    {"Graphics", "Upscaler", "Method", "Upscaler Method", SETTING_CHOICE, "FSR3|SGSR2", "FSR 3.1 (AMD)|SGSR 2 (Qualcomm)", false,
+     true},
     {"Graphics", "Upscaler", "FSRQuality", "FSR Quality", SETTING_CHOICE, "NativeAA|Quality|Balanced|Performance|UltraPerformance",
      "Native AA|Quality (1.5x)|Balanced (1.7x)|Performance (2x)|Ultra Performance (3x)", false, true},
     {"Graphics", "Upscaler", "Sharpness", "FSR Sharpness", SETTING_VALUE, "0|0.4|0.6|0.8|1.0", NULL, false, false},
@@ -871,6 +971,7 @@ const SettingRow g_setting_rows[] = {
      true},
     {"Graphics", "Graphics", "SmoothGradients", "Smooth Gradients", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"Graphics", "Graphics", "FixKerning", "Fix Kerning", SETTING_CHOICE, ONOFF, NULL, true, true},
+    {"Graphics", "Graphics", "FixWalkCycle", "Smooth Walk Cycle", SETTING_CHOICE, ONOFF, NULL, false, false},
     {"Graphics", "Graphics", "BoldText", "Bold Text", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"HDR", "HDR", "HDR", "HDR Output", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"HDR", "HDR", "PeakBrightness", "Peak Brightness (nits)", SETTING_VALUE, "400|600|1000|1600|2000|4000", NULL, true, false},
@@ -899,8 +1000,13 @@ const SettingRow g_setting_rows[] = {
     {"Graphics", "Performance", "VSync", "VSync", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"Graphics", "Performance", "ShaderPrewarm", "Shader Prewarm", SETTING_CHOICE, ONOFF, NULL, false, true},
     {"Graphics", "Performance", "LoadingIndicator", "Loading Indicator", SETTING_CHOICE, ONOFF, NULL, false, false},
+    {"Graphics", "Performance", "JIT", "JIT for Forge Plugins and Cheats (Experimental)", SETTING_CHOICE, ONOFF, NULL, false, false},
     {"Controls", "Controls", "FaceButtons", "Face Buttons", SETTING_CHOICE, "Position|Label",
      "By Position (Switch layout)|By Label", true, true},
+    {"Controls", "Controls", "LeftStickDeadzone", "Left Stick Dead Zone (%)", SETTING_VALUE, "0|10|20|30|39|50|60", NULL, true, false},
+    {"Controls", "Controls", "RightStickDeadzone", "Right Stick Dead Zone (%)", SETTING_VALUE, "0|10|20|30|39|50|60", NULL, true,
+     false},
+    {"Controls", "Controls", "Controller", "Controller", SETTING_VALUE, "Auto", NULL, true, false},  // (the connected ones: darwin_settings.m)
     {"Controls", "Controls", "MenuConfirm", "Confirm in the F1 Menu", SETTING_CHOICE, "Original|South|East",
      "As in the Game|South (bottom button)|East (right button)", true, false},
     {"Controls", "Controls", "BackgroundInput", "Controller in the Background", SETTING_CHOICE, ONOFF, NULL, true, true},
@@ -910,6 +1016,7 @@ const SettingRow g_setting_rows[] = {
     {"Controls", "Controls", "TitleBackExit", "B on the Title Screen Asks to Quit", SETTING_CHOICE, ONOFF, NULL, true, false},
     {"Controls", "Controls", "ChatKey", "Chat Key", SETTING_VALUE, "/|T|Y|Return", NULL, true, false},
     {"Controls", "Controls", "PauseKey", "Pause Key", SETTING_VALUE, "P|F5|F6|F13|Pause", NULL, true, false},
+    {"Controls", "Controls", "ForgeMenuKey", "Forge Menu Key", SETTING_VALUE, "Insert|F2|F3|F4|F5|F6|Home|End", NULL, true, false},
     {"Controls", "Mouse", "MouseSensitivity", "Mouse Sensitivity", SETTING_VALUE, "0.5|0.75|1.0|1.5|2.0|3.0", NULL, true, true},
     {"Controls", "Mouse", "MouseSensitivityY", "Vertical Sensitivity", SETTING_VALUE, "0.5|0.75|1.0|1.25|1.5|2.0", NULL, true,
      false},
@@ -918,6 +1025,7 @@ const SettingRow g_setting_rows[] = {
     {"Controls", "Mouse", "MouseCapture", "Mouse Capture", SETTING_CHOICE, "Click|Hunt",
      "Click (Esc lets it go)|Hunt (also captured in a hunt)", true, true},
     {"Controls", "Mouse", "MenuMouse", "Mouse in Menus", SETTING_CHOICE, ONOFF, NULL, true, true},
+    {"Controls", "Mouse", "MouseInput", "Mouse Input", SETTING_CHOICE, ONOFF, NULL, true, false},
     KEYBIND("MoveUp", "Move Up"),
     KEYBIND("MoveDown", "Move Down"),
     KEYBIND("MoveLeft", "Move Left"),
@@ -953,6 +1061,7 @@ const SettingRow g_setting_rows[] = {
     {"Multiplayer", "Multiplayer", "LagCompensation", "Lag Compensation (Experimental)", SETTING_CHOICE, ONOFF, NULL, true,
      true},
     {"Multiplayer", "Multiplayer", "ShareUrgentCredit", "Shared Urgent Quest Credit", SETTING_CHOICE, ONOFF, NULL, true, true},
+    {"Multiplayer", "Multiplayer", "ShareDeviantCredit", "Shared Deviant Quest Credit", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"Multiplayer", "Multiplayer", "RyuServers", "Ryujinx LDN Servers", SETTING_TEXT, NULL, NULL, true, false},
     {"Multiplayer", "Multiplayer", "RyuHost", "Ryujinx Server for Your Hubs", SETTING_TEXT, NULL, NULL, true, false},
     {"Multiplayer", "Multiplayer", "RyuPassphrase", "Ryujinx Passphrase", SETTING_TEXT, NULL, NULL, true, false},
@@ -991,6 +1100,8 @@ const SettingRow g_setting_rows[] = {
     {"Extras", "Save Backups", "BackupLocation", "Backup Folder", SETTING_TEXT, NULL, NULL, false, false},
 #ifdef MHGU_DUAL_SCREEN
     {"Display", "Dual Screen", "SecondDisplay", "Bottom Screen on a Second Monitor", SETTING_CHOICE, ONOFF, NULL, true, false},
+    {"Display", "Dual Screen", "Window", "Bottom Screen Window", SETTING_CHOICE, "FullScreen|Windowed", "Full Screen|Windowed", true,
+     false},
     {"Display", "Dual Screen", "Panels", "Bottom Screen Panels", SETTING_CHOICE,
      BOTTOM_PANELS_DEFAULT "|map@0,0 target@0,2 arts3v@2,0|arts3v@0,0 map@2,0 target@2,2|arts3h@0,0 map@0,1 itembar@2,1 target@2,2|"
      "status@0,0 itembar@0,1 target@0,2 map@2,1|status@0,0 arts3h@0,1 itembar@0,2 target@2,2|arts3v@0,0 dpad@2,0 target@2,2",
@@ -1032,14 +1143,15 @@ static bool parse_size(const char *v, int *w, int *h) {
 }
 
 // [Monster HP] factors: "0.6", "0.6x", or a comma separated list of up to four (squashed: no spaces). The count read,
-// 0 when one is not a number in HP_SCALE_MIN..HP_SCALE_MAX.
+// 0 when one is not a number. One outside HP_SCALE_MIN..HP_SCALE_MAX is brought to the nearer end (older versions
+// took 0.05-20, so a file may hold such a value).
 static int parse_factors(const char *v, float f[4]) {
     int n = 0;
     while (*v && n < 4) {
         char *end;
         float x = strtof(v, &end);
-        if (end == v || !(x >= HP_SCALE_MIN && x <= HP_SCALE_MAX)) return 0;
-        f[n++] = x;
+        if (end == v || !isfinite(x)) return 0;
+        f[n++] = hp_clamp(x, HP_SCALE_MIN);
         v = end + (*end == 'x');
         if (*v == ',') v++;
         else if (*v) return 0;
@@ -1111,6 +1223,7 @@ static bool parse_aspect(const char *v, float *out) {
 #define ERR_MISC "Invalid frame cap, anti-aliasing, controller, HUD or volume setting."
 #define ERR_TOGGLE "Invalid On/Off value."
 #define ERR_FSR "Invalid FSR quality, sharpness or reactive mask."
+#define ERR_UPSCALER "Invalid upscaler method."
 #define ERR_NET "Invalid port or Join address list (no newlines, ';' or '#')."
 #define ERR_SERVER "Invalid hub server or matchmaking key (no newlines, ';' or '#')."
 #define ERR_CROSSPLAY "Invalid emulator crossplay address, name or password (no newlines, ';' or '#')."
@@ -1120,7 +1233,7 @@ static bool parse_aspect(const char *v, float *out) {
 #define ERR_GAME_FOLDER "Invalid game files folder (one line, no ';' or '#')."
 #define ERR_PANELS "Invalid bottom screen panel list (one line, no ';' or '#')."
 #define ERR_WALLPAPER "Invalid wallpaper file name (one line, no ';' or '#')."
-#define ERR_HP "HP factors must be 0.05-20."
+#define ERR_HP "HP factors must be 0.5-10."
 #define ERR_VILLAGE "Invalid village HP or quest override count."
 #define ERR_MOUSE "Mouse sensitivity must be 0.1-10 and smoothing 0-0.9."
 #define ERR_CONFIRM "Invalid menu confirmation policy."
@@ -1149,6 +1262,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Anti-aliasing", "FXAA", fxaa, false),
     {"Anti-aliasing", "FXAAMode", SET_CHOICE, F(fxaa_mode), 0, 0, 0, "Original,3_11", NULL, false, ERR_MISC},
     ON_OFF("Upscaler", "FSR", fsr, true),
+    {"Upscaler", "Method", SET_CHOICE, F(upscaler_method), 0, 0, 0, "FSR3|fsr|fsr3,SGSR2|sgsr2", NULL, true, ERR_UPSCALER},
     {"Upscaler", "FSRQuality", SET_CHOICE, F(fsr_quality), 0, 0, 0,
      "NativeAA|native|aa,Quality,Balanced,Performance,UltraPerformance|ultraperf", NULL, true, ERR_FSR},
     {"Upscaler", "Sharpness", SET_FLOAT, F(fsr_sharpness), 0, 0.0f, 1.0f, NULL, NULL, false, ERR_FSR},
@@ -1161,6 +1275,7 @@ const ConfigSetting g_settings[] = {
      aniso_values, false, ERR_MISC},
     ON_OFF("Graphics", "SmoothGradients", smooth_gradients, false),
     ON_OFF("Graphics", "FixKerning", fix_kerning, false),
+    ON_OFF("Graphics", "FixWalkCycle", fix_walk_cycle, true),
     ON_OFF("Graphics", "BoldText", bold_text, false),
     ON_OFF("HDR", "HDR", hdr, false),
     {"HDR", "PeakBrightness", SET_FLOAT, F(hdr_peak), 0, 80.0f, 10000.0f, NULL, NULL, false, ERR_HDR},
@@ -1186,8 +1301,12 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Performance", "VSync", vsync, false),
     ON_OFF("Performance", "ShaderPrewarm", shader_prewarm, true),
     ON_OFF("Performance", "LoadingIndicator", loading_indicator, true),  // (ini only: not in the settings menu)
+    ON_OFF("Performance", "JIT", jit, true),
     {"Controls", "FaceButtons", SET_CHOICE, F(face_buttons), 0, 0, 0, "Position|positional|nintendo,Label|labels|xbox",
      NULL, false, ERR_MISC},
+    {"Controls", "LeftStickDeadzone", SET_INT, F(stick_deadzone[0]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
+    {"Controls", "RightStickDeadzone", SET_INT, F(stick_deadzone[1]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
+    {"Controls", "Controller", SET_TEXT, F(controller), sizeof g_config.controller, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Controls", "MenuConfirm", SET_CHOICE, F(menu_confirm), 0, 0, 0, "Original,South,East", NULL, false, ERR_CONFIRM},
     ON_OFF("Controls", "BackgroundInput", background_input, false),
     ON_OFF("Controls", "KeyboardPrompts", kbm_prompts, false),
@@ -1196,12 +1315,14 @@ const ConfigSetting g_settings[] = {
     {"Controls", "ComboInputWindow", SET_CHOICE, F(combo_window), 0, 0, 0, "Lenient,Strict", NULL, false, ERR_MISC},
     {"Controls", "ChatKey", SET_TEXT, F(chat_key), sizeof g_config.chat_key, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Controls", "PauseKey", SET_TEXT, F(pause_key), sizeof g_config.pause_key, 0, 0, NULL, NULL, false, ERR_MISC},
+    {"Controls", "ForgeMenuKey", SET_TEXT, F(forge_key), sizeof g_config.forge_key, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Mouse", "MouseSensitivity", SET_FLOAT, F(mouse_sensitivity), 0, 0.1f, 10.0f, NULL, NULL, false, ERR_VIEW},
     {"Mouse", "MouseSensitivityY", SET_FLOAT, F(mouse_sensitivity_y), 0, 0.1f, 10.0f, NULL, NULL, false, ERR_MOUSE},
     ON_OFF("Mouse", "MouseInvertY", mouse_invert_y, false),
     {"Mouse", "MouseSmoothing", SET_FLOAT, F(mouse_smoothing), 0, 0.0f, 0.9f, NULL, NULL, false, ERR_MOUSE},
     {"Mouse", "MouseCapture", SET_CHOICE, F(mouse_capture), 0, 0, 0, "Click,Hunt", NULL, false, ERR_MISC},
     ON_OFF("Mouse", "MenuMouse", menu_mouse, false),
+    ON_OFF("Mouse", "MouseInput", mouse_input, false),
     KEYS("MoveUp", BIND_MOVE_UP), KEYS("MoveDown", BIND_MOVE_DOWN), KEYS("MoveLeft", BIND_MOVE_LEFT),
     KEYS("MoveRight", BIND_MOVE_RIGHT), KEYS("Walk", BIND_WALK), KEYS("A", BIND_A), KEYS("B", BIND_B), KEYS("X", BIND_X),
     KEYS("Y", BIND_Y), KEYS("L", BIND_L), KEYS("R", BIND_R), KEYS("ZL", BIND_ZL), KEYS("ZR", BIND_ZR),
@@ -1216,6 +1337,7 @@ const ConfigSetting g_settings[] = {
     {"Dual Screen", "Panels", SET_TEXT, F(bottom_panels), sizeof g_config.bottom_panels, 0, 0, NULL, NULL, false, ERR_PANELS},
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
+    {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},
 #endif
     {"Multiplayer", "Join", SET_TEXT, F(ldn_join), sizeof g_config.ldn_join, 0, 0, NULL, NULL, false, ERR_NET},
     {"Multiplayer", "Server", SET_TEXT, F(ldn_server), sizeof g_config.ldn_server, 0, 0, NULL, NULL, false, ERR_SERVER},
@@ -1227,12 +1349,13 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Multiplayer", "SyncSmallMonsters", sync_small_monsters, false),
     ON_OFF("Multiplayer", "LagCompensation", lag_compensation, false),
     ON_OFF("Multiplayer", "ShareUrgentCredit", share_urgent, false),
+    ON_OFF("Multiplayer", "ShareDeviantCredit", share_deviant, false),
     {"Monster HP", "1Player|1Players", SET_FACTOR, F(hp.scale[0]), 0, HP_SCALE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_HP},
     {"Monster HP", "2Players|2Player", SET_FACTOR, F(hp.scale[1]), 0, HP_SCALE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_HP},
     {"Monster HP", "3Players|3Player", SET_FACTOR, F(hp.scale[2]), 0, HP_SCALE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_HP},
     {"Monster HP", "4Players|4Player", SET_FACTOR, F(hp.scale[3]), 0, HP_SCALE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_HP},
     ON_OFF("Village Quests", "VillageQuestsInHub", village_in_hub, false),
-    {"Village Quests", "HubHP", SET_FACTOR, F(hp.village), 0, HP_SCALE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_VILLAGE},
+    {"Village Quests", "HubHP", SET_FACTOR, F(hp.village), 0, HP_VILLAGE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_VILLAGE},
     ON_OFF("Quest Rewards", "HoldASend", quest_hold_send, false),
     // (crossplay: runtime/net reads these from g_config, so a change takes effect at the next start)
     {"Multiplayer", "RyuServers", SET_TEXT, F(ldn_ryu_servers), sizeof g_config.ldn_ryu_servers, 0, 0, NULL, NULL, true, ERR_CROSSPLAY},
@@ -1400,7 +1523,7 @@ bool config_parse(const ConfigSetting *s, const char *value, Config *c) {
     }
     case SET_FACTOR:
         if (parse_factors(v, f) != 1) return false;
-        *field_float(s, c) = f[0];
+        *field_float(s, c) = hp_clamp(f[0], s->min);  // (HubHP: from 1)
         return true;
     case SET_CHOICE:
         if (!spelled(s->choices, v, &index)) return false;
@@ -1639,6 +1762,38 @@ static void append_missing_sections(const char *path, const char *seen) {
     if (o) fclose(o);
 }
 
+#ifdef __ANDROID__
+// [HDR] UnclampedScene's default became Off on Android (HDR_SCENE_DEFAULT). An ini written before says On right under
+// the old "; Default: On" line: the template wrote that pair, not the player (it is not in the settings menu), so it is
+// turned to the new default once. A changed value or comment is left alone; the new comment never matches again.
+static void migrate_hdr_scene(const char *path) {
+    static const char old_cmt[] = "; Default: On", old_val[] = "UnclampedScene = On";
+    static char buf[256 * 1024];
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    bool whole = feof(f);
+    fclose(f);
+    if (!whole) return;
+    buf[n] = 0;
+    char *v = strstr(buf, old_val), *after = v ? v + sizeof old_val - 1 : NULL;
+    if (!v || v == buf || v[-1] != '\n' || (*after && *after != '\r' && *after != '\n')) return;
+    char *e = v - 1;  // (the end of the line before)
+    if (e > buf && e[-1] == '\r') e--;
+    char *c = e - (sizeof old_cmt - 1);
+    if (c < buf || strncmp(c, old_cmt, sizeof old_cmt - 1) || (c > buf && c[-1] != '\n')) return;
+    char tmp[1200];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *o = fopen(tmp, "wb");
+    if (!o) return;
+    bool ok = fwrite(buf, 1, (size_t)(c - buf), o) == (size_t)(c - buf);
+    ok = ok && fputs("; Default: On (Off on Android)", o) >= 0 && fwrite(e, 1, (size_t)(v - e), o) == (size_t)(v - e);
+    ok = ok && fputs("UnclampedScene = Off", o) >= 0 && fputs(after, o) >= 0;
+    if (fclose(o) || !ok || rename(tmp, path)) { remove(tmp); return; }
+    LOG("[config] UnclampedScene: now Off by default on Android (it costs GPU time), %s updated\n", path);
+}
+#endif
+
 // The settings menu's language for a new player (no mhgurecomp.ini yet): the first of the system's preferred languages
 // the menu has (Chinese for every zh locale: the translation is Simplified Chinese, closer to Traditional than English
 // is), else English. A saved Language always stays. MHGU_LOCALE=<language[-country]> (debug) stands for the system's.
@@ -1661,6 +1816,9 @@ static int system_language(void) {
 void config_load(void) {
     char path[1100];
     config_path(path, sizeof path);
+#ifdef __ANDROID__
+    migrate_hdr_scene(path);
+#endif
     FILE *f = fopen(path, "r");
     if (!f) {
         // (DEFAULT_INI, with the system's language in place of English when the menu has it)
@@ -1724,6 +1882,7 @@ void config_load(void) {
     if ((e = getenv("MHGU_AF"))) g_config.aniso = atoi(e) >= 16 ? 16 : atoi(e) >= 8 ? 8 : atoi(e) >= 4 ? 4 : atoi(e) >= 2 ? 2 : 1;
     if ((e = getenv("MHGU_RT16"))) g_config.smooth_gradients = atoi(e) != 0;
     if ((e = getenv("MHGU_FIX_KERNING"))) g_config.fix_kerning = atoi(e) != 0;
+    if ((e = getenv("MHGU_FIX_WALK")) && *e) g_config.fix_walk_cycle = atoi(e) != 0;
     if ((e = getenv("MHGU_BOLD_TEXT"))) g_config.bold_text = atoi(e) != 0;
     if ((e = getenv("MHGU_HDR"))) g_config.hdr = atoi(e) != 0;
     if ((e = getenv("MHGU_BACKGROUND_INPUT"))) g_config.background_input = atoi(e) != 0;
@@ -1744,6 +1903,7 @@ void config_load(void) {
     e = getenv("MHGU_RENDER");
     if (e && parse_size(e, &w, &h)) render_auto = false, g_config.render_w = w, g_config.render_h = h;
     if ((e = getenv("MHGU_FSR"))) g_config.fsr = atoi(e) != 0;  // (test runs: MHGU_FSR=0|1, MHGU_FSR_QUALITY=quality...)
+    if ((e = getenv("MHGU_UPSCALER"))) config_parse(config_setting("Method"), e, &g_config);
     if ((e = getenv("MHGU_FSR_QUALITY"))) config_parse(config_setting("FSRQuality"), e, &g_config);
     if ((e = getenv("MHGU_FSR_OBJMOTION"))) g_config.fsr_objmotion = atoi(e) != 0;
     if ((e = getenv("MHGU_FSR_ANIMSURF"))) g_config.fsr_animsurf = atoi(e) != 0;
@@ -1800,9 +1960,9 @@ void config_load(void) {
         // overrides (A/B)
         g_fsr_lod_bias = log2f((float)w / (float)g_fsr_output[0]);
         if ((e = getenv("MHGU_FSR_LODBIAS"))) g_fsr_lod_bias = strtof(e, NULL);
-        LOG("[config] FSR 3.1 %s (x%.1f): the 3D picture at %dx%d, upscaled to %ux%u, sharpness %.2f, texture LOD bias "
-            "%.2f\n", names[g_config.fsr_quality], r, w, h, g_fsr_output[0], g_fsr_output[1], g_config.fsr_sharpness,
-            g_fsr_lod_bias);
+        LOG("[config] %s %s (x%.1f): the 3D picture at %dx%d, upscaled to %ux%u, sharpness %.2f, texture LOD bias "
+            "%.2f\n", g_config.upscaler_method == UPSCALER_SGSR2 ? "SGSR 2" : "FSR 3.1", names[g_config.fsr_quality], r, w, h,
+            g_fsr_output[0], g_fsr_output[1], g_config.fsr_sharpness, g_fsr_lod_bias);
     }
     // Resolution scaling: a 3D picture more than 1080 lines high (the Switch's docked picture) is rendered by the game
     // 1080 lines high, in the same shape (g_render_size: what its code, its cameras and its memory see), and the
