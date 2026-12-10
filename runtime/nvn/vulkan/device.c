@@ -1123,6 +1123,9 @@ void backend_present(NvnTexture *t) {
             } else snprintf(path, sizeof path, "shots/frame_%05llu.png", (unsigned long long)(g_frames + 1));
         }
         frame_end(shot ? path : NULL, notify);
+        // The game's first frame is presented: a chosen driver that got this far works, so the startup guard's marker
+        // goes and the choice stays for the next start (vk_driver_presented, vk_driver.c).
+        if (!g_frames) vk_driver_presented();
     } else {
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
     }

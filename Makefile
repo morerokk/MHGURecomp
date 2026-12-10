@@ -308,6 +308,16 @@ test-actions: $(LIB_STAMPS)
 	$(CC) $(RTFLAGS) tests/test_actions.c runtime/actions.c runtime/config.c runtime/log.c runtime/config_store.c $(SDL_LIBS) -lm -o $(O)/settings-test/test-actions$(if $(filter windows,$(PLATFORM)),.exe)
 	$(O)/settings-test/test-actions$(if $(filter windows,$(PLATFORM)),.exe)
 
+# Host-only test of the custom-driver startup guard (runtime/nvn/vulkan/driver_recovery.c): the marker written before a
+# chosen driver is opened, and what the next start makes of it - recovery from a driver that died, the choice cleared
+# without losing the other settings, the legacy file, no fallback loop, a system start arming nothing. No device, no
+# Vulkan, no game files.
+.PHONY: test-driver-recovery
+test-driver-recovery:
+	@rm -rf $(O)/driver-recovery-test && mkdir -p $(O)/driver-recovery-test
+	$(CC) -std=c11 -O2 -Wall -Iruntime/nvn/vulkan tests/test_driver_recovery.c runtime/nvn/vulkan/driver_recovery.c -o $(O)/driver-recovery-test/test-driver-recovery$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/driver-recovery-test/test-driver-recovery$(if $(filter windows,$(PLATFORM)),.exe) $(O)/driver-recovery-test
+
 # Engine modules (docs/ENGINE-MODULES.md). example-engine-module builds the example into the folder layout engine_modules/
 # expects; test-engine-modules builds the loader (runtime/engine_module.c) into a host program and checks it against test
 # modules - one that loads, and the ways one can fail - without the game files.

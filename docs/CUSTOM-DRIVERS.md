@@ -29,12 +29,52 @@ When the driver can't be used, the log gives the reason and the game starts on t
 [vk] driver /…/libvulkan_freedreno.so: … (using the system driver)
 ```
 
+That covers a driver that can't be opened. One that opens and then fails is caught by the startup guard, below: it
+never leaves the app unable to start.
+
+## When a driver doesn't work
+
+A driver can be loaded and still not work: its instance or device selection fails, its own initialisation crashes the
+app, or it locks the game up before the first frame. The choice is read before any menu exists, so such a driver would
+take the app down at every start with nothing to change it from: the player is locked out.
+
+The port therefore keeps a marker beside the choice. Before it opens a chosen driver it writes
+`vulkan_driver.pending` in the files folder (and flushes it to the disk, so a process that dies in the next moment
+leaves it there), and it deletes it once the game's first frame is on the screen. The loading screen doesn't count.
+
+A marker found at a start therefore means the last start armed it and never got to a frame: the game runs on the system
+driver that time, and forgets the choice so that the next start is an ordinary one:
+
+```
+[vk] the last start was on /…/libvulkan_freedreno.so and never showed a frame: this one runs on the system driver
+[vk] the choice is forgotten (MHGU_VK_DRIVER in env.txt, vulkan_driver.txt): a driver can be picked again in the
+settings' Android tab
+```
+
+- Only the `MHGU_VK_DRIVER` line of `env.txt` goes: the player's other variables and comments stay as they are.
+- `vulkan_driver.txt` goes too. The Java side copies it into `env.txt` at every start, so leaving it would put the
+driver back at the next one.
+- The marker goes with them, so this is one start, not a loop: the same driver can be picked again, and one that works
+  from then on is used as before.
+- If the choice couldn't be cleared (the files folder is read-only for the app), the marker stays instead, and the
+  next start tries again rather than putting the driver back.
+- A start on the system driver never writes the marker. An ordinary load failure (the file isn't there, it isn't a
+  Vulkan library, it has no `vkGetInstanceProcAddr`) is not a crash: the marker is removed there and the choice kept,
+  as above.
+
+So closing the app before the game's first frame counts as an interrupted start too, even when the driver was only
+slow: the choice is then gone, and it can be picked again. The guard is not a compatibility check - a driver that
+presents a frame and misbehaves later is not caught by it - and it can't catch a driver that breaks the process before
+the marker can be written (no room to write it, or a crash before the renderer starts).
+
 ## Where the choice is kept
 
 - `MHGU_VK_DRIVER=<absolute path>` in `env.txt`, in the app's files folder. The port reads that file into the
   environment before the renderer starts, and the Drivers screen writes this line.
 - `vulkan_driver.txt` (one path) in the same folder: a hand-editable fallback, read only while `MHGU_VK_DRIVER` is
   empty.
+- `vulkan_driver.pending`: the startup guard's marker, there only while a start on a chosen driver has not shown a
+  frame yet. See above; it is not a setting.
 
 Android only loads native libraries from the app's *internal* folder (`/data/user/0/<package>/files`), not from
 `/sdcard/Android/data/...`. On every start, `MHGUActivity.syncDrivers()` therefore copies each imported driver into
@@ -87,7 +127,9 @@ make PLATFORM=android ABI=arm64-v8a APP_ID=io.github.morerokk.mhgurecomp.test
 
 ## Limits
 
-- The driver has to be built for the device's GPU and Android version. Turnip is for Adreno only.
+- The driver has to be built for the device's GPU and Android version. Turnip is for Adreno only. A wrong driver falls
+  back to the system one - when it can't be opened, or, at the next start, when it opens and then fails (the startup
+  guard above).
 - adrenotools is arm64 only. The x86_64 build (the emulator) loads a driver with a plain `dlopen`, which only works for
   self-contained drivers.
 - A driver that only offers Vulkan 1.1 takes the port's Vulkan 1.1 path (`MHGU_VK11`), where FSR 3.1 stays off.

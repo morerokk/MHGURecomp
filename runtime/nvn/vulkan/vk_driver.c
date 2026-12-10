@@ -7,8 +7,11 @@
 // point is resolved from its `vkGetInstanceProcAddr` / `vk_icdGetInstanceProcAddr`. See docs/CUSTOM-DRIVERS.md.
 //
 // A driver that cannot be opened is logged and ignored: the game then starts on the system driver instead of not
-// starting at all.
+// starting at all. One that opens but then fails is caught by the startup guard in driver_recovery.c: a marker written
+// before the open and removed once the game has shown a frame, so that a start that died on the driver is recovered
+// from (the system driver, the choice forgotten) instead of dying at every start with no menu to change it from.
 #include "vk_driver.h"
+#include "driver_recovery.h"
 #include "ns_dlopen.h"
 #include "../../rt.h"
 
@@ -30,6 +33,7 @@ static PFN_vkGetInstanceProcAddr driver_gipa;
 static PFN_vkGetInstanceProcAddr system_gipa;
 static VkInstance known_instance;
 static char chosen[1024];
+static bool armed;  // (this start wrote the guard's marker: driver_recovery.c)
 
 static PFN_vkGetInstanceProcAddr load_gipa(void *handle) {
 #ifdef __ANDROID__
@@ -45,23 +49,42 @@ static PFN_vkGetInstanceProcAddr load_gipa(void *handle) {
 bool vk_driver_init(void) {
 #ifdef __ANDROID__
     chosen[0] = 0;
+    const char *home = android_home();
+    // This is checked before the choice is read, either place it comes from: a start that armed the guard and then
+    // ended before the game's first frame left the marker behind, and that was this driver failing at what comes after
+    // the load (the instance, the device, its own initialisation, a lock-up). This start runs on the system driver, and
+    // the choice goes - from env.txt and from vulkan_driver.txt - or the Java side would put it back into env.txt at
+    // the next start and the app would die there again. env.txt keeps every other line. docs/CUSTOM-DRIVERS.md.
+    char pending[1024] = "", cleared[256] = "";
+    if (driver_recovery_interrupted(home, pending, sizeof pending)) {
+        unsetenv("MHGU_VK_DRIVER");  // (this process's too: the settings' Android tab reads it for the row)
+        bool clean = driver_recovery_forget_choice(home, cleared, sizeof cleared);
+        LOG("[vk] the last start was on %s and never showed a frame: this one runs on the system driver\n",
+            pending[0] ? pending : "a custom driver");
+        if (cleared[0])
+            LOG("[vk] the choice is forgotten (%s): a driver can be picked again in the settings' Android tab\n", cleared);
+        if (!clean) LOG("[vk] the choice couldn't be forgotten: the next start tries again\n");
+        return false;
+    }
     const char *path = getenv("MHGU_VK_DRIVER");
     if (path && *path) {
         snprintf(chosen, sizeof chosen, "%s", path);
     } else {
         char file[1200];
-#ifdef __ANDROID__
-        snprintf(file, sizeof file, "%s/%s", android_home(), DRIVER_FILE);
-#else
-        snprintf(file, sizeof file, "%s", DRIVER_FILE);
-#endif
+        snprintf(file, sizeof file, "%s/%s", home, DRIVER_FILE);
         FILE *f = fopen(file, "r");
         if (f) {
             if (fgets(chosen, sizeof chosen, f)) chosen[strcspn(chosen, "\r\n")] = 0;
             fclose(f);
         }
     }
-    if (!chosen[0]) return false;
+    if (!chosen[0]) return false;  // (the system driver: the guard is never armed for it)
+    // The guard goes down before the driver is opened, and stays until the game's first frame is on the screen
+    // (vk_driver_presented): a driver that takes the process down while initialising leaves it there, so the next start
+    // recovers rather than dying there again.
+    armed = driver_recovery_arm(home, chosen);
+    if (!armed) LOG("[vk] couldn't write %s/%s: a driver that fails can't be recovered from this start\n", home,
+                    DRIVER_RECOVERY_MARKER);
     // (in a linker namespace that reaches the platform's libraries, where this build can; a plain dlopen otherwise)
     char nserr[512] = "";
     driver_handle = vk_ns_dlopen(chosen, nserr, sizeof nserr);
@@ -71,21 +94,35 @@ bool vk_driver_init(void) {
     }
     if (!driver_handle) {
         LOG("[vk] driver %s: %s (using the system driver)\n", chosen, dlerror());
-        chosen[0] = 0;
-        return false;
+        goto system;
     }
     driver_gipa = load_gipa(driver_handle);
     if (!driver_gipa) {
         LOG("[vk] driver %s has no vkGetInstanceProcAddr or vk_icdGetInstanceProcAddr (using the system driver)\n", chosen);
         dlclose(driver_handle);
         driver_handle = NULL;
-        chosen[0] = 0;
-        return false;
+        goto system;
     }
     LOG("[vk] custom driver: %s\n", chosen);
     return true;
+system:
+    // (opened and turned down cleanly, so not a crash: the marker goes and the choice stays, for a driver that is fixed
+    // later or another that is picked. Only a start that died on the driver keeps the marker.)
+    chosen[0] = 0;
+    if (armed) armed = false, driver_recovery_disarm(home);
+    return false;
 #else
     return false;
+#endif
+}
+
+// The game's first frame is on the screen: the chosen driver got that far, so a later start has nothing to recover
+// from. (From backend_present, device.c, with the first game frame only; a system start never armed the marker.)
+void vk_driver_presented(void) {
+#ifdef __ANDROID__
+    if (!armed) return;
+    armed = false;
+    driver_recovery_disarm(android_home());
 #endif
 }
 
