@@ -129,6 +129,8 @@ typedef struct {
     int fix_walk_cycle;       // [Graphics] FixWalkCycle: the village walk's root motion evened out as it loads (hle/walkcycle.c)
     int bold_text;            // [Graphics] BoldText: UI letters stretched by the texture inset, as the game draws them
                               // (default on on Android, off elsewhere)
+    int compat_mode;          // [Graphics] CompatibilityMode: optional GPU features left off for drivers that crash on
+                              // them (nvn/vulkan/device.c vk_compat; restart)
     int hdr;                  // [HDR] HDR: HDR10 / scRGB output on an HDR display (nvn/vulkan/hdr.c), 0 SDR
     float hdr_peak;           // [HDR] PeakBrightness: the display's peak, nits
     float hdr_game;           // [HDR] GameBrightness: the 3D picture's white (SDR 100%), nits

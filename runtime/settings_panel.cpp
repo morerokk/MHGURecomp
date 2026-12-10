@@ -382,6 +382,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(fix_kerning);
     SAME(fix_walk_cycle);
     SAME(bold_text);
+    SAME(compat_mode);
     SAME(hdr);
     SAME(hdr_peak);
     SAME(hdr_game);
@@ -2188,6 +2189,7 @@ void reset_section() {
         c.fix_kerning = f.fix_kerning;
         c.fix_walk_cycle = f.fix_walk_cycle;
         c.bold_text = f.bold_text;
+        c.compat_mode = f.compat_mode;
         c.hdr = f.hdr;
         c.hdr_peak = f.hdr_peak;
         c.hdr_game = f.hdr_game;
@@ -2803,6 +2805,7 @@ std::vector<Row> main_rows() {
         add_bool(r, "walkcycle", "Smooth walk cycle", &c.fix_walk_cycle, ini("FixWalkCycle"));
         r.back().help = tr("Evens out the lurch forward the village walk makes once every stride. Takes effect after a restart.");
         add_bool(r, "boldtext", "Bold text", &c.bold_text, ini("BoldText"));
+        add_bool(r, "compat", "Compatibility mode", &c.compat_mode, ini("CompatibilityMode"));
         add_bool(r, "fsr", "FSR", &c.fsr, ini("FSR"));
         if (c.hdr) {  // (FSR's input stays 8-bit: with HDR it is off, config.c)
             r.back().enabled = false;

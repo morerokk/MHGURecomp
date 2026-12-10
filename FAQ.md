@@ -61,6 +61,8 @@ Use the [High FPS Fixes](https://gamebanana.com/mods/739130) mod on emulators, i
 
 [Open an issue.](https://github.com/morerokk/MHGURecomp/issues/new/choose) Make sure to include a log.txt file from your game folder.
 
+If the crash says `vkQueueSubmit failed: -4` ("device lost", seen mostly on Intel graphics), first try turning on **Compatibility mode** in the settings menu's Graphics tab and restart the game. Mention in your issue whether it helped.
+
 ## Where can I put feature requests?
 
 [Open an issue.](https://github.com/morerokk/MHGURecomp/issues/new/choose)

@@ -2079,6 +2079,24 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   120, each key the same way as that stick direction; K / I bound in [Actions.Kbm] turned 170 and 64 degrees in ~1 s at
   165. Not checked: aiming, the Prowler, a controller button bound to them, a real player's arrow keys.
 
+## Compatibility mode: [Graphics] CompatibilityMode (issue #541, 2026-12-10)
+
+- "vkQueueSubmit failed: -4" (VK_ERROR_DEVICE_LOST) keeps coming from Intel UHD drivers and nowhere else: #502 (UHD 630,
+  house doors), #535 (Ice Lake UHD, entering the village), #541 (UHD 630, sending four Hunters for Hire). None of them
+  happens on NVIDIA or AMD here, and validation is clean. A setting lets players try the safer paths themselves.
+- [Graphics] CompatibilityMode (default Off; settings menu, Graphics tab, after a restart; MHGU_COMPAT=0/1 overrides it).
+  On, runtime/nvn/vulkan/device.c (vk_compat) leaves off what has a fallback of its own already: native ASTC (decoded on
+  the CPU, textures.c), VK_EXT_custom_border_color (the nearest standard colour), timeline semaphores (a fence per
+  submission, the Vulkan 1.1 devices' path); and takes VK_EXT_robustness2's robustBufferAccess2 / robustImageAccess2
+  where the GPU has them (reads past a buffer's or image's end give zeros). The log says which:
+  `[vk] compatibility mode: native ASTC off, custom border colours off, fences for submissions, robustness2 ...`.
+- To find which part a driver needs, each has a variable that wins over the setting (1 on, 0 off): MHGU_VK_NO_ASTC,
+  MHGU_VK_NO_CUSTOM_BORDER, MHGU_VK_FENCES, MHGU_VK_ROBUST2. Left out: the instancing divisor fallback (it changes
+  what is drawn). Later crash-only workarounds of this kind belong in vk_compat too.
+- Checked (scratch-compat, testsave/save_0, RTX 5070 Ti): on through MHGU_COMPAT=1 and through the ini, the Airship
+  under validation with no errors, the picture the same as with it off. Not checked: an Intel GPU (none here), and
+  whether it helps #541; a title -> town -> hunt run made no ASTC textures (BC only), so that part may never matter.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,

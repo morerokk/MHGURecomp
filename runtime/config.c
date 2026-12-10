@@ -80,6 +80,7 @@
     .fix_walk_cycle = 1,                                                                            \
     .fix_kerning = 1,                                                                               \
     .bold_text = BOLD_TEXT_DEFAULT,                                                                 \
+    .compat_mode = 0,                                                                               \
     /* [HDR] */                                                                                 \
     .hdr = 0,                                                                                   \
     .hdr_peak = 1000.0f,                                                                        \
@@ -300,6 +301,11 @@ static const char DEFAULT_INI[] =
     "; dyslexia, find this easier to read. Off: letters at their true size, thinner and crisper\n"
     "; Default: " BOLD_TEXT_DEFAULT_INI "\n"
     "BoldText = " BOLD_TEXT_DEFAULT_INI "\n"
+    "\n"
+    "; Leaves optional graphics features off for drivers that crash on them. Try it if the game closes with\n"
+    "; \"device lost\" (vkQueueSubmit failed: -4), as on some Intel graphics. Can cost a little speed\n"
+    "; Default: Off\n"
+    "CompatibilityMode = Off\n"
     "\n"
     "[HDR]\n"
     "; 16-bit HDR output for HDR capable monitors/phones (NOT FOR HDR400 DISPLAYS). Smooth gradients and FSR do not work with HDR\n"
@@ -979,6 +985,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Graphics", "FixKerning", fix_kerning, false),
     ON_OFF("Graphics", "FixWalkCycle", fix_walk_cycle, true),
     ON_OFF("Graphics", "BoldText", bold_text, false),
+    ON_OFF("Graphics", "CompatibilityMode", compat_mode, true),
     ON_OFF("HDR", "HDR", hdr, false),
     {"HDR", "PeakBrightness", SET_FLOAT, F(hdr_peak), 0, 80.0f, 10000.0f, NULL, NULL, false, ERR_HDR},
     {"HDR", "GameBrightness", SET_FLOAT, F(hdr_game), 0, 48.0f, 500.0f, NULL, NULL, false, ERR_HDR},
@@ -1588,6 +1595,7 @@ void config_load(void) {
     if ((e = getenv("MHGU_FIX_KERNING"))) g_config.fix_kerning = atoi(e) != 0;
     if ((e = getenv("MHGU_FIX_WALK")) && *e) g_config.fix_walk_cycle = atoi(e) != 0;
     if ((e = getenv("MHGU_BOLD_TEXT"))) g_config.bold_text = atoi(e) != 0;
+    if ((e = getenv("MHGU_COMPAT")) && *e) g_config.compat_mode = atoi(e) != 0;
     if ((e = getenv("MHGU_HDR"))) g_config.hdr = atoi(e) != 0;
     if ((e = getenv("MHGU_BACKGROUND_INPUT"))) g_config.background_input = atoi(e) != 0;
     if ((e = getenv("MHGU_PAD_POSITIONAL"))) g_config.face_buttons = atoi(e) ? FACE_POSITION : FACE_LABEL;
