@@ -403,7 +403,14 @@ puts the UI back to its first state (+0x3c = 0). The counter UI sees a village o
 the whole UI flipped, a Local Play hub's list came out empty (and the rows held the old categories' Hub quests).
 Joining a posted quest looks its data up in the list (0x5ba50c): a quest from the other list is loaded on demand
 (rQuestData loc\quest\questData\questData_<n>, resource manager *0x2326a64 vtable +0x30, mode 2) and appended -
-before that the joiner had to switch to the same list ("You do not meet the requirements"). Quest numbers: group *
+before that the joiner had to switch to the same list ("You do not meet the requirements"). Only a quest its own list
+would hold for this save is loaded (2026-12-10): the filter 0x5b8090 again, with a village's counter type for a Village
+quest (plus the unlock check) or the area's own for the rest; it only compares the number with the save's star ranges.
+And nothing is loaded while the categories are built (0x5b85d8, departures included), which looks up every quest
+number of quest_group (0x5b9430): before, each departure from the Hub or Pub loaded whatever the list lacked until it
+held 864 (issue #452's log: 230 G-rank quests, never in the Hub's list for any save - the full testsave lists 584
+there too; a Pub run here: 50 Village quests, list full).
+Quest numbers: group *
 10000 + star * 100 + index (0 Village, 1 Hub, 2 Arena, 3 Village training, 4 Special Permit). HP: a Village quest
 started from the Hub or Pub gets [Village Quests] HubHP (default 2.0, 1.6 since 2026-11-16, 1.5 since 2026-11-20) first, then the [Monster HP] factor for the number of
 hunters (runtime/hle/hpscale.c; the host's values in a hub, sent with the others). Tested (2026-10-22, two
