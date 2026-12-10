@@ -3082,7 +3082,7 @@ std::vector<Row> main_rows() {
         action(r, "save.location.reset", tr("Use the default folder"), []() { s.draft.save_location[0] = 0; },
                *c.save_location != 0);
 #ifdef __APPLE__
-        r.back().help = "Keeps the save in the default folder again (~/Library/Application Support/MHGURecomp/save) after Save and a restart. The save in the other folder is left where it is.";
+        r.back().help = tr("Keeps the save in the default folder again (~/Library/Application Support/MHGURecomp/save) after Save and a restart. The save in the other folder is left where it is.");
 #else
         r.back().help = tr("Keeps the save in the default folder again (%APPDATA%\\MHGURecomp\\save on Windows, ~/.local/share/MHGURecomp/save on Linux) after Save and a restart. The save in the other folder is left where it is.");
 #endif
