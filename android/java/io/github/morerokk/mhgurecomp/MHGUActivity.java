@@ -60,25 +60,55 @@ public class MHGUActivity extends SDLActivity {
         if (visible == null) return;
         unpackHooks();
         File[] dirs = new File(visible, "drivers").listFiles();
+        java.util.Set<String> present = new java.util.HashSet<>();
         if (dirs != null) for (File d : dirs) {
             File[] files = d.listFiles();
             if (!d.isDirectory() || files == null) continue;
+            present.add(d.getName());
             for (File f : files) {
                 if (!f.isFile() || !f.getName().endsWith(".so")) continue;
                 File to = new File(new File(internal, d.getName()), f.getName());
-                if (to.isFile() && to.length() == f.length()) continue;
+                // (size and time: a driver imported again under the same name is copied even when it is as large as the
+                // old one. The copy takes the original's time once it is whole.)
+                if (to.isFile() && to.length() == f.length() && to.lastModified() == f.lastModified()) continue;
+                File part = new File(to.getPath() + ".part");
                 try {
                     to.getParentFile().mkdirs();
-                    try (InputStream in = new FileInputStream(f); OutputStream out = new FileOutputStream(to)) {
+                    try (InputStream in = new FileInputStream(f); OutputStream out = new FileOutputStream(part)) {
                         byte[] buf = new byte[1 << 16];
                         for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
                     }
+                    if (!part.renameTo(to) && !(to.delete() && part.renameTo(to))) throw new IOException("can't replace " + to);
+                    to.setLastModified(f.lastModified());
                     to.setReadable(true, false);
                 } catch (IOException e) {
-                    // (the driver stays unusable, which vk_driver.c logs)
+                    part.delete();  // (the driver stays unusable, which vk_driver.c logs)
                 }
             }
         }
+        try {
+            chooseDriver(visible, internal);
+        } finally {
+            pruneDrivers(visible, internal, present);
+        }
+    }
+
+    // The internal copies of drivers that are no longer in the visible drivers/ folder go, unless the choice points at
+    // one (the files folder was changed and the driver didn't come along: it keeps working until another is picked).
+    private static void pruneDrivers(File visible, File internal, java.util.Set<String> present) {
+        File[] copies = internal.listFiles();
+        if (copies == null) return;
+        String choice = readDriverChoice(visible);
+        for (File c : copies) {
+            if (!c.isDirectory() || present.contains(c.getName())) continue;
+            if (!choice.isEmpty() && choice.startsWith(c.getAbsolutePath() + "/")) continue;
+            File[] files = c.listFiles();
+            if (files != null) for (File f : files) f.delete();
+            c.delete();
+        }
+    }
+
+    private static void chooseDriver(File visible, File internal) {
         try {
             // env.txt is the choice (the Drivers screen writes it); vulkan_driver.txt is a hand-editable fallback.
             String path = readDriverChoice(visible);
@@ -115,21 +145,31 @@ public class MHGUActivity extends SDLActivity {
     // internal folder, the only place the linker loads from; MHGU_VK_HOOKDIR tells the runtime where.
     private void unpackHooks() {
         try {
-            File dir = new File(getFilesDir(), "hooks");
+            File dir = new File(getFilesDir(), "hooks"), stamp = new File(getFilesDir(), "hooks.stamp");
             String[] names = getAssets().list("hooks");
             if (names == null || names.length == 0) return;
             dir.mkdirs();
+            // (unpacked again after every install or update of the APK: an asset's length can't be had without reading it
+            // whole, and a changed hook library can be as large as the old one)
+            String want = String.valueOf(getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime);
+            String have = "";
+            try (BufferedReader r = new BufferedReader(new FileReader(stamp))) {
+                String l = r.readLine();
+                if (l != null) have = l.trim();
+            } catch (IOException e) {
+                // (none yet)
+            }
+            boolean fresh = want.equals(have);
             for (String n : names) {
                 File to = new File(dir, n);
-                try (InputStream in = getAssets().open("hooks/" + n)) {
-                    if (to.isFile() && to.length() == in.available()) continue;
-                    try (OutputStream out = new FileOutputStream(to)) {
-                        byte[] buf = new byte[1 << 16];
-                        for (int k; (k = in.read(buf)) > 0;) out.write(buf, 0, k);
-                    }
-                    to.setReadable(true, false);
+                if (fresh && to.isFile()) continue;
+                try (InputStream in = getAssets().open("hooks/" + n); OutputStream out = new FileOutputStream(to)) {
+                    byte[] buf = new byte[1 << 16];
+                    for (int k; (k = in.read(buf)) > 0;) out.write(buf, 0, k);
                 }
+                to.setReadable(true, false);
             }
+            if (!fresh) try (FileWriter w = new FileWriter(stamp)) { w.write(want + "\n"); }
             android.system.Os.setenv("MHGU_VK_HOOKDIR", dir.getAbsolutePath(), true);
         } catch (Exception e) {
             android.util.Log.w("MHGU", "drivers: hooks not unpacked: " + e);

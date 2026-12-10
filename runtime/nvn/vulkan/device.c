@@ -816,11 +816,17 @@ static void *android_window(void) {
     return SDL_GetPointerProperty(SDL_GetWindowProperties(ui_window()), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
 }
 
+#endif
+
+// (every platform: backend_init makes the first surface with it. A chosen driver is Android's only)
 static bool make_surface(void) {
+#ifdef __ANDROID__
     if (vk_driver_custom()) return vk_driver_create_surface(g_vk.inst, android_window(), &g_vk.surface);
+#endif
     return SDL_Vulkan_CreateSurface(ui_window(), g_vk.inst, NULL, &g_vk.surface);
 }
 
+#ifdef __ANDROID__
 static void surface_destroy(void) {
     vk_wait_seq(vk_pending_seq() - 1);
     vkDeviceWaitIdle(g_vk.dev);

@@ -28,12 +28,14 @@
 #define DRIVER_FILE "vulkan_driver.txt"
 
 static void *driver_handle;
-static void *system_handle;
 static PFN_vkGetInstanceProcAddr driver_gipa;
 static PFN_vkGetInstanceProcAddr system_gipa;
 static VkInstance known_instance;
 static char chosen[1024];
+#ifdef __ANDROID__
+static void *system_handle;
 static bool armed;  // (this start wrote the guard's marker: driver_recovery.c)
+#endif
 
 static PFN_vkGetInstanceProcAddr load_gipa(void *handle) {
 #ifdef __ANDROID__
@@ -153,12 +155,11 @@ void vk_driver_set_instance(VkInstance instance) { known_instance = instance; }
 VkInstance vk_driver_instance(void) { return known_instance; }
 
 const char *const *vk_driver_instance_extensions(uint32_t *count) {
-    static const char *const ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
 #ifdef __ANDROID__
+    static const char *const ext[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
     *count = 2;
     return ext;
 #else
-    (void)ext;
     *count = 0;
     return NULL;
 #endif
