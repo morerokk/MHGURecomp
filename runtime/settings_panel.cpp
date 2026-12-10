@@ -405,6 +405,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(face_buttons);
     SAME(stick_deadzone[0]);
     SAME(stick_deadzone[1]);
+    SAME(camera_key_speed);
     SAME(kbm_prompts);
     SAME(ldn_port);
     SAME(sync_small_monsters);
@@ -2196,6 +2197,7 @@ void reset_section() {
         c.face_buttons = f.face_buttons;
         c.stick_deadzone[0] = f.stick_deadzone[0];
         c.stick_deadzone[1] = f.stick_deadzone[1];
+        c.camera_key_speed = f.camera_key_speed;
         SDL_strlcpy(c.controller, f.controller, sizeof c.controller);
         c.background_input = f.background_input;
         c.kbm_prompts = f.kbm_prompts;
@@ -2830,6 +2832,8 @@ std::vector<Row> main_rows() {
                (int)hi("LeftStickDeadzone"), 1, ini("LeftStickDeadzone"));
         number(r, "stick.right", "Right stick dead zone (%)", &c.stick_deadzone[1], (int)lo("RightStickDeadzone"),
                (int)hi("RightStickDeadzone"), 1, ini("RightStickDeadzone"));
+        number(r, "camera.keys", "Camera key speed (degrees/s)", &c.camera_key_speed, (int)lo("CameraKeySpeed"),
+               (int)hi("CameraKeySpeed"), 5, ini("CameraKeySpeed"));
         add_bool(r, "background", "Background input", &c.background_input, ini("BackgroundInput"));
         add_bool(r, "kbm.prompts", "Keyboard button prompts", &c.kbm_prompts, ini("KeyboardPrompts"));
         add_choice(r, "combo", "Combo input window", c.combo_window, {tr("Lenient"), tr("Strict")},

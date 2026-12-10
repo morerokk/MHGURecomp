@@ -1175,6 +1175,38 @@ static void test_chord_rxa(void) {
     act_use_profile(&p);
 }
 
+// CameraLeft / Right / Up / Down: their own inputs and rows, press no button, held in the active set (mousecam.c turns
+// the hunt camera by them); no defaults
+static void test_camera_keys(void) {
+    ActProfile p = parse("[Actions]\nEnable=1\n[Actions.Kbm]\nCameraLeft = key:left\nCameraRight = key:right\n"
+                         "CameraUp = key:up\nCameraDown = key:down\n");
+    act_use_profile(&p);
+    const char *names[] = {"CameraLeft", "CameraRight", "CameraUp", "CameraDown"};
+    for (int i = 0; i < 4; i++) {
+        int id = ACT_CAM_LEFT + i;
+        CHECK(act_find(names[i]) == id && p.dev[1].base[id].set && !act_default_binding(id, 0) && !act_default_binding(id, 1),
+              "%s parsed, no defaults", names[i]);
+        CHECK(act_row_of(id) == row_named(names[i]) && act_ew_bits(id, false) == 0 && act_view_of(id) == ACT_VIEW_MB1,
+              "%s: own hunt row, no button", names[i]);
+        CHECK(act_view(ACT_VIEW_MB1, 0, 1ull << id, false) == 0 && act_view(ACT_VIEW_SHEATHED, 0, 1ull << id, false) == 0,
+              "%s presses nothing", names[i]);
+    }
+    ActSnap sn;
+    ActHost h = (ActHost){NULL, fake_held, map_sources, 0, 0, false, false, 900};
+    release_all();
+    press(SDL_SCANCODE_LEFT);
+    press(SDL_SCANCODE_UP);
+    h.sw_word = map_word();
+    act_sample(&h, &sn);
+    release_all();
+    CHECK((sn.hold[0] >> ACT_CAM_LEFT & 0xf) == 5, "left + up held: %llx", (unsigned long long)(sn.hold[0] >> ACT_CAM_LEFT & 0xf));
+    char text[2048];
+    act_format(&p, text, sizeof text);
+    CHECK(strstr(text, "CameraLeft = key:Left") && strstr(text, "CameraDown = key:Down"), "written: %s", text);
+    p = parse("[Actions]\nEnable=1\n");
+    act_use_profile(&p);
+}
+
 // The confirm key (ConfirmTargets): A is the roll unless the hunter stands by an interactable whose category is listed,
 // and there A confirms while the roll gives the bit up. Interact (the function key) works everywhere, and with the
 // weapon out nothing changes.
@@ -1313,6 +1345,7 @@ int main(void) {
     test_sprint_sheathe();
     test_sheathe_key();
     test_chord_rxa();
+    test_camera_keys();
     test_confirm_target();
     test_rows();
     test_claim();

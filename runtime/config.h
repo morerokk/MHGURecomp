@@ -54,6 +54,8 @@ typedef struct {
     int face_buttons;         // FACE_*: controller face buttons by position (the Switch layout) or by their labels
     int stick_deadzone[2];    // [Controls] Left/RightStickDeadzone: the tilt (percent) a controller's stick starts at
                               // (runtime/host_input.c); 39 is the game's own
+    int camera_key_speed;     // [Controls] CameraKeySpeed: degrees a second the CameraLeft / Right / Up / Down actions turn
+                              // the hunt camera (runtime/hle/mousecam.c)
     char controller[160];     // [Controls] Controller: "Auto" (or empty), or the controller this window reads, as
                               // host_input.c pad_value writes it: "<vendor>:<product> <key> <name>"
     int ldn_port;             // local play: the port a hosted hub listens on (TCP; UDP for LAN search)
@@ -282,6 +284,7 @@ int config_live_fxaa(void);
 int config_live_msaa(void);
 int config_live_vsync(void);
 int config_live_face_buttons(void);
+int config_live_camera_key_speed(void);     // [Controls] CameraKeySpeed (degrees a second)
 int config_live_stick_deadzone(int stick);  // [Controls] Left/RightStickDeadzone (0 left, 1 right; percent)
 int config_live_controller(char *buf, size_t size);  // [Controls] Controller (any thread): its value, and a number that
                                                      // changes with every new value

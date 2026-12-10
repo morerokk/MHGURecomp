@@ -2067,6 +2067,18 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   and Keypad_7 open it, num+Keypad_7 doesn't; with "" nothing opens it. tests/test_settings_panel.cpp: F12 refused,
   Home saved live, Reset keybinds back to Insert. Not checked on a real keyboard without an Insert key.
 
+## Camera keys: CameraLeft / Right / Up / Down game actions (2026-12-10)
+
+- Players asked for the camera on the arrow keys; only some of the game's Control Types turn it with the D-pad. Four
+  hunt actions with no default and no button (runtime/actions.c, own rows in the Simple layout). While one is held,
+  `runtime/hle/mousecam.c` turns the hunt camera's angles in the same place the mouse does (`take_turn`, so aiming too),
+  at `[Controls] CameraKeySpeed` degrees a second (settings menu Controls tab, default 165, live at Save), up / down at
+  3/8 of it: the right stick at full tilt measured 166 / 62 degrees a second. Directions as the mouse and stick, with the
+  game's invert options. docs/GAME-ACTIONS.md has the details.
+- Checked (scratch-cam, testsave/save_0, quest 101, 240 fps): `act CameraRight 240` turned the yaw 120 degrees at speed
+  120, each key the same way as that stick direction; K / I bound in [Actions.Kbm] turned 170 and 64 degrees in ~1 s at
+  165. Not checked: aiming, the Prowler, a controller button bound to them, a real player's arrow keys.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,

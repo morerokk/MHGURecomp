@@ -33,7 +33,7 @@ Every one of the pad's 16 buttons is an action in each of three contexts (50 act
   frame, no default), `Dodge` (B), `ItemUse` (Y), `Interact` (A, weapon away), `Dash` (the R-role: R, or ZR with the second
   Control Type), `FieldZR` (the other one of R / ZR), `FieldL`, `FieldZL`, `CrossUp/Down/Left/Right` (D-pad), `FieldL3`,
   `FieldR3`, `Pause` (Plus), `Map` (Minus). Besides the buttons, with no default: `Sheathe` and `ChordRXA` (below),
-  `HunterArt1-3`.
+  `HunterArt1-3`, `CameraLeft/Right/Up/Down` (below).
 * **Town / Hub** (the gameplay view while the town avatar plays): `TownInteract` (A), `TownCancel` (B), `TownX`, `TownY`,
   `TownRun` (the R-role), `TownZR`, `TownL`, `TownZL`, `TownUp/Down/Left/Right`, `TownL3`, `TownR3`, `TownPlus`, `TownMinus`.
 * **Menus** (the menu view, needs `ManageMenus=1`): `MenuConfirm` (A; also `Confirm`), `MenuCancel` (B; also `Cancel`),
@@ -195,6 +195,20 @@ standing `0010:021`); Lance (the same save's box turned into Lances) away standi
 Guild (the style byte poked to 0 in the Pub, `run_guild.sh`); Guild Lance weapon out: the charge `0010:003`, then the
 same updates as an 8-frame real press from the same spot (how long a charge runs varies between runs either way; R
 held through it guards, `0010:012`). Not checked: the Gunlance, the Hammer and the other weapons' R + X + A, online.
+
+**Camera keys** (`CameraLeft` / `CameraRight` / `CameraUp` / `CameraDown = <input>`; in the settings four rows after
+*Hunter Art 3*), no default. Asked for by players who want the camera on the arrow keys: only some of the game's Control
+Types turn the camera with the D-pad. They press no button: while held, the hunt camera's own angles turn at
+`[Controls] CameraKeySpeed` degrees a second (default 165, 10-720; up and down at 3/8 of it), in `runtime/hle/mousecam.c`
+where the mouse turns them (`take_turn`: the quest camera's stick handler `0x2255cc`, and while aiming `0x4a1738`), so
+the keys work wherever mouse look does, aiming included, and nowhere else (cutscenes, menus, towns: the handler doesn't
+run). Each direction turns as the mouse or the right stick moved that way, with the game's camera invert options (not
+`MouseInvertY`). The right stick at full tilt turns about 166 degrees a second across and 62 up and down (measured
+2026-12-10, quest 101, 240 fps); the default and the 3/8 match it. To put them on the arrow keys, which Tier 0 gives the
+D-pad: in the Simple layout binding a camera row takes the key from the D-pad row (hunt and town); in Advanced bind
+`CrossLeft` etc. elsewhere or to `None`. Needs `[Actions] Enable` (on by default). Checked in the game (hidden-window rig
+`scratch-cam`): each key against the stick's direction, `act` injection and real keys bound in the ini. Not checked:
+aiming, the Prowler, a controller button bound to them.
 
 Weapon classes for per-class overrides: GreatSword SnS Hammer Lance HBG LBG LongSword SwitchAxe Gunlance Bow DualBlades Horn
 InsectGlaive ChargeBlade Prowler.

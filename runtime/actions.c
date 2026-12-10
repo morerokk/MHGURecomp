@@ -115,12 +115,18 @@ static const ActDef defs[ACT_COUNT] = {
     [ACT_ART3] = {"HunterArt3", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Hunter Art 3", ""},
     [ACT_SHEATHE] = {"Sheathe", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Sheathe weapon", ""},
     [ACT_CHORD_RXA] = {"ChordRXA", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "R + X + A together on one input", ""},
+    // the hunt camera, turned directly while held (runtime/hle/mousecam.c)
+    [ACT_CAM_LEFT] = {"CameraLeft", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Camera left", ""},
+    [ACT_CAM_RIGHT] = {"CameraRight", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Camera right", ""},
+    [ACT_CAM_UP] = {"CameraUp", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Camera up", ""},
+    [ACT_CAM_DOWN] = {"CameraDown", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Camera down", ""},
 };
+_Static_assert(ACT_COUNT <= 64, "the active set is a 64-bit mask");
 // The order a controls screen lists them in
 static const int order[] = {
     ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_CHORD_RXA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_SHEATHE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
     ACT_ITEMBAR_RIGHT, ACT_ITEMBAR_LEFT, ACT_FIELD_ZL, ACT_CROSS_UP, ACT_CROSS_DOWN, ACT_CROSS_LEFT, ACT_CROSS_RIGHT, ACT_FIELD_L3, ACT_FIELD_R3, ACT_PAUSE,
-    ACT_MAP, ACT_ART1, ACT_ART2, ACT_ART3,
+    ACT_MAP, ACT_ART1, ACT_ART2, ACT_ART3, ACT_CAM_LEFT, ACT_CAM_RIGHT, ACT_CAM_UP, ACT_CAM_DOWN,
     ACT_MENU_CONFIRM, ACT_MENU_CANCEL, ACT_MENU_X, ACT_MENU_Y, ACT_MENU_UP, ACT_MENU_DOWN, ACT_MENU_LEFT, ACT_MENU_RIGHT,
     ACT_MENU_TAB_L, ACT_MENU_TAB_R, ACT_MENU_PAGE_L, ACT_MENU_PAGE_R, ACT_MENU_PLUS, ACT_MENU_MINUS, ACT_MENU_L3, ACT_MENU_R3,
     ACT_TOWN_INTERACT, ACT_TOWN_CANCEL, ACT_TOWN_X, ACT_TOWN_Y, ACT_TOWN_RUN, ACT_TOWN_ZR, ACT_TOWN_L, ACT_TOWN_ZL,
@@ -1002,6 +1008,10 @@ static const ActRow rows[] = {
     {"HunterArt1", "Hunter Art 1", 0, ACT_ART1, {-1, -1, -1}},
     {"HunterArt2", "Hunter Art 2", 0, ACT_ART2, {-1, -1, -1}},
     {"HunterArt3", "Hunter Art 3", 0, ACT_ART3, {-1, -1, -1}},
+    {"CameraLeft", "Camera left", 0, ACT_CAM_LEFT, {-1, -1, -1}},
+    {"CameraRight", "Camera right", 0, ACT_CAM_RIGHT, {-1, -1, -1}},
+    {"CameraUp", "Camera up", 0, ACT_CAM_UP, {-1, -1, -1}},
+    {"CameraDown", "Camera down", 0, ACT_CAM_DOWN, {-1, -1, -1}},
     // menus and talking
     {"MenuConfirm", "Confirm / talk / examine (A)", 1, ACT_MENU_CONFIRM, {ACT_TOWN_INTERACT, -1, -1}},
     {"MenuCancel", "Cancel / back (B)", 1, ACT_MENU_CANCEL, {ACT_TOWN_CANCEL, -1, -1}},

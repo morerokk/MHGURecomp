@@ -110,6 +110,7 @@
     /* [Controls] */                                                                                \
     .face_buttons = FACE_POSITION,                                                                  \
     .stick_deadzone = {39, 39},                                                                     \
+    .camera_key_speed = 165,                                                                        \
     .controller = "Auto",                                                                           \
     .menu_confirm = MENU_CONFIRM_ORIGINAL,                                                          \
     .background_input = 1,                                                                          \
@@ -424,6 +425,12 @@ static const char DEFAULT_INI[] =
     "; Between 0 and 90\n"
     "; Default: 39 (the game's own)\n"
     "RightStickDeadzone = 39\n"
+    "\n"
+    "; How fast the camera turns while a camera key is held (the CameraLeft / Right / Up / Down game actions, F1 >\n"
+    "; Controls > Game actions), in degrees a second. Up and down turn at 3/8 of it, as the right stick does\n"
+    "; Between 10 and 720\n"
+    "; Default: 165 (about the right stick at full tilt)\n"
+    "CameraKeySpeed = 165\n"
     "\n"
     "; The controller this window reads. Auto: any controller, the one a button was last pressed on. Pick one in the\n"
     "; settings menu (Controls) when two copies of the game run on one computer, one controller each\n"
@@ -994,6 +1001,7 @@ const ConfigSetting g_settings[] = {
      NULL, false, ERR_MISC},
     {"Controls", "LeftStickDeadzone", SET_INT, F(stick_deadzone[0]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
     {"Controls", "RightStickDeadzone", SET_INT, F(stick_deadzone[1]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
+    {"Controls", "CameraKeySpeed", SET_INT, F(camera_key_speed), 0, 10, 720, NULL, NULL, false, ERR_MISC},
     {"Controls", "Controller", SET_TEXT, F(controller), sizeof g_config.controller, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Controls", "MenuConfirm", SET_CHOICE, F(menu_confirm), 0, 0, 0, "Original,South,East", NULL, false, ERR_CONFIRM},
     ON_OFF("Controls", "BackgroundInput", background_input, false),
