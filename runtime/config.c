@@ -266,7 +266,11 @@ static const char DEFAULT_INI[] =
     "FSR = Off\n"
     "\n"
     "; Temporal upscaler to use when FSR is On.\n"
+#ifdef __APPLE__
+    "; FSR3 (AMD FSR 3.1), SGSR2 (Qualcomm Snapdragon GSR 2)\n"
+#else
     "; FSR3 (AMD FSR 3.1), SGSR2 (Qualcomm Snapdragon GSR 2, the mobile 2-pass variant)\n"
+#endif
     "; Default: FSR3\n"
     "Method = FSR3\n"
     "\n"
@@ -331,8 +335,13 @@ static const char DEFAULT_INI[] =
     "; Default: " BOLD_TEXT_DEFAULT_INI "\n"
     "BoldText = " BOLD_TEXT_DEFAULT_INI "\n"
     "\n"
+#ifdef __APPLE__
+    "; Leaves optional graphics features off, for troubleshooting. Try it if the game closes with \"device lost\"\n"
+    "; (vkQueueSubmit failed: -4). Can cost a little speed\n"
+#else
     "; Leaves optional graphics features off for drivers that crash on them. Try it if the game closes with\n"
     "; \"device lost\" (vkQueueSubmit failed: -4), as on some Intel graphics. Can cost a little speed\n"
+#endif
     "; Default: Off\n"
     "CompatibilityMode = Off\n"
     "\n"
@@ -998,6 +1007,7 @@ const SettingRow g_setting_rows[] = {
     {"Graphics", "Graphics", "FixKerning", "Fix Kerning", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"Graphics", "Graphics", "FixWalkCycle", "Smooth Walk Cycle", SETTING_CHOICE, ONOFF, NULL, false, false},
     {"Graphics", "Graphics", "BoldText", "Bold Text", SETTING_CHOICE, ONOFF, NULL, true, true},
+    {"Graphics", "Graphics", "CompatibilityMode", "Compatibility Mode", SETTING_CHOICE, ONOFF, NULL, false, false},
     {"HDR", "HDR", "HDR", "HDR Output", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"HDR", "HDR", "PeakBrightness", "Peak Brightness (nits)", SETTING_VALUE, "400|600|1000|1600|2000|4000", NULL, true, false},
     {"HDR", "HDR", "GameBrightness", "Game Brightness (nits)", SETTING_VALUE, "100|150|203|250|300|400", NULL, true, false},
@@ -1030,6 +1040,8 @@ const SettingRow g_setting_rows[] = {
      "By Position (Switch layout)|By Label", true, true},
     {"Controls", "Controls", "LeftStickDeadzone", "Left Stick Dead Zone (%)", SETTING_VALUE, "0|10|20|30|39|50|60", NULL, true, false},
     {"Controls", "Controls", "RightStickDeadzone", "Right Stick Dead Zone (%)", SETTING_VALUE, "0|10|20|30|39|50|60", NULL, true,
+     false},
+    {"Controls", "Controls", "CameraKeySpeed", "Camera Key Speed (degrees/s)", SETTING_VALUE, "90|120|165|240|360", NULL, true,
      false},
     {"Controls", "Controls", "Controller", "Controller", SETTING_VALUE, "Auto", NULL, true, false},  // (the connected ones: darwin_settings.m)
     {"Controls", "Controls", "MenuConfirm", "Confirm in the F1 Menu", SETTING_CHOICE, "Original|South|East",
@@ -1079,9 +1091,12 @@ const SettingRow g_setting_rows[] = {
     {"Multiplayer", "Multiplayer", "Server", "Hub Server", SETTING_TEXT, NULL, NULL, true, false},
     {"Multiplayer", "Multiplayer", "Key", "Matchmaking Key", SETTING_TEXT, NULL, NULL, true, false},
     {"Multiplayer", "Multiplayer", "Direct", "Direct Connections", SETTING_CHOICE, ONOFF, NULL, true, false},
+    {"Multiplayer", "Multiplayer", "AutokickCheaters", "Autokick Cheaters (Experimental)", SETTING_CHOICE, ONOFF, NULL, true, false},
     {"Multiplayer", "Multiplayer", "FriendRequests", "Friend Requests", SETTING_CHOICE, ONOFF, NULL, true, false},
     {"Multiplayer", "Multiplayer", "FriendOnlineNotices", "Friend Online Notices", SETTING_CHOICE, ONOFF, NULL, true, false},
     {"Multiplayer", "Multiplayer", "FriendHubNotices", "Friend Hub Notices", SETTING_CHOICE, ONOFF, NULL, true, false},
+    {"Multiplayer", "Multiplayer", "FriendStatus", "Your Status for Friends", SETTING_CHOICE, "Online|DoNotDisturb|Offline",
+     "Online|Do Not Disturb|Appear Offline", true, false},
     {"Multiplayer", "Multiplayer", "SyncSmallMonsters", "Sync Small Monsters", SETTING_CHOICE, ONOFF, NULL, false, true},
     {"Multiplayer", "Multiplayer", "LagCompensation", "Lag Compensation (Experimental)", SETTING_CHOICE, ONOFF, NULL, true,
      true},
