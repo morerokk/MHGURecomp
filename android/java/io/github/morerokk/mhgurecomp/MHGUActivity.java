@@ -22,8 +22,11 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileReader;
+import java.io.FileWriter;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,6 +37,7 @@ import org.libsdl.app.SDLActivity;
 public class MHGUActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle saved) {
+        syncDrivers();  // (before the runtime opens a driver: the linker only loads from the app's internal folder)
         if (saved == null) offerCrashLog();  // (before SDL starts the game, which starts log.txt over)
         super.onCreate(saved);
         hideBars();
@@ -46,6 +50,124 @@ public class MHGUActivity extends SDLActivity {
     protected void onPause() {
         DualScreen.resumed(false);
         super.onPause();
+    }
+
+    // A Vulkan driver the player imported sits in the visible files folder (drivers/<name>/), where Android's linker
+    // refuses to load it: the app's internal folder is what it may dlopen from. Copy each driver there and point
+    // MHGU_VK_DRIVER in env.txt at the copy (runtime/nvn/vulkan/vk_driver.c reads it; docs/CUSTOM-DRIVERS.md).
+    private void syncDrivers() {
+        File visible = FilesFolder.get(this), internal = new File(getFilesDir(), "drivers");
+        if (visible == null) return;
+        unpackHooks();
+        File[] dirs = new File(visible, "drivers").listFiles();
+        if (dirs != null) for (File d : dirs) {
+            File[] files = d.listFiles();
+            if (!d.isDirectory() || files == null) continue;
+            for (File f : files) {
+                if (!f.isFile() || !f.getName().endsWith(".so")) continue;
+                File to = new File(new File(internal, d.getName()), f.getName());
+                if (to.isFile() && to.length() == f.length()) continue;
+                try {
+                    to.getParentFile().mkdirs();
+                    try (InputStream in = new FileInputStream(f); OutputStream out = new FileOutputStream(to)) {
+                        byte[] buf = new byte[1 << 16];
+                        for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
+                    }
+                    to.setReadable(true, false);
+                } catch (IOException e) {
+                    // (the driver stays unusable, which vk_driver.c logs)
+                }
+            }
+        }
+        try {
+            // env.txt is the choice (the Drivers screen writes it); vulkan_driver.txt is a hand-editable fallback.
+            String path = readDriverChoice(visible);
+            File choice = new File(visible, "vulkan_driver.txt");
+            if (path.isEmpty() && choice.isFile()) {
+                try (BufferedReader r = new BufferedReader(new FileReader(choice))) {
+                    String l = r.readLine();
+                    path = l == null ? "" : l.trim();
+                }
+            }
+            if (path.isEmpty()) return;
+            File asFile = new File(path);
+            File sub = asFile.getParentFile() == null ? null : new File(asFile.getParentFile().getName(), asFile.getName());
+            File mapped = sub == null ? null : new File(internal, sub.getPath());
+            String wanted = mapped != null && mapped.isFile() ? mapped.getAbsolutePath() : path;
+            writeDriverChoice(visible, wanted);  // (every start: env.txt is what the runtime reads)
+        } catch (IOException e) {
+            android.util.Log.w("MHGU", "drivers: choice not written: " + e);
+        }
+    }
+
+    static String readDriverChoice(File visible) {
+        try (BufferedReader r = new BufferedReader(new FileReader(new File(visible, "env.txt")))) {
+            String v = "";
+            for (String line; (line = r.readLine()) != null; )
+                if (line.trim().startsWith("MHGU_VK_DRIVER=")) v = line.trim().substring("MHGU_VK_DRIVER=".length()).trim();
+            return v;
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    // The two hook libraries libadrenotools needs (assets/hooks, built from third_party/adrenotools) go to the app's
+    // internal folder, the only place the linker loads from; MHGU_VK_HOOKDIR tells the runtime where.
+    private void unpackHooks() {
+        try {
+            File dir = new File(getFilesDir(), "hooks");
+            String[] names = getAssets().list("hooks");
+            if (names == null || names.length == 0) return;
+            dir.mkdirs();
+            for (String n : names) {
+                File to = new File(dir, n);
+                try (InputStream in = getAssets().open("hooks/" + n)) {
+                    if (to.isFile() && to.length() == in.available()) continue;
+                    try (OutputStream out = new FileOutputStream(to)) {
+                        byte[] buf = new byte[1 << 16];
+                        for (int k; (k = in.read(buf)) > 0;) out.write(buf, 0, k);
+                    }
+                    to.setReadable(true, false);
+                }
+            }
+            android.system.Os.setenv("MHGU_VK_HOOKDIR", dir.getAbsolutePath(), true);
+        } catch (Exception e) {
+            android.util.Log.w("MHGU", "drivers: hooks not unpacked: " + e);
+        }
+    }
+
+    // The choice goes into env.txt as MHGU_VK_DRIVER, which runtime/platform/android.c loads into the environment
+    // before the renderer starts (vulkan_driver.txt stays as a hand-editable fallback). Written to a copy and renamed,
+    // so a crash mid-write can't leave a half line behind.
+    static void writeDriverChoice(File visible, String path) {
+        File env = new File(visible, "env.txt"), tmp = new File(visible, "env.txt.tmp");
+        StringBuilder out = new StringBuilder();
+        boolean set = false;
+        try {
+            if (env.isFile()) {
+                try (BufferedReader r = new BufferedReader(new FileReader(env))) {
+                    for (String line; (line = r.readLine()) != null; ) {
+                        if (line.trim().startsWith("MHGU_VK_DRIVER=")) {
+                            if (set) continue;
+                            out.append("MHGU_VK_DRIVER=").append(path).append('\n');
+                            set = true;
+                        } else {
+                            out.append(line).append('\n');
+                        }
+                    }
+                }
+            }
+            if (!set) out.append("MHGU_VK_DRIVER=").append(path).append('\n');
+            try (java.io.FileWriter w = new java.io.FileWriter(tmp)) {
+                w.write(out.toString());
+            }
+            if (!tmp.renameTo(env)) {
+                if (env.exists() && !env.delete()) throw new IOException("can't replace " + env);
+                if (!tmp.renameTo(env)) throw new IOException("can't move the choice into " + env);
+            }
+        } catch (IOException e) {
+            android.util.Log.w("MHGU", "drivers: choice not written: " + e);
+        }
     }
 
     // The last run stopped on an error (runtime/platform/android.c left the marker): keep its log as crash-log.txt and

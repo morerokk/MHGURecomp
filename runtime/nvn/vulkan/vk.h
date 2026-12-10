@@ -14,6 +14,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <vulkan/vulkan.h>
+#ifdef VK_NO_PROTOTYPES
+#include "vk_globals.h"   // (vk_globals.c: the entry points, from the system driver or the chosen one)
+#endif
 #if __has_include(<vma/vk_mem_alloc.h>)
 #include <vma/vk_mem_alloc.h>
 #else

@@ -231,6 +231,31 @@ int android_take_picked(char *out, size_t size) {
     return what;
 }
 
+// The Vulkan driver chosen in the settings' Android tab: the folder name under drivers/, "" for the system driver.
+void android_driver_label(char *out, size_t size) {
+    out[0] = 0;
+    char line[1024] = "";
+    const char *env = getenv("MHGU_VK_DRIVER");  // (env.txt: what the Drivers screen writes; the runtime reads it into the environment)
+    if (env && *env) {
+        snprintf(line, sizeof line, "%s", env);
+    } else {
+        FILE *f = fopen(android_path("vulkan_driver.txt"), "r");
+        if (!f) return;
+        if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0;
+        fclose(f);
+    }
+    if (!*line) return;
+    // (the driver's folder is its name: drivers/<name>/libvulkan.so)
+    char *slash = strrchr(line, '/');
+    if (slash) {
+        *slash = 0;
+        const char *dir = strrchr(line, '/');
+        snprintf(out, size, "%s", dir && dir[1] ? dir + 1 : line);
+    } else {
+        snprintf(out, size, "%s", line);
+    }
+}
+
 bool android_import(int what, bool running) {
     char buf[1100], folder[1200];
     if (what == 9 && chosen_note[0]) {  // (the chosen folder can't be used: nothing to copy back, only to forget it)
@@ -246,6 +271,7 @@ bool android_import(int what, bool running) {
     if (what == 1) snprintf(folder, sizeof folder, "%s", android_path("data"));  // (the files folder's, whatever the settings point at: see below)
     else if (what == 5 || what == 6) snprintf(folder, sizeof folder, "%s", absolute(mods_dir(), buf, sizeof buf));
     else if (what == 8 || what == 9) snprintf(folder, sizeof folder, "%s", android_home());  // (copied from)
+    else if (what == 13) snprintf(folder, sizeof folder, "%s", android_home());  // (the drivers screen: <home>/drivers)
     else snprintf(folder, sizeof folder, "%s/save_0", absolute(getenv("MHGU_SAVE_DIR") ? getenv("MHGU_SAVE_DIR") : g_save_dir, buf, sizeof buf));
     JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
     jobject act = (jobject)SDL_GetAndroidActivity();

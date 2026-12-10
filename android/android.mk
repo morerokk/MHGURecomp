@@ -26,12 +26,19 @@ CXX       := $(LLVM)/clang++ --target=$(TRIPLE) -fPIC
 # 16 KB pages (newer phones): every library's segments aligned for them
 PAGE16    := -Wl,-z,max-page-size=16384
 
+# APP_ID: the package name in the built APK (a test build can sit next to the release: APP_ID=io.github.morerokk.mhgurecomp.test)
+APP_ID    ?= io.github.morerokk.mhgurecomp
+
 EXE       := $(B)/lib/$(ABI)/libmain.so
 GAMELIB   := $(B)/lib/$(ABI)/libmhgugame.so
 UPDATER   :=
 OSFLAGS   :=
 # (GENFLAGS is in GAMELIB_ID: libmain.so and libmhgugame.so change together)
 GENFLAGS  := $(GENFLAGS) -fPIC
+# The renderer's entry points are its own (runtime/nvn/vulkan/vk_globals.c): the system loader or a chosen driver.
+VK_DEFS   := -DVK_NO_PROTOTYPES -include runtime/nvn/vulkan/vk_globals.h
+IMGUI_VK  := -DVK_NO_PROTOTYPES   # (the renderer's entry points are its own)
+IMGUI_VK_INC := -include runtime/nvn/vulkan/vk_globals.h   # (ImGui's Vulkan backend loads its own: see the override below)
 RT_SRC    += runtime/platform/linux.c
 # (the main Makefile's GLIBC_CHECK is Linux's; nothing to check against bionic)
 
@@ -65,6 +72,6 @@ FFMPEG_CONF += --enable-cross-compile --target-os=android --arch=$(if $(filter x
 
 # libmain.so: SDL calls its SDL_main. (--exclude-libs: shaderc and FFmpeg stay inside, as on Linux; libc++ static.)
 # (--no-undefined: a function newer than Android $(API) fails here, not on the player's device when the game starts)
-LDFLAGS   := -shared -Wl,-soname,libmain.so -Wl,--no-undefined $(PAGE16) -Wl,--exclude-libs,ALL $(SDL_LIBS) $(AV_LIBS) -lvulkan $(SHADERC_LIBS) $(ZSTD_LIBS) \
+LDFLAGS   := -shared -Wl,-soname,libmain.so -Wl,--no-undefined $(PAGE16) -Wl,--exclude-libs,ALL $(SDL_LIBS) $(AV_LIBS) $(SHADERC_LIBS) $(ZSTD_LIBS) \
              -landroid -llog -lz -ldl -lm -static-libstdc++
 GAMELIB_LDFLAGS := -shared -Wl,-soname,libmhgugame.so -Wl,--no-undefined $(PAGE16) -L$(B)/lib/$(ABI) -lmain

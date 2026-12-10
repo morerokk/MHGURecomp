@@ -25,6 +25,7 @@
 #include "fsr.h"
 #include "hdr.h"
 #include "vk.h"
+#include "vk_driver.h"
 #ifdef MHGU_DUAL_SCREEN
 #include "bottom_hud.h"
 #include "second_display.h"
@@ -86,12 +87,21 @@ static void disable_overwolf_layers(void) {
 
 static void create_instance(void) {
     disable_overwolf_layers();
-    Uint32 n_sdl = 0;
-    const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
-    if (!sdl_ext) FATAL("SDL_Vulkan_GetInstanceExtensions: %s (is the window a Vulkan window?)\n", SDL_GetError());
+#ifdef VK_NO_PROTOTYPES
+    vk_globals_resolve();
+#endif
     const char *ext[16];
     uint32_t n_ext = 0;
-    for (Uint32 i = 0; i < n_sdl && n_ext < 13; i++) ext[n_ext++] = sdl_ext[i];
+    if (vk_driver_custom()) {  // (SDL's Vulkan is the system loader's; a chosen driver has to be asked itself)
+        uint32_t n = 0;
+        const char *const *own = vk_driver_instance_extensions(&n);
+        for (uint32_t i = 0; i < n && n_ext < 13; i++) ext[n_ext++] = own[i];
+    } else {
+        Uint32 n_sdl = 0;
+        const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
+        if (!sdl_ext) FATAL("SDL_Vulkan_GetInstanceExtensions: %s (is the window a Vulkan window?)\n", SDL_GetError());
+        for (Uint32 i = 0; i < n_sdl && n_ext < 13; i++) ext[n_ext++] = sdl_ext[i];
+    }
     uint32_t ni = 0;  // VK_EXT_full_screen_exclusive (create_device) needs this one
     vkEnumerateInstanceExtensionProperties(NULL, &ni, NULL);
     VkExtensionProperties *ip = calloc(ni ? ni : 1, sizeof *ip);
@@ -124,6 +134,9 @@ static void create_instance(void) {
         rt_blame(EXIT_CANT_START);
         FATAL("vkCreateInstance: %d (is a Vulkan 1.1 driver installed?)\n", r);
     }
+#ifdef VK_NO_PROTOTYPES
+    vk_globals_resolve_instance(g_vk.inst);
+#endif
     if (validate) {
         PFN_vkCreateDebugUtilsMessengerEXT f =
             (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(g_vk.inst, "vkCreateDebugUtilsMessengerEXT");
@@ -388,6 +401,9 @@ static void create_device(void) {
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
+#ifdef VK_NO_PROTOTYPES
+    vk_globals_resolve_device(g_vk.dev);
+#endif
 #ifdef VK_EXT_depth_bias_control
     if (bias_ctl) g_vk.set_depth_bias2 = (PFN_vkCmdSetDepthBias2EXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdSetDepthBias2EXT");
 #endif
@@ -800,6 +816,11 @@ static void *android_window(void) {
     return SDL_GetPointerProperty(SDL_GetWindowProperties(ui_window()), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
 }
 
+static bool make_surface(void) {
+    if (vk_driver_custom()) return vk_driver_create_surface(g_vk.inst, android_window(), &g_vk.surface);
+    return SDL_Vulkan_CreateSurface(ui_window(), g_vk.inst, NULL, &g_vk.surface);
+}
+
 static void surface_destroy(void) {
     vk_wait_seq(vk_pending_seq() - 1);
     vkDeviceWaitIdle(g_vk.dev);
@@ -817,7 +838,8 @@ static void surface_destroy(void) {
     }
     if (g_vk.swapchain) vkDestroySwapchainKHR(g_vk.dev, g_vk.swapchain, NULL);
     g_vk.swapchain = VK_NULL_HANDLE;
-    SDL_Vulkan_DestroySurface(g_vk.inst, g_vk.surface, NULL);
+    if (vk_driver_custom()) vk_driver_destroy_surface(g_vk.inst, g_vk.surface);
+    else SDL_Vulkan_DestroySurface(g_vk.inst, g_vk.surface, NULL);
     g_vk.surface = VK_NULL_HANDLE;
     surface_window = NULL;
 }
@@ -831,8 +853,9 @@ static bool surface_ready(void) {
     if (g_vk.surface) surface_destroy();
     surface_lost = false;
     if (!win) return false;
-    if (!SDL_Vulkan_CreateSurface(ui_window(), g_vk.inst, NULL, &g_vk.surface)) {
-        LOG("[vk] no new surface yet: %s\n", SDL_GetError());
+    if (!make_surface()) {
+        if (!vk_driver_custom()) LOG("[vk] no new surface yet: %s\n", SDL_GetError());
+        else LOG("[vk] no new surface yet (driver %s)\n", vk_driver_name());
         g_vk.surface = VK_NULL_HANDLE;
         return false;
     }
@@ -963,9 +986,10 @@ static void *shot_thread(void *arg) {
 }
 
 // End the window image's render pass and present it. shot_path: also save the window image as PNG (shot_notify:
-// with a notice on screen once it is written).
-static void frame_end(const char *shot_path, bool shot_notify) {
-    if (!cur_frame.ok) return;
+// with a notice on screen once it is written). True: the image was presented (vkQueuePresentKHR succeeded, or
+// SUBOPTIMAL, which still presents); false: nothing reached the screen (out of date, surface lost, other errors).
+static bool frame_end(const char *shot_path, bool shot_notify) {
+    if (!cur_frame.ok) return false;
     VkCommandBuffer cb = vk_cmd();
     vkCmdEndRenderPass(cb);
     VkSpan shot = {0};
@@ -1018,6 +1042,7 @@ static void frame_end(const char *shot_path, bool shot_notify) {
     step_begin(STEP_PRESENT);
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     step_end();
+    bool presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
     // (Android says SUBOPTIMAL whenever the system turns the image: a new swapchain would be no better. A new
     // window size is caught in frame_begin.)
 #ifdef __ANDROID__
@@ -1035,7 +1060,7 @@ static void frame_end(const char *shot_path, bool shot_notify) {
                       // stalled the game ~0.8 s on a Retina Mac)
         vk_wait_seq(seq);
         ShotJob *j = malloc(sizeof *j);
-        if (!j) { LOG("[vk] saving %s failed: out of memory\n", shot_path); return; }
+        if (!j) { LOG("[vk] saving %s failed: out of memory\n", shot_path); return presented; }
         j->w = hdr ? compose.width : g_vk.sc_extent.width, j->h = hdr ? compose.height : g_vk.sc_extent.height;
         j->bgr = !hdr && (g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB);
         j->px = malloc((size_t)j->w * j->h * 4);
@@ -1049,6 +1074,7 @@ static void frame_end(const char *shot_path, bool shot_notify) {
         if (!j->px || pthread_create(&th, NULL, shot_thread, j) != 0) shot_thread(j);
         else pthread_detach(th);
     }
+    return presented;
 }
 
 bool vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
@@ -1153,7 +1179,9 @@ void backend_present(NvnTexture *t) {
                 if (shot_held) shot_held = 0, overlay_notice_hold(false);
             } else snprintf(path, sizeof path, "shots/frame_%05llu.png", (unsigned long long)(g_frames + 1));
         }
-        frame_end(shot ? path : NULL, notify);
+        // A frame that reached the screen: the startup guard's marker goes (vk_driver_presented, vk_driver.c). Not when
+        // the present failed (out of date, surface lost): that frame never showed, so the guard stays.
+        if (frame_end(shot ? path : NULL, notify)) vk_driver_presented();
     } else {
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
@@ -1262,11 +1290,15 @@ void backend_init(void) {
     if (done) return;
     done = true;
     if (!ui_window()) FATAL("no window\n");
+    vk_driver_init();
     create_instance();
 #ifdef __ANDROID__
     while (!android_window()) SDL_Delay(50);  // (minimised right at the start: no window until the app comes back)
 #endif
-    if (!SDL_Vulkan_CreateSurface(ui_window(), g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+    if (!make_surface()) {
+        if (!vk_driver_custom()) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+        FATAL("the chosen Vulkan driver (%s) made no surface\n", vk_driver_name());
+    }
 #ifdef __ANDROID__
     surface_window = android_window();
 #endif

@@ -242,10 +242,10 @@ IMGUI_OBJ := $(patsubst $(IMGUI)/%.cpp,$(O)/imgui/%.o,$(IMGUI_SRC))
 # (-fvisibility=hidden: without it the executable exports Dear ImGui's C++ symbols, and an overlay that links the
 # system ImGui (MangoHud -> libimgui.so.1) binds its HUD's calls into ours: its 1.91 ImFontAtlas handed to our 1.92
 # code crashes at swap-chain creation. Our own code and the Forge plugins' ImGui thunks bind inside the executable.)
-IMGUIFLAGS := -O2 -g -fvisibility=hidden -DCIMGUI_NO_EXPORT -I$(IMGUI) -I$(IMGUI)/imgui $(LIB_INC)
+IMGUIFLAGS := -O2 -g -fvisibility=hidden -DCIMGUI_NO_EXPORT -I$(IMGUI) -I$(IMGUI)/imgui $(LIB_INC) $(IMGUI_VK)
 # (vendored VulkanMemoryAllocator fallback: -I on a missing dir is ignored, so MSYS2 builds
 # with the system vulkan-memory-allocator package are unaffected)
-RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Ithird_party/vk_mem_alloc -I$(IMGUI) -Ithird_party/enet/include -Ithird_party/sgsr2/src $(OSFLAGS) $(LIB_INC)
+RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Ithird_party/vk_mem_alloc -I$(IMGUI) -Ithird_party/enet/include -Ithird_party/sgsr2/src $(OSFLAGS) $(LIB_INC) $(VK_DEFS)
 # FSR 3.1 temporal upscaler (runtime/nvn/vulkan/fsr.c): third_party/fsr-vulkan = AMD FidelityFX SDK 1.1.4's FSR 3.1.4
 # upscaler (host scheduler, Vulkan backend, its GLSL) + a portable C wrapper, all MIT. No AMD binaries: the shaders are
 # compiled with shaderc from the embedded GLSL when first used (src/ffx_fsr3_shaderblobs.cpp), linked into the executable.
@@ -257,7 +257,7 @@ FSR_SRC  := $(FSR)/src/ffx_vk_portable.c $(FSR)/src/ffx_vk_fsr3_portable.cpp $(F
               shared/ffx_breadcrumbs_list.cpp components/fsr3upscaler/ffx_fsr3upscaler.cpp backends/vk/ffx_vk.cpp \
               backends/shared/ffx_shader_blobs.cpp)
 FSR_OBJ  := $(patsubst $(FSR)/%,$(O)/fsr/%.o,$(FSR_SRC))
-FSRFLAGS := -O2 -w -DFFX_VK_PORTABLE_HAS_FSR3_UPSCALER=1 -DFFX_FSR3UPSCALER=1 -DDISABLE_FFX_DEBUG_BREAK=1 $(OSFLAGS) $(LIB_INC) \
+FSRFLAGS := -O2 -w $(VK_DEFS) -DFFX_VK_PORTABLE_HAS_FSR3_UPSCALER=1 -DFFX_FSR3UPSCALER=1 -DDISABLE_FFX_DEBUG_BREAK=1 $(OSFLAGS) $(LIB_INC) \
             -I$(FSR)/include -I$(FFX)/include -I$(FFX)/src/shared -I$(FFX)/src/components -I$(FFX)/src/backends/shared \
             -I$(FFX)/src/backends/shared/blob_accessors
 # the GLSL embedded by ffx_fsr3_glsl.c (assembler .incbin, paths relative to the directory make runs in)
@@ -278,6 +278,10 @@ RT_SRC   := $(filter-out runtime/nvn/vulkan/%,$(RT_SRC))
 RT_CXX   :=
 else
 RT_CXX   := $(O)/rt/nvn/vulkan/vma.o $(FSR_OBJ) $(O)/sgsr2/src/sgsr2_glsl.o
+ifeq ($(PLATFORM),android)
+# opening a custom driver in a linker namespace (runtime/nvn/vulkan/ns_dlopen.cpp; arm64 only, a stub elsewhere)
+RT_CXX   += $(O)/rt/nvn/vulkan/ns_dlopen.o $(if $(filter arm64-v8a,$(ABI)),$(O)/linkernsbypass/android_linker_ns.o $(O)/linkernsbypass/elf_soname_patcher.o $(O)/adrenotools/driver.o)
+endif
 endif
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB)) $(UPDATER) $(if $(filter windows,$(PLATFORM)),bundle) \
@@ -303,6 +307,16 @@ test-actions: $(LIB_STAMPS)
 	@mkdir -p $(O)/settings-test
 	$(CC) $(RTFLAGS) tests/test_actions.c runtime/actions.c runtime/config.c runtime/log.c runtime/config_store.c $(SDL_LIBS) -lm -o $(O)/settings-test/test-actions$(if $(filter windows,$(PLATFORM)),.exe)
 	$(O)/settings-test/test-actions$(if $(filter windows,$(PLATFORM)),.exe)
+
+# Host-only test of the custom-driver startup guard (runtime/nvn/vulkan/driver_recovery.c): the marker written before a
+# chosen driver is opened, and what the next start makes of it - recovery from a driver that died, the choice cleared
+# without losing the other settings, the legacy file, no fallback loop, a system start arming nothing. No device, no
+# Vulkan, no game files.
+.PHONY: test-driver-recovery
+test-driver-recovery:
+	@rm -rf $(O)/driver-recovery-test && mkdir -p $(O)/driver-recovery-test
+	$(CC) -std=c11 -O2 -Wall -Iruntime/nvn/vulkan tests/test_driver_recovery.c runtime/nvn/vulkan/driver_recovery.c -o $(O)/driver-recovery-test/test-driver-recovery$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/driver-recovery-test/test-driver-recovery$(if $(filter windows,$(PLATFORM)),.exe) $(O)/driver-recovery-test
 
 # Engine modules (docs/ENGINE-MODULES.md). example-engine-module builds the example into the folder layout engine_modules/
 # expects; test-engine-modules builds the loader (runtime/engine_module.c) into a host program and checks it against test
@@ -375,6 +389,7 @@ $(O)/rt/ui.o: extras/icon/mhgurecomp-128.png
 $(O)/rt/main.o: $(O)/version.id
 $(O)/rt/main.o: RTFLAGS += -DMHGU_VERSION='"$(VERSION)"'
 $(O)/rt/settings_panel.o: $(O)/version.id
+$(O)/imgui/imgui/backends/imgui_impl_vulkan.o: IMGUI_VK_INC :=
 $(O)/rt/settings_panel.o: IMGUIFLAGS += -DMHGU_VERSION='"$(VERSION)"'
 
 $(O)/rt/%.o: runtime/%.c $(RT_HDRS)
@@ -386,23 +401,50 @@ $(O)/rt/forge_imgui.o: RTFLAGS += -DCIMGUI_NO_EXPORT -Wno-unused-variable
 
 $(O)/rt/overlay.o: runtime/overlay.cpp runtime/overlay.h runtime/forge.h
 	@mkdir -p $(dir $@)
-	$(CXX) $(IMGUIFLAGS) $(if $(filter 1,$(NULL_GPU)),-DMHGU_NULL_BACKEND) -Wall -Iruntime -c $< -o $@
+	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) $(if $(filter 1,$(NULL_GPU)),-DMHGU_NULL_BACKEND) -Wall -Iruntime -c $< -o $@
 
 $(O)/rt/settings_panel.o: runtime/settings_panel.cpp runtime/settings_panel.h runtime/modorder.h runtime/config.h runtime/settings_locale.h runtime/settings_icons.h runtime/app_actions.h runtime/overlay.h runtime/net/net.h
 	@mkdir -p $(dir $@)
-	$(CXX) $(IMGUIFLAGS) -Wall -Iruntime -c $< -o $@
+	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) -Wall -Iruntime -c $< -o $@
 
 $(O)/rt/binding_view.o: runtime/binding_view.cpp runtime/binding_view.h runtime/config.h runtime/keymap.h
 	@mkdir -p $(dir $@)
-	$(CXX) $(IMGUIFLAGS) -Wall -Iruntime -c $< -o $@
+	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) -Wall -Iruntime -c $< -o $@
 
 $(O)/imgui/%.o: $(IMGUI)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) -w -c $< -o $@
 
+$(O)/rt/nvn/vulkan/ns_dlopen.o: runtime/nvn/vulkan/ns_dlopen.cpp runtime/nvn/vulkan/ns_dlopen.h
+	@mkdir -p $(dir $@)
+	$(CXX) -O2 -Wall -Ithird_party/adrenotools/include -c $< -o $@
+
+# libadrenotools (BSD-2, third_party/adrenotools): opens the system's libvulkan.so with the custom driver behind it. Its two
+# hook libraries go into the APK as assets (android/apk.mk) and are unpacked into the app's folder, where the linker may load them.
+ADRENO_INC := -Ithird_party/adrenotools -Ithird_party/adrenotools/include -Ithird_party/linkernsbypass
+LNSB_OBJ   := $(O)/linkernsbypass/android_linker_ns.o $(O)/linkernsbypass/elf_soname_patcher.o
+$(O)/adrenotools/driver.o: third_party/adrenotools/driver.cpp $(wildcard third_party/adrenotools/hook/*.h)
+	@mkdir -p $(dir $@)
+	$(CXX) -O2 -w $(ADRENO_INC) -c $< -o $@
+$(O)/adrenotools/hook_impl.o: third_party/adrenotools/hook/hook_impl.cpp $(wildcard third_party/adrenotools/hook/*.h)
+	@mkdir -p $(dir $@)
+	$(CXX) -O2 -w -fvisibility=hidden $(ADRENO_INC) -c $< -o $@
+$(O)/adrenotools/main_hook.o: third_party/adrenotools/hook/main_hook.c third_party/adrenotools/hook/hook_impl.h
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -w -fvisibility=hidden -c $< -o $@
+$(B)/hooks/libhook_impl.so: $(O)/adrenotools/hook_impl.o $(LNSB_OBJ)
+	@mkdir -p $(dir $@)
+	$(CXX) -shared -Wl,-soname,libhook_impl.so -Wl,-z,max-page-size=16384 -o $@ $^ -llog -ldl -static-libstdc++
+$(B)/hooks/libmain_hook.so: $(O)/adrenotools/main_hook.o $(B)/hooks/libhook_impl.so
+	$(CXX) -shared -Wl,-soname,libmain_hook.so -Wl,-z,global -Wl,-z,max-page-size=16384 -o $@ $(O)/adrenotools/main_hook.o -L$(B)/hooks -lhook_impl -static-libstdc++
+
+$(O)/linkernsbypass/%.o: third_party/linkernsbypass/%.cpp $(wildcard third_party/linkernsbypass/*.h)
+	@mkdir -p $(dir $@)
+	$(CXX) -O2 -w -c $< -o $@
+
 $(O)/rt/nvn/vulkan/vma.o: runtime/nvn/vulkan/vma.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) -O2 -w -Ithird_party/vk_mem_alloc -c $< -o $@
+	$(CXX) $(RTFLAGS) -Iruntime/nvn/vulkan -Ithird_party/vk_mem_alloc -c $< -o $@
 
 # The SGSR 2 GLSL is data: .incbin paths are relative to where make runs, as with FSR's shaders above.
 $(O)/sgsr2/src/sgsr2_glsl.o: $(SGSR2)/src/sgsr2_glsl.c $(wildcard $(SGSR2_GLSL)/*.fs) third_party/sgsr2/src/sgsr2_glsl.h
