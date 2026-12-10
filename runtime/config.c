@@ -136,6 +136,7 @@
     .ldn_server = "",                                                                               \
     .ldn_key = "",                                                                                  \
     .ldn_direct = 1,                                                                                \
+    .ldn_autokick = 0,                                                                              \
     .ldn_friend_requests = 1,                                                                       \
     .ldn_friend_online_notices = 0,                                                                 \
     .ldn_friend_hub_notices = 0,                                                                    \
@@ -566,6 +567,10 @@ static const char DEFAULT_INI[] =
     "; server, nobody sees your address. Both ends need it On for a direct connection.\n"
     "; Default: On\n"
     "Direct = On\n"
+    "\n"
+    "; Auto-kick players from your hosted hubs if they are suspected to be using gameplay-altering mods that you don't have\n"
+    "; installed. Recommended to turn this On for public hubs. Defaults to Off. Currently experimental, use at your own risk!\n"
+    "AutokickCheaters = Off\n"
     "\n"
     "; FriendRequests = On: players can send you friend requests (you accept or reject them in the settings menu), and\n"
     "; the other players in your hub see your friend code to add you. A request you reject stays rejected until the\n"
@@ -1026,6 +1031,7 @@ const ConfigSetting g_settings[] = {
     {"Multiplayer", "Server", SET_TEXT, F(ldn_server), sizeof g_config.ldn_server, 0, 0, NULL, NULL, false, ERR_SERVER},
     {"Multiplayer", "Key", SET_TEXT, F(ldn_key), sizeof g_config.ldn_key, 0, 0, NULL, NULL, false, ERR_SERVER},
     ON_OFF("Multiplayer", "Direct", ldn_direct, false),
+    ON_OFF("Multiplayer", "AutokickCheaters", ldn_autokick, false),
     ON_OFF("Multiplayer", "FriendRequests", ldn_friend_requests, false),
     ON_OFF("Multiplayer", "FriendOnlineNotices", ldn_friend_online_notices, false),
     ON_OFF("Multiplayer", "FriendHubNotices", ldn_friend_hub_notices, false),
@@ -1571,6 +1577,7 @@ void config_load(void) {
     if ((e = getenv("MHGU_LDN_PORT")) && atoi(e) > 0) g_config.ldn_port = atoi(e);
     if ((e = getenv("MHGU_SYNC_ZAKO"))) g_config.sync_small_monsters = atoi(e) != 0;
     if ((e = getenv("MHGU_LAGCOMP"))) g_config.lag_compensation = atoi(e) != 0;
+    if ((e = getenv("MHGU_AUTOKICK"))) g_config.ldn_autokick = atoi(e) != 0;
     if ((e = getenv("MHGU_LDN_JOIN"))) snprintf(g_config.ldn_join, sizeof g_config.ldn_join, "%s", e);
     if ((e = getenv("MHGU_LDN_SERVER"))) snprintf(g_config.ldn_server, sizeof g_config.ldn_server, "%s", e);
     if ((e = getenv("MHGU_LDN_KEY"))) snprintf(g_config.ldn_key, sizeof g_config.ldn_key, "%s", e);

@@ -410,6 +410,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(sync_small_monsters);
     SAME(lag_compensation);
     SAME(ldn_direct);
+    SAME(ldn_autokick);
     SAME(ldn_ryu_serve);
     SAME(ldn_ryu_serve_port);
     SAME(ldn_room_serve);
@@ -2219,6 +2220,7 @@ void reset_section() {
         SDL_strlcpy(c.ldn_server, f.ldn_server, sizeof c.ldn_server);
         SDL_strlcpy(c.ldn_key, f.ldn_key, sizeof c.ldn_key);
         c.ldn_direct = f.ldn_direct;
+        c.ldn_autokick = f.ldn_autokick;
         c.ldn_ryu_serve = f.ldn_ryu_serve;
         c.ldn_ryu_serve_port = f.ldn_ryu_serve_port;
         c.ldn_room_serve = f.ldn_room_serve;
@@ -2860,6 +2862,7 @@ std::vector<Row> main_rows() {
         hub_check(r);
         add_bool(r, "direct", "Direct connections", &c.ldn_direct, ini("Direct"));
         r.back().help = tr("In an internet hub, your game and the host's send their packets straight to each other when both routers let them, for a lower ping; else through the hub server. The other player's game then sees your IP address. Off: always through the hub server.");
+        add_bool(r, "autokick", "Autokick Cheaters (Experimental)", &c.ldn_autokick, ini("AutokickCheaters"));
         // (all of them take effect at the next start: config.c marks them restart)
         header(r, "crossplay.header", tr("Emulator Crossplay"));
         add_bool(r, "ryu.serve", "Host for Ryujinx players", &c.ldn_ryu_serve, ini("RyuServe"));

@@ -95,6 +95,11 @@ int ldn_hub_hunters(LdnHunter *out, int max);
 uint64_t ldn_account_id(void);
 int ldn_friend_account_ids(uint64_t *out, int max);
 int ldn_game_friends(uint64_t *ids, char (*names)[33], int max);  // the same, with the names in our list
+// Autokick ([Multiplayer] AutokickCheaters): the hub we host sends the hunter in that player slot away (with a notice to
+// that player, then a 5-minute ban); false: not the host, or which player has the slot can't be told. name may be NULL.
+enum { LDN_KICK_CLASS = 1, LDN_KICK_STYLE, LDN_KICK_MOVES };
+bool ldn_autokick(int slot, int why, const char *name);
+void ldn_autokick_tick(int my_slot);  // each frame: our slot to the host (a station), the kicks when due (the host)
 void friends_aux_received(const void *data, uint32_t len);  // an F_AUX message from another game (0xE9: a friend hello)
 
 // vsock.c
