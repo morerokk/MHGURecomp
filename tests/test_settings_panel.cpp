@@ -778,6 +778,16 @@ int main() {
     confirm();
     selected("reset");
     assert(!settings_panel_dirty());
+    // The Friends switches: each one turns Save on, and switching it back turns it off again
+    press(ImGuiKey_GamepadL1);  // (Friends)
+    press(ImGuiKey_Home);
+    for (const char *name : {"friend.requests", "friend.online", "friend.hubs"}) {
+        down_to(name);
+        confirm();
+        assert(settings_panel_dirty());
+        confirm();
+        assert(!settings_panel_dirty());
+    }
     io.DisplaySize = ImVec2(640, 480);
     idle(12);
     assert(w->Size.x <= 640);

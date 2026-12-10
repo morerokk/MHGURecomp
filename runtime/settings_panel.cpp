@@ -412,6 +412,9 @@ bool equal(const Config &a, const Config &b) {
     SAME(lag_compensation);
     SAME(ldn_direct);
     SAME(ldn_autokick);
+    SAME(ldn_friend_requests);
+    SAME(ldn_friend_online_notices);
+    SAME(ldn_friend_hub_notices);
     SAME(ldn_ryu_serve);
     SAME(ldn_ryu_serve_port);
     SAME(ldn_room_serve);
