@@ -1696,20 +1696,52 @@ static bool hunt_search(const uint8_t *info) {
     return info[NI_NODE_MAX] == 2 && rd16(info + NI_ADV_SIZE) > 0x1C && adv[0x1C] == 0xFF;
 }
 
-// Join by code (invites): the hub a session code names, found on the hub server (FIND) and put first in the game's
-// searches for INVITE_KEEP_NS, so the player picks it in Join Hub; joining it sends the code, which the server lets in
-// from any room. One invite at a time: a new code replaces the last.
+// Join by code (invites): the hub a session code names, found on the hub server (FIND). The game then joins it by
+// itself (runtime/hle/autojoin.c: the Join Hub menu's own requests, with its searches showing only that hub). Should
+// that fail, the hub stays first in the game's searches for INVITE_KEEP_NS, so the player can pick it in Join Hub;
+// joining it sends the code, which the server lets in from any room. One invite at a time: a new code replaces the last.
 #define INVITE_KEEP_NS 600000000000ull  // 10 minutes
 static pthread_mutex_t invite_mu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int state;  // LDN_INVITE_*
-    uint32_t gen;
+    uint32_t gen, taken;  // taken: the last one handed to the auto-join (ldn_invite_take)
     char code[CODE_LEN + 1], server[LOBBY_NAME];
     struct sockaddr_in addr;
     uint64_t hub, at;
     uint16_t ver;
     uint8_t info[NETINFO_SIZE];
 } invite;
+static bool invite_only;  // the auto-join's searches: only the invited hub (atomic)
+static int scan_rows;     // the networks the last Scan gave the game (atomic)
+
+// The auto-join (runtime/hle/autojoin.c): an invite found that it hasn't had yet, as its generation (0: none). One
+// for the hub we're already in (hosting it or joined) is passed over.
+uint32_t ldn_invite_take(void) {
+    char in[CODE_LEN + 1] = "";
+    pthread_mutex_lock(&L.mu);
+    if (L.state == ST_AP_CREATED) snprintf(in, sizeof in, "%s", L.code);
+    else if (L.state == ST_STATION_CONNECTED) snprintf(in, sizeof in, "%s", L.joined_code);
+    pthread_mutex_unlock(&L.mu);
+    uint32_t gen = 0;
+    pthread_mutex_lock(&invite_mu);
+    if (invite.state == LDN_INVITE_READY && plat_now_ns() - invite.at <= INVITE_KEEP_NS && invite.gen != invite.taken) {
+        invite.taken = invite.gen;
+        if (in[0] && !strcmp(in, invite.code)) LOG("[ldn] session code %s: we're in that hub already\n", in);
+        else gen = invite.gen;
+    }
+    pthread_mutex_unlock(&invite_mu);
+    return gen;
+}
+
+bool ldn_invite_current(uint32_t gen) {  // still that invite, found, and not too old
+    pthread_mutex_lock(&invite_mu);
+    bool ok = invite.gen == gen && invite.state == LDN_INVITE_READY && plat_now_ns() - invite.at <= INVITE_KEEP_NS;
+    pthread_mutex_unlock(&invite_mu);
+    return ok;
+}
+
+void ldn_scan_invite_only(bool on) { __atomic_store_n(&invite_only, on, __ATOMIC_RELEASE); }
+int ldn_scan_rows(void) { return __atomic_load_n(&scan_rows, __ATOMIC_ACQUIRE); }
 
 static void *invite_thread(void *arg) {
     uint32_t gen = (uint32_t)(uintptr_t)arg;
@@ -1756,12 +1788,9 @@ static void *invite_thread(void *arg) {
     }
     pthread_mutex_unlock(&invite_mu);
     free(r);
-    if (!mine) return NULL;
+    if (!mine || state == LDN_INVITE_READY) return NULL;  // (found: the auto-join tells the player, autojoin.c)
     int lang = config_language();
-    if (state == LDN_INVITE_READY)
-        overlay_notice(settings_text(lang, UI_TEXT("Hub found")),
-                       settings_text(lang, UI_TEXT("Search for hubs in Join Hub: it is first in the list.")));
-    else if (state == LDN_INVITE_NOT_FOUND)
+    if (state == LDN_INVITE_NOT_FOUND)
         overlay_notice(settings_text(lang, UI_TEXT("No hub has that code")),
                        settings_text(lang, UI_TEXT("It may have closed, or be on another hub server.")));
     else
@@ -3775,7 +3804,9 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
     static char codes[MAX_FOUND][CODE_LEN + 1];
     for (int i = 0; i < MAX_FOUND; i++) vers[i] = PROTO_MIN, codes[i][0] = 0;  // (LAN / address hosts: 3 takes them all)
     hnet_init();  // (before the thread's first socket call)
-    ScanList *sl = scan_list_start();
+    // the auto-join's searches (runtime/hle/autojoin.c) give the game the invited hub alone, at row 0 (none: gone)
+    bool only = __atomic_load_n(&invite_only, __ATOMIC_ACQUIRE);
+    ScanList *sl = only ? NULL : scan_list_start();
     int n = 0, k = 0;
     // a hub found by its code (Join by code) comes first, so the player sees it at the top of Join Hub
     pthread_mutex_lock(&invite_mu);
@@ -3786,7 +3817,7 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
         n = 1;
     }
     pthread_mutex_unlock(&invite_mu);
-    int lan = discover(infos + n, addrs + n, 16), invited = n;
+    int lan = only ? 0 : discover(infos + n, addrs + n, 16), invited = n;
     for (int i = invited; i < invited + lan; i++) {  // (the invited hub found on the LAN too: once, the invite's way)
         if (invited && !memcmp(infos[i] + NI_BSSID, infos[0] + NI_BSSID, 6)) continue;
         if (i != n) memcpy(infos[n], infos[i], NETINFO_SIZE), addrs[n] = addrs[i];
@@ -3809,7 +3840,7 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
     }
     int listed = online && online->state == HUB_ONLINE ? online->n : 0;
     if (sl) scan_list_release(sl);  // (online is not read after this)
-    if (ryu_server_count() > 0 && n < MAX_FOUND) {
+    if (!only && ryu_server_count() > 0 && n < MAX_FOUND) {
         static uint8_t rinfo[MAX_FOUND][NETINFO_SIZE];
         int rsrv[MAX_FOUND];
         int rn = ryu_scan(filter, rinfo, rsrv, MAX_FOUND - n);
@@ -3819,7 +3850,7 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
             ryu_of[n++] = rsrv[j] + 1;
         }
     }
-    if (room_connected() && n < MAX_FOUND) {  // (the emulators wait a second for the answers; so do we, less)
+    if (!only && room_connected() && n < MAX_FOUND) {  // (the emulators wait a second for the answers; so do we, less)
         uint8_t own[4], all[4] = {0xFF, 0xFF, 0xFF, 0xFF};
         room_own_ip(own);
         pthread_mutex_lock(&room_scan_mu);
@@ -3851,6 +3882,7 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
         if (k < max) memcpy((uint8_t *)G2H(out) + (size_t)k++ * NETINFO_SIZE, infos[i], NETINFO_SIZE);
     }
     if (pcount) ST32(pcount, k);
+    __atomic_store_n(&scan_rows, k, __ATOMIC_RELEASE);
     static int last = -1, last_online = -1, last_max = -1;
     if (nfound != last || listed != last_online || max != last_max) {
         LOG("[ldn] scan: %d network(s) found (%d listed on the hub server), %d given to the game (room for %d)\n",
