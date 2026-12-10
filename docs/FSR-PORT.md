@@ -49,7 +49,8 @@ Output size = what the 3D resolution would be without FSR (RenderResolution, or 
 3D resolution (`g_render_size`, patched into the game) = output / ratio, in the picture's shape. Test overrides:
 `MHGU_FSR=0|1`, `MHGU_FSR_QUALITY=<name>`, `MHGU_FSR_OBJMOTION=0|1`, `MHGU_FSR_REACTIVE=<0..1>`. Debug: `MHGU_FSR_LOG=1` (a line a second: FSR / scaled frames, history
 resets, camera match, where the HUD started), `MHGU_FSR_MVCHECK=1` (with the log: the motion vector check above),
-`MHGU_FSR_DEBUG=1` (FFX's own input checks), `MHGU_JITTER_TEST=x,y` (a constant picture shift, FSR on or off),
+`MHGU_FSR_DEBUG=1` (FFX's own input checks), `MHGU_FSR_FP16=0` (FSR 3.1's 32-bit float shaders instead of the 16-bit
+ones; issue #529, static on RADV), `MHGU_JITTER_TEST=x,y` (a constant picture shift, FSR on or off),
 `MHGU_JITTER_LOG=1` (every camera capture).
 
 ## Files
