@@ -205,8 +205,12 @@ static void pick_device(void) {
 //   - timeline semaphores: a fence per submission (exec.c), the Vulkan 1.1 devices' way
 //   - VK_EXT_robustness2 (robustBufferAccess2, robustImageAccess2), where offered: reads past a buffer's or an image's
 //     end give zeros, writes there are dropped
+//   - 64-bit integers in shaders: the translator does carries, funnel shifts and global memory addresses in 32-bit
+//     words (maxwell_no_int64; issue #535's GPU has no shaderInt64), and shaderInt64 is not enabled. These programs
+//     have cache keys of their own (exec.c prog_content_key): the ones translated with it off stay for later.
 // Each part has a variable of its own that wins over the setting (1 on, 0 off), to find which one a driver needs:
-// MHGU_VK_NO_ASTC, MHGU_VK_NO_CUSTOM_BORDER, MHGU_VK_FENCES, MHGU_VK_ROBUST2. Device creation only: a restart.
+// MHGU_VK_NO_ASTC, MHGU_VK_NO_CUSTOM_BORDER, MHGU_VK_FENCES, MHGU_VK_ROBUST2, MHGU_VK_NO_INT64. Device creation only:
+// a restart.
 static bool vk_compat(const char *env) {
     const char *e = getenv(env);
     return e && *e ? atoi(e) != 0 : g_config.compat_mode != 0;
@@ -222,6 +226,7 @@ static void create_device(void) {
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     bool no_astc = vk_compat("MHGU_VK_NO_ASTC"), no_border = vk_compat("MHGU_VK_NO_CUSTOM_BORDER");
     bool fences = vk_compat("MHGU_VK_FENCES"), robust2 = false;
+    maxwell_no_int64 = vk_compat("MHGU_VK_NO_INT64");
 #ifdef VK_EXT_robustness2
     robust2 = vk_compat("MHGU_VK_ROBUST2") && has_ext(ep, ne, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     VkPhysicalDeviceRobustness2FeaturesEXT r2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
@@ -365,15 +370,17 @@ static void create_device(void) {
         f.pNext = &r2;
     }
 #endif
-    if (no_astc || no_border || fences || robust2 || g_config.compat_mode) {
+    if (maxwell_no_int64) b->shaderInt64 = VK_FALSE;  // (the shaders have no 64-bit integers)
+    if (no_astc || no_border || fences || robust2 || maxwell_no_int64 || g_config.compat_mode) {
         bool rb2 = false, ri2 = false;
 #ifdef VK_EXT_robustness2
         rb2 = robust2 && r2.robustBufferAccess2, ri2 = robust2 && r2.robustImageAccess2;
 #endif
-        LOG("[vk] compatibility mode: native ASTC %s, custom border colours %s, %s, robustness2 %s\n",
+        LOG("[vk] compatibility mode: native ASTC %s, custom border colours %s, %s, robustness2 %s, %s\n",
             no_astc ? "off" : "as the GPU offers", no_border ? "off" : "as the GPU offers",
             fences ? "fences for submissions" : "timeline semaphores as the GPU offers",
-            rb2 && ri2 ? "buffers and images" : rb2 ? "buffers" : ri2 ? "images" : "not used");
+            rb2 && ri2 ? "buffers and images" : rb2 ? "buffers" : ri2 ? "images" : "not used",
+            maxwell_no_int64 ? "shaders in 32-bit integers" : "64-bit integers in shaders as the GPU offers");
     }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,

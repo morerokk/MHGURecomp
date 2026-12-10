@@ -2661,6 +2661,7 @@ static uint64_t prog_content_key(const uint64_t chash[2], const ShaderKey *vkey,
     h = hash_words(h, &fkey->alpha_func, 1);
     if (fkey->alpha_coverage) h = hash_words(h, &fkey->alpha_coverage, 1);  // (MSAA variant)
     if (fkey->hdr) h = hash_words(h, &fkey->hdr, 1);  // (HDR variant, hdr.c)
+    if (maxwell_no_int64) h = hash_words(h ^ 0x6e6f363475ull, "no64", 4);  // (Compatibility mode's 32-bit translation)
     return h ? h : 1;
 }
 

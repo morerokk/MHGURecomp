@@ -2096,6 +2096,20 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
 - Checked (scratch-compat, testsave/save_0, RTX 5070 Ti): on through MHGU_COMPAT=1 and through the ini, the Airship
   under validation with no errors, the picture the same as with it off. Not checked: an Intel GPU (none here), and
   whether it helps #541; a title -> town -> hunt run made no ASTC textures (BC only), so that part may never matter.
+- No 64-bit integers in shaders (issue #535: an Ice Lake UHD with no shaderInt64, device lost entering the village).
+  The translator wrote `uint64_t` for IADD32I / IADD3 carries, SHF funnel shifts and LDG / STG addresses, and the
+  int64 extension went into every shader's prelude whether the GPU has shaderInt64 or not (36 vertex shaders in a
+  full cache use it, all for carries). With maxwell_no_int64 (part of the mode; MHGU_VK_NO_INT64=1 / 0 alone) those
+  are done in 32-bit words: uaddCarry chains (the carry out is the carries' sum's low bit, as bit 0 of the high word
+  was), shf_r / shf_l helpers in the prelude, and for global memory the address's high word kept apart (`gaH`; the
+  heap's base + size fit in 32 bits, so `ga < size` with a zero high word is the same test). The int64 extension line
+  is left out and shaderInt64 is not enabled. The programs get cache keys of their own (exec.c prog_content_key), so
+  turning the mode on or off translates once more but keeps both sets in programs.bin.
+- Checked (2026-12-10, RTX 5070 Ti): 200,000 random cases of each formula against the 64-bit forms, 0 differences;
+  the 29 converted programs in a town run's cache compile with glslc and pass spirv-val with no Int64 capability; a
+  hand-written LDG / SHF shader in the emitted form compiles; a town run with MHGU_VK_NO_INT64=1 under validation
+  showed nothing new, 0 prewarm failures. Not checked: a scene that draws one of the converted shaders (the town
+  draws none of them, with the mode off either), a real LDG / STG shader, an Intel GPU.
 
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game

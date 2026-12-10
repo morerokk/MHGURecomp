@@ -25,6 +25,7 @@
 #include "shader.h"
 
 uint64_t maxwell_gmem_base, maxwell_gmem_size;
+bool maxwell_no_int64;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
 int maxwell_dbg_reg;
@@ -1204,8 +1205,12 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x1c00000000000000ull, 0xfe00000000000000ull)) {  // IADD32I (CC bit 52, X bit 53)
         bool wcc = bits(w, 52, 1), x = bits(w, 53, 1);
         if (wcc || x) { c->uses_cc = true; if (wcc) c->cc_zs = 2; }
-        sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(0x%08xu)%s;%s\n", bits(w, 56, 1) ? "-" : "", R(a), (uint32_t)bits(w, 20, 32),
-           x ? " + ulong(cc)" : "", wcc ? " cc = uint(sum >> 32) & 1u;" : "");
+        if (c->glsl && maxwell_no_int64)  // (the same sum and carry in 32-bit words)
+            sp(&c->body, "    { uint k1, k2 = 0u; uint sum = uaddCarry(uint(%s%s), 0x%08xu, k1);%s%s\n", bits(w, 56, 1) ? "-" : "", R(a),
+               (uint32_t)bits(w, 20, 32), x ? " sum = uaddCarry(sum, cc, k2);" : "", wcc ? " cc = (k1 + k2) & 1u;" : "");
+        else
+            sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(0x%08xu)%s;%s\n", bits(w, 56, 1) ? "-" : "", R(a), (uint32_t)bits(w, 20, 32),
+               x ? " + ulong(cc)" : "", wcc ? " cc = uint(sum >> 32) & 1u;" : "");
         if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = uint(sum);\n", d); }
         sp(&c->body, "    }\n");
     } else if (OPM(0x5cc0000000000000ull, 0xfff0000000000000ull) || OPM(0x4cc0000000000000ull, 0xfff0000000000000ull) ||
@@ -1213,9 +1218,16 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         bool wcc3 = bits(w, 47, 1), x3 = bits(w, 48, 1);
         if (wcc3 || x3) {  // carry in/out (64-bit address math)
             c->uses_cc = true; if (wcc3) c->cc_zs = 2;
-            sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(%s%s) + ulong(%s%s)%s;\n", bits(w, 51, 1) ? "-" : "", R(a),
-               bits(w, 50, 1) ? "-" : "", B(false), bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)), x3 ? " + ulong(cc)" : "");
-            if (wcc3) sp(&c->body, "      cc = uint(sum >> 32) & 1u;\n");
+            if (c->glsl && maxwell_no_int64) {  // (the carry out is bit 0 of the high word: the carries' sum's low bit)
+                sp(&c->body, "    { uint k1, k2, k3 = 0u; uint sum = uaddCarry(uint(%s%s), uint(%s%s), k1); sum = uaddCarry(sum, uint(%s%s), k2);%s\n",
+                   bits(w, 51, 1) ? "-" : "", R(a), bits(w, 50, 1) ? "-" : "", B(false), bits(w, 49, 1) ? "-" : "",
+                   R((int)bits(w, 39, 8)), x3 ? " sum = uaddCarry(sum, cc, k3);" : "");
+                if (wcc3) sp(&c->body, "      cc = (k1 + k2 + k3) & 1u;\n");
+            } else {
+                sp(&c->body, "    { ulong sum = ulong(%s%s) + ulong(%s%s) + ulong(%s%s)%s;\n", bits(w, 51, 1) ? "-" : "", R(a),
+                   bits(w, 50, 1) ? "-" : "", B(false), bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)), x3 ? " + ulong(cc)" : "");
+                if (wcc3) sp(&c->body, "      cc = uint(sum >> 32) & 1u;\n");
+            }
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = uint(sum);\n", d); }
             sp(&c->body, "    }\n");
         } else {
@@ -1467,7 +1479,8 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         bool right = (w >> 56) == 0x5c || (w >> 57) == (0x38 >> 1);
         const char *sh = ((w >> 60) == 3) ? B(false) : R((int)bits(w, 20, 8));
         const char *hi = R((int)bits(w, 39, 8));
-        if (right) sprintf(t, "uint((((ulong(%s) << 32) | ulong(%s)) >> (%s & 31u)))", hi, R(a), sh);
+        if (c->glsl && maxwell_no_int64) sprintf(t, "shf_%c(uint(%s), uint(%s), uint(%s))", right ? 'r' : 'l', hi, R(a), sh);
+        else if (right) sprintf(t, "uint((((ulong(%s) << 32) | ulong(%s)) >> (%s & 31u)))", hi, R(a), sh);
         else sprintf(t, "uint((((ulong(%s) << 32) | ulong(%s)) << (%s & 31u)) >> 32)", hi, R(a), sh);
         set_reg(c, d, t);
     } else if (OPM(0xeed0000000000000ull, 0xfff8000000000000ull) || OPM(0xeed8000000000000ull, 0xfff8000000000000ull)) {  // LDG / STG
@@ -1477,11 +1490,24 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int64_t off = sbits(w, 20, 24);
         c->info->uses_gmem = true;
         char addr[256];
-        if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
-        else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
-        else sprintf(addr, "(ulong(%s) + ulong(%lld))", R(a), (long long)off);
-        sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
-           (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+        // maxwell_no_int64: the address's high word kept apart (gaH), the offset into the heap a uint. Every address
+        // the heap holds has a zero high word, and one below the heap wraps past its size (base + size <= 2^32).
+        bool ga32 = c->glsl && maxwell_no_int64 && maxwell_gmem_base + maxwell_gmem_size <= 0x100000000ull;
+        size_t ga_from = c->body.len;
+        if (ga32) {
+            char lo[64], hi[64];
+            snprintf(lo, sizeof lo, "uint(%s)", a == RZ ? "0u" : R(a));
+            snprintf(hi, sizeof hi, "uint(%s)", a == RZ || !wide ? "0u" : R(a + 1));
+            sp(&c->body, "    { uint gaC, gaL = uaddCarry(%s, 0x%08xu, gaC); uint gaH = %s + 0x%08xu + gaC; uint ga = gaL - 0x%08xu;"
+                         " bool ok = gaH == 0u && ga < 0x%08xu;\n", lo, (uint32_t)off, hi, off < 0 ? 0xFFFFFFFFu : 0u,
+               (uint32_t)maxwell_gmem_base, (uint32_t)maxwell_gmem_size);
+        } else {
+            if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
+            else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
+            else sprintf(addr, "(ulong(%s) + ulong(%lld))", R(a), (long long)off);
+            sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
+               (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+        }
         static const char *const ld_small[] = {"uint(gmem[ga])", "uint(int(char(gmem[ga])))",
                                                "uint(*(device ushort *)(gmem + ga))", "uint(int(*(device short *)(gmem + ga)))"};
         int nw = size == 5 ? 2 : size >= 6 ? 4 : 1;
@@ -1568,6 +1594,13 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                 for (int k = 0; k < nw; k++)
                     sp(&c->body, "      if (ok) *(device uint *)(gmem + ga + %du) = %s;\n", k * 4, R(d == RZ ? RZ : d + k));
         }
+        if (ga32)  // (ga a uint: its masks "ga & 3ul)" / "& 2ul)" without the 64-bit suffix)
+            for (size_t i = ga_from + 1; i + 2 < c->body.len; i++)
+                if (c->body.buf[i] == 'u' && c->body.buf[i + 1] == 'l' && c->body.buf[i + 2] == ')' &&
+                    c->body.buf[i - 1] >= '0' && c->body.buf[i - 1] <= '9') {
+                    memmove(c->body.buf + i + 1, c->body.buf + i + 2, c->body.len - (i + 2) + 1);
+                    c->body.len--;
+                }
         sp(&c->body, "    }\n");
     } else if (emit_half(c, w)) {
     } else if (OPM(0x50f8000000000000ull, 0xfff8000000000000ull)) {  // FSWZADD
@@ -1795,9 +1828,14 @@ static void glsl_rewrite(Ctx *c, Str *o, const char *src) {
     }
 }
 
+#define GLSL_INT64_EXT "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+// maxwell_no_int64: SHF's funnel shifts in 32-bit words (as uint((hi:lo) >> s) / uint(((hi:lo) << s) >> 32), s & 31)
+static const char glsl_prelude_no_int64[] =
+    "uint shf_r(uint hi, uint lo, uint s) { s &= 31u; return s == 0u ? lo : (lo >> s) | (hi << (32u - s)); }\n"
+    "uint shf_l(uint hi, uint lo, uint s) { s &= 31u; return s == 0u ? hi : (hi << s) | (lo >> (32u - s)); }\n";
 static const char glsl_prelude[] =
     "#version 460\n"
-    "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+    GLSL_INT64_EXT
     "#extension GL_KHR_shader_subgroup_basic : require\n"
     "#extension GL_KHR_shader_subgroup_shuffle : require\n"
     "#extension GL_KHR_shader_subgroup_shuffle_relative : require\n"
@@ -1866,7 +1904,12 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (c->fail) { free(body.buf); free(c->body.buf); free(c); return info; }
     int set = stage == STAGE_FRAGMENT ? 1 : 0;
     Str s = {0};
-    sp(&s, "%s", glsl_prelude);
+    if (maxwell_no_int64) {  // (the prelude without the int64 extension line, and the 32-bit helpers)
+        const char *ext = strstr(glsl_prelude, GLSL_INT64_EXT);
+        sp(&s, "%.*s%s%s", (int)(ext - glsl_prelude), glsl_prelude, ext + strlen(GLSL_INT64_EXT), glsl_prelude_no_int64);
+    } else {
+        sp(&s, "%s", glsl_prelude);
+    }
     for (int i = 0; i < 18; i++) {
         if (!(info->cbuf_mask & (1u << i))) continue;
         uint32_t n = info->cbuf_size[i] / 16;
