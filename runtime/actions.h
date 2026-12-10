@@ -55,7 +55,10 @@ typedef enum {
     // input update sets for them): with the weapon away the stationary draw (Long Sword spirit draw, a shield's guard)
     // also while moving, with it out the Lance's charge and the like
     ACT_CHORD_RXA,
-    ACT_COUNT
+    // a hunt: turn the camera (no button: runtime/hle/mousecam.c turns the hunt camera's own angles while held, as the
+    // mouse does, at [Controls] CameraKeySpeed), for players whose Control Type has no D-pad camera
+    ACT_CAM_LEFT, ACT_CAM_RIGHT, ACT_CAM_UP, ACT_CAM_DOWN,
+    ACT_COUNT  // (at most 64: the active set is a bit mask)
 } ActId;
 // The contexts. An action belongs to one of the first three. For act_view a hunt is one of three: ACT_VIEW_MB1 with
 // the weapon out (the A button is AttackA's), ACT_VIEW_SHEATHED with it put away (A is Interact's) and

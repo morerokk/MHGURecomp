@@ -14,6 +14,7 @@ enum { COMBO_LENIENT, COMBO_STRICT };  // [Controls] ComboInputWindow (runtime/h
 enum { MENU_CONFIRM_ORIGINAL, MENU_CONFIRM_SOUTH, MENU_CONFIRM_EAST };
 enum { FXAA_ORIGINAL, FXAA_311 };  // [Anti-aliasing] FXAAMode (runtime/nvn/vulkan/exec.c)
 enum { AUDIO_OUT_STEREO, AUDIO_OUT_51 };  // [Audio] Output (runtime/services/audio.c)
+enum { FRIEND_STATUS_ONLINE, FRIEND_STATUS_DND, FRIEND_STATUS_OFFLINE };  // [Multiplayer] FriendStatus (net/ldn.c)
 
 // [Keybinds]: the keyboard and mouse controls (runtime/host_input.c), in the file's order. Each takes up to two keys
 // or mouse buttons: an SDL scancode, KEY_MOUSE + SDL_BUTTON_*, or the wheel's KEY_WHEEL_UP / KEY_WHEEL_DOWN (0: none).
@@ -54,6 +55,8 @@ typedef struct {
     int face_buttons;         // FACE_*: controller face buttons by position (the Switch layout) or by their labels
     int stick_deadzone[2];    // [Controls] Left/RightStickDeadzone: the tilt (percent) a controller's stick starts at
                               // (runtime/host_input.c); 39 is the game's own
+    int camera_key_speed;     // [Controls] CameraKeySpeed: degrees a second the CameraLeft / Right / Up / Down actions turn
+                              // the hunt camera (runtime/hle/mousecam.c)
     char controller[160];     // [Controls] Controller: "Auto" (or empty), or the controller this window reads, as
                               // host_input.c pad_value writes it: "<vendor>:<product> <key> <name>"
     int ldn_port;             // local play: the port a hosted hub listens on (TCP; UDP for LAN search)
@@ -110,9 +113,11 @@ typedef struct {
     char ldn_key[64];         // [Multiplayer] Key: matchmaking key, hubs seen only by players with the same; "" public
     int ldn_direct;           // [Multiplayer] Direct: in an internet hub, game packets go straight between the players when
                               // their routers let them (hole punching; they see each other's IP address), else through the server
+    int ldn_autokick;         // [Multiplayer] AutokickCheaters: our hub's host kicks players caught with a mod it lacks (net/hitsync.c, net/ldn.c)
     int ldn_friend_requests;  // [Multiplayer] FriendRequests: get friend requests and share the friend code in hubs (net/ldn.c)
     int ldn_friend_online_notices;  // [Multiplayer] FriendOnlineNotices: a notice when a friend comes online (net/ldn.c)
     int ldn_friend_hub_notices;     // [Multiplayer] FriendHubNotices: a notice when a friend opens a hub (net/ldn.c)
+    int ldn_friend_status;          // [Multiplayer] FriendStatus: FRIEND_STATUS_*, what friends see of us (net/ldn.c)
     char chat_key[32];        // [Controls] ChatKey: the key that opens a line of chat (runtime/hle/chat.c), by SDL's
                               // name for it ("/", "Y"...); "" none
     char pause_key[32];       // [Controls] PauseKey: Pause/Suspend's key (runtime/pause.h), by SDL's name; "" none
@@ -126,6 +131,8 @@ typedef struct {
     int fix_walk_cycle;       // [Graphics] FixWalkCycle: the village walk's root motion evened out as it loads (hle/walkcycle.c)
     int bold_text;            // [Graphics] BoldText: UI letters stretched by the texture inset, as the game draws them
                               // (default on on Android, off elsewhere)
+    int compat_mode;          // [Graphics] CompatibilityMode: optional GPU features left off for drivers that crash on
+                              // them (nvn/vulkan/device.c vk_compat; restart)
     int hdr;                  // [HDR] HDR: HDR10 / scRGB output on an HDR display (nvn/vulkan/hdr.c), 0 SDR
     float hdr_peak;           // [HDR] PeakBrightness: the display's peak, nits
     float hdr_game;           // [HDR] GameBrightness: the 3D picture's white (SDR 100%), nits
@@ -283,6 +290,7 @@ int config_live_fxaa(void);
 int config_live_msaa(void);
 int config_live_vsync(void);
 int config_live_face_buttons(void);
+int config_live_camera_key_speed(void);     // [Controls] CameraKeySpeed (degrees a second)
 int config_live_stick_deadzone(int stick);  // [Controls] Left/RightStickDeadzone (0 left, 1 right; percent)
 int config_live_controller(char *buf, size_t size);  // [Controls] Controller (any thread): its value, and a number that
                                                      // changes with every new value
@@ -342,8 +350,10 @@ int config_live_ldn_direct(void);  // [Multiplayer] Direct (net/ldn.c: for the n
 int config_live_friend_requests(void);  // [Multiplayer] FriendRequests (net/ldn.c)
 int config_live_friend_online_notices(void);  // [Multiplayer] FriendOnlineNotices (net/ldn.c)
 int config_live_friend_hub_notices(void);     // [Multiplayer] FriendHubNotices (net/ldn.c)
+int config_live_friend_status(void);          // [Multiplayer] FriendStatus: FRIEND_STATUS_* (net/ldn.c, hle/presence.c)
 int config_live_sync_small_monsters(void);  // [Multiplayer] SyncSmallMonsters (net/emsync.c)
 int config_live_lag_compensation(void);  // [Multiplayer] LagCompensation (net/hitsync.c)
+int config_live_autokick(void);          // [Multiplayer] AutokickCheaters (net/hitsync.c)
 int config_live_save_backups(void);     // [Save Backups] BackupsKept while Backups is on, else 0 (services/fs.c)
 int config_live_bonus_content(void);    // [Bonus Content] BonusContent: each time the game opens a save (services/bonus.c)
 int config_live_discord(void);         // [Discord] RichPresence

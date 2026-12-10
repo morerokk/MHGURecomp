@@ -98,6 +98,7 @@
     .fix_walk_cycle = 1,                                                                            \
     .fix_kerning = 1,                                                                               \
     .bold_text = BOLD_TEXT_DEFAULT,                                                                 \
+    .compat_mode = 0,                                                                               \
     /* [HDR] */                                                                                 \
     .hdr = 0,                                                                                   \
     .hdr_peak = 1000.0f,                                                                        \
@@ -128,6 +129,7 @@
     /* [Controls] */                                                                                \
     .face_buttons = FACE_POSITION,                                                                  \
     .stick_deadzone = {39, 39},                                                                     \
+    .camera_key_speed = 165,                                                                        \
     .controller = "Auto",                                                                           \
     .menu_confirm = MENU_CONFIRM_ORIGINAL,                                                          \
     .background_input = 1,                                                                          \
@@ -154,9 +156,11 @@
     .ldn_server = "",                                                                               \
     .ldn_key = "",                                                                                  \
     .ldn_direct = 1,                                                                                \
+    .ldn_autokick = 0,                                                                              \
     .ldn_friend_requests = 1,                                                                       \
     .ldn_friend_online_notices = 0,                                                                 \
     .ldn_friend_hub_notices = 0,                                                                    \
+    .ldn_friend_status = FRIEND_STATUS_ONLINE,                                                      \
     .ldn_ryu_serve_port = 30456,                                                                    \
     .ldn_room_serve_port = 24872,                                                                   \
     .sync_small_monsters = 1,                                                                       \
@@ -327,6 +331,11 @@ static const char DEFAULT_INI[] =
     "; Default: " BOLD_TEXT_DEFAULT_INI "\n"
     "BoldText = " BOLD_TEXT_DEFAULT_INI "\n"
     "\n"
+    "; Leaves optional graphics features off for drivers that crash on them. Try it if the game closes with\n"
+    "; \"device lost\" (vkQueueSubmit failed: -4), as on some Intel graphics. Can cost a little speed\n"
+    "; Default: Off\n"
+    "CompatibilityMode = Off\n"
+    "\n"
     "[HDR]\n"
 #ifdef __APPLE__
     "; 16-bit HDR output for HDR capable displays (NOT FOR HDR400 DISPLAYS). Smooth gradients and FSR do not work with HDR\n"
@@ -487,6 +496,12 @@ static const char DEFAULT_INI[] =
     "; Default: 39 (the game's own)\n"
     "RightStickDeadzone = 39\n"
     "\n"
+    "; How fast the camera turns while a camera key is held (the CameraLeft / Right / Up / Down game actions, F1 >\n"
+    "; Controls > Game actions), in degrees a second. Up and down turn at 3/8 of it, as the right stick does\n"
+    "; Between 10 and 720\n"
+    "; Default: 165 (about the right stick at full tilt)\n"
+    "CameraKeySpeed = 165\n"
+    "\n"
     "; The controller this window reads. Auto: any controller, the one a button was last pressed on. Pick one in the\n"
     "; " IN_GAME_MENU " (Controls) when two copies of the game run on one computer, one controller each\n"
     "; Default: Auto\n"
@@ -638,6 +653,10 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "Direct = On\n"
     "\n"
+    "; Auto-kick players from your hosted hubs if they are suspected to be using gameplay-altering mods that you don't have\n"
+    "; installed. Recommended to turn this On for public hubs. Defaults to Off. Currently experimental, use at your own risk!\n"
+    "AutokickCheaters = Off\n"
+    "\n"
 #ifdef __APPLE__
     "; FriendRequests = On: players can send you friend requests (you accept or reject them in the F1 menu's Friends\n"
     "; tab), and the other players in your hub see your friend code to add you. A request you reject stays rejected until the\n"
@@ -662,6 +681,12 @@ static const char DEFAULT_INI[] =
 #endif
     "; Default: Off\n"
     "FriendHubNotices = Off\n"
+    "\n"
+    "; FriendStatus: what your friends see of you. Online: what you're doing, and they can join your hub from their\n"
+    "; Friends tab. DoNotDisturb: shown online, but without your hub to join, and no friend notices pop up for you.\n"
+    "; Offline: you appear offline to your friends while you still see them.\n"
+    "; Default: Online\n"
+    "FriendStatus = Online\n"
     "\n"
     "; Sync small monsters between players in multiplayer. Everyone in the hunt should use the same setting.\n"
     "; Default: On\n"
@@ -1277,6 +1302,7 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Graphics", "FixKerning", fix_kerning, false),
     ON_OFF("Graphics", "FixWalkCycle", fix_walk_cycle, true),
     ON_OFF("Graphics", "BoldText", bold_text, false),
+    ON_OFF("Graphics", "CompatibilityMode", compat_mode, true),
     ON_OFF("HDR", "HDR", hdr, false),
     {"HDR", "PeakBrightness", SET_FLOAT, F(hdr_peak), 0, 80.0f, 10000.0f, NULL, NULL, false, ERR_HDR},
     {"HDR", "GameBrightness", SET_FLOAT, F(hdr_game), 0, 48.0f, 500.0f, NULL, NULL, false, ERR_HDR},
@@ -1306,6 +1332,7 @@ const ConfigSetting g_settings[] = {
      NULL, false, ERR_MISC},
     {"Controls", "LeftStickDeadzone", SET_INT, F(stick_deadzone[0]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
     {"Controls", "RightStickDeadzone", SET_INT, F(stick_deadzone[1]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
+    {"Controls", "CameraKeySpeed", SET_INT, F(camera_key_speed), 0, 10, 720, NULL, NULL, false, ERR_MISC},
     {"Controls", "Controller", SET_TEXT, F(controller), sizeof g_config.controller, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Controls", "MenuConfirm", SET_CHOICE, F(menu_confirm), 0, 0, 0, "Original,South,East", NULL, false, ERR_CONFIRM},
     ON_OFF("Controls", "BackgroundInput", background_input, false),
@@ -1343,9 +1370,12 @@ const ConfigSetting g_settings[] = {
     {"Multiplayer", "Server", SET_TEXT, F(ldn_server), sizeof g_config.ldn_server, 0, 0, NULL, NULL, false, ERR_SERVER},
     {"Multiplayer", "Key", SET_TEXT, F(ldn_key), sizeof g_config.ldn_key, 0, 0, NULL, NULL, false, ERR_SERVER},
     ON_OFF("Multiplayer", "Direct", ldn_direct, false),
+    ON_OFF("Multiplayer", "AutokickCheaters", ldn_autokick, false),
     ON_OFF("Multiplayer", "FriendRequests", ldn_friend_requests, false),
     ON_OFF("Multiplayer", "FriendOnlineNotices", ldn_friend_online_notices, false),
     ON_OFF("Multiplayer", "FriendHubNotices", ldn_friend_hub_notices, false),
+    {"Multiplayer", "FriendStatus", SET_CHOICE, F(ldn_friend_status), 0, 0, 0,
+     "Online,DoNotDisturb|DND|Busy,Offline|AppearOffline|Invisible", NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "SyncSmallMonsters", sync_small_monsters, false),
     ON_OFF("Multiplayer", "LagCompensation", lag_compensation, false),
     ON_OFF("Multiplayer", "ShareUrgentCredit", share_urgent, false),
@@ -1884,12 +1914,14 @@ void config_load(void) {
     if ((e = getenv("MHGU_FIX_KERNING"))) g_config.fix_kerning = atoi(e) != 0;
     if ((e = getenv("MHGU_FIX_WALK")) && *e) g_config.fix_walk_cycle = atoi(e) != 0;
     if ((e = getenv("MHGU_BOLD_TEXT"))) g_config.bold_text = atoi(e) != 0;
+    if ((e = getenv("MHGU_COMPAT")) && *e) g_config.compat_mode = atoi(e) != 0;
     if ((e = getenv("MHGU_HDR"))) g_config.hdr = atoi(e) != 0;
     if ((e = getenv("MHGU_BACKGROUND_INPUT"))) g_config.background_input = atoi(e) != 0;
     if ((e = getenv("MHGU_PAD_POSITIONAL"))) g_config.face_buttons = atoi(e) ? FACE_POSITION : FACE_LABEL;
     if ((e = getenv("MHGU_LDN_PORT")) && atoi(e) > 0) g_config.ldn_port = atoi(e);
     if ((e = getenv("MHGU_SYNC_ZAKO"))) g_config.sync_small_monsters = atoi(e) != 0;
     if ((e = getenv("MHGU_LAGCOMP"))) g_config.lag_compensation = atoi(e) != 0;
+    if ((e = getenv("MHGU_AUTOKICK"))) g_config.ldn_autokick = atoi(e) != 0;
     if ((e = getenv("MHGU_LDN_JOIN"))) snprintf(g_config.ldn_join, sizeof g_config.ldn_join, "%s", e);
     if ((e = getenv("MHGU_LDN_SERVER"))) snprintf(g_config.ldn_server, sizeof g_config.ldn_server, "%s", e);
     if ((e = getenv("MHGU_LDN_KEY"))) snprintf(g_config.ldn_key, sizeof g_config.ldn_key, "%s", e);

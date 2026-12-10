@@ -129,7 +129,9 @@ typedef struct {
     uint8_t mac[6];
     char name[0x21];
     uint8_t pad2[3];
+    uint8_t account[8];  // (0.21.8+: the player's account id, for an autokick's ban; older hosts read the bytes before)
 } Hello;
+#define HELLO_OLD_SIZE offsetof(Hello, account)
 #define MAX_FRAME (0x10000 + 64)
 
 // The game's packets go by UDP when it gets through (Pia, the game's network library, expects datagrams: over TCP
@@ -207,6 +209,9 @@ typedef struct {
     int p_good;                   // station: direct hello answers in a row (DIRECT_REUP after a fall)
     bool p_ever, p_noanswer_said, p_nopunch_said;  // (for the log)
     uint64_t born_ns, q_since, p_since, next_query, next_punch;  // (the UDP thread's timers)
+    // host side: who the station is, for an autokick (see "Autokick")
+    uint8_t game_slot;            // the game's player slot its messages say it has, + 1 (0: not known)
+    uint8_t account[8], mac[6];   // from its hello (account all zeros: an older build)
 } Link;
 
 static struct {
@@ -252,6 +257,14 @@ static void link_reset(Link *l) {  // every field back to zero for a new network
     char *after = (char *)&l->wmu + sizeof l->wmu;
     memset(after, 0, sizeof *l - (size_t)(after - (char *)l));
 }
+
+// Autokick (below, at Reject)
+#define AK_REFUSE_TAG 0x4B43494Bu  // "KICK": after F_REFUSE's result, an autokick's ban (then u32 its seconds left)
+static void ak_heard(Link *l, const uint8_t *m, int n);
+static bool ak_relayed(const uint8_t *m, int n);
+static void ak_received(const uint8_t *m, int n);
+static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac);
+static void ak_refused(const uint8_t *buf, int n);
 
 // Scan results: where each found network's host is (hub: on the hub server at addr, 0: the host's own address).
 // ver: the link version to say to its host; code: its session code (hub server, version 4), "" when not known.
@@ -687,6 +700,10 @@ static Hello make_hello(bool scan_only, const uint8_t *user_name, uint16_t versi
     h.lcv = L.lcv;
     memcpy(h.mac, L.mac, 6);
     if (user_name) memcpy(h.name, user_name, 0x20);
+    if (!scan_only) {
+        uint64_t a = ldn_account_id();
+        memcpy(h.account, &a, 8);
+    }
     return h;
 }
 
@@ -873,9 +890,9 @@ static void *station_thread(void *arg) {
     uint8_t type;
     hset_timeout(acc.s, 5000);
     int n = frame_recv(acc.s, &type, buf);
-    Hello h;
-    if (n < (int)sizeof h || type != F_HELLO) { hclose(acc.s); return NULL; }
-    memcpy(&h, buf, sizeof h);
+    Hello h = {0};
+    if (n < (int)HELLO_OLD_SIZE || type != F_HELLO) { hclose(acc.s); return NULL; }
+    memcpy(&h, buf, n < (int)sizeof h ? (size_t)n : sizeof h);
     if (memcmp(h.magic, PROTO_MAGIC, 4) || !link_version_ok(h.version)) {
         uint32_t r = R_CONNECT_REJECTED;
         frame_send(acc.s, F_REFUSE, &r, 4, NULL, 0);
@@ -892,9 +909,10 @@ static void *station_thread(void *arg) {
         hclose(acc.s);
         return NULL;
     }
-    uint32_t refuse = 0;
+    uint32_t refuse = 0, banned = ak_banned(h.account, h.mac);
     int slot = 0;
-    if (h.lcv < L.lcv) refuse = R_VERSION_TOO_LOW;
+    if (banned) refuse = R_CONNECT_REJECTED;
+    else if (h.lcv < L.lcv) refuse = R_VERSION_TOO_LOW;
     else if (h.lcv > L.lcv) refuse = R_VERSION_TOO_HIGH;
     else if (L.accept_policy == 1) refuse = R_CONNECT_REJECTED;  // RejectAll
     else if (L.info[NI_NODE_COUNT] >= L.info[NI_NODE_MAX]) refuse = R_TOO_MANY_PLAYERS;
@@ -904,9 +922,11 @@ static void *station_thread(void *arg) {
     }
     if (refuse) {
         pthread_mutex_unlock(&L.mu);
-        frame_send(acc.s, F_REFUSE, &refuse, 4, NULL, 0);
+        uint32_t why[3] = {refuse, AK_REFUSE_TAG, banned};  // (a ban: the tag and its seconds left; older games read the first)
+        frame_send(acc.s, F_REFUSE, why, banned ? sizeof why : 4, NULL, 0);
         hclose(acc.s);
-        LOG("[ldn] refused a player%s (result %#x)\n", acc.relay_pair ? " through the hub server" : "", refuse);
+        LOG("[ldn] refused a player%s (result %#x%s)\n", acc.relay_pair ? " through the hub server" : "", refuse,
+            banned ? ": autokicked from this hub a moment ago" : "");
         return NULL;
     }
     Link *l = &L.nodes[slot];
@@ -915,6 +935,8 @@ static void *station_thread(void *arg) {
     l->token = arc4random() | 1, l->udp_up = false, l->udp_rx_ns = 0;
     l->relay_pair = acc.relay_pair, l->relay_secret = acc.relay_secret;
     l->uaddr = acc.from;  // (relayed: the server, whose UDP port is its TCP port)
+    l->game_slot = 0;
+    memcpy(l->account, h.account, 8), memcpy(l->mac, h.mac, 6);
     direct_reset(l, config_live_ldn_direct());
     if (l->relay_pair && L.disc_s != BADSOCK) relay_register(L.disc_s, l);
     uint8_t *nd = node_at(L.info, slot);
@@ -945,6 +967,8 @@ static void *station_thread(void *arg) {
             pkt_count(pkt_rx, PATH_TCP);
             link_received(slot, &p, buf + sizeof p, (uint32_t)n - sizeof p);
         } else if (type == F_AUX && n > 0) {  // to the host's own game and on to the other stations
+            ak_heard(l, buf, n);
+            if (!ak_relayed(buf, n)) continue;
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
             hitsync_aux_received(buf, (uint32_t)n);
@@ -1822,6 +1846,19 @@ void ldn_join_from_secret(const char *secret) {
 #define FRIENDS_REMOVED_MAX 64  // (the server takes this many in a PRESENCE; full: the oldest goes)
 #define HUNTERS_MAX (MAX_NODES - 1)
 #define FRIEND_MAGIC 0xE9u  // aux message (emsync.c 0xE5, hpscale.c 0xE6, hitsync.c 0xE7, partsync.c 0xE8)
+// The state byte of a PRESENCE, which the hub server hands on as it came to the friends who list us back: 0 in the
+// game, 1 hosting, 2 in a hub joined through the server (a game from before FriendStatus, 0.21.8 and older, reads any other
+// value as "online", and joins whatever hub code comes with it). Then, ini FriendStatus: 3 Do Not Disturb, 4 appearing offline (neither with
+// a hub code; this game takes 4 as offline, and a hub server that knows it leaves such a player out of the answers);
+// and a hub invite: FSTATE_INVITE + salt << 5 + hash (hosting, the hub code with it), for the friend whose
+// invite_hash(their friend code, salt, hub code) is hash. Only friends who list us back hear it, and the salt is picked
+// so that no other of them who is online has the same hash: one byte, no new server request.
+#define FSTATE_HOSTING 1
+#define FSTATE_IN_HUB 2
+#define FSTATE_BUSY 3
+#define FSTATE_HIDDEN 4
+#define FSTATE_INVITE 0x80u
+#define FRIEND_INVITE_NS 75000000000ull  // how long an invite is told (a friend asks every 30 s: at least two answers)
 static pthread_mutex_t friends_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t friends_cv = PTHREAD_COND_INITIALIZER;
 static struct {
@@ -1846,7 +1883,11 @@ static struct {
     // the hub's hunters that said hello: by their address in the network
     int nhunters;
     struct { uint32_t ip; uint8_t id[FRIEND_LEN]; char name[33]; } hunters[HUNTERS_MAX];
-} F = {.server_state = HUB_UNKNOWN};
+    // the friend we invite to our hub (ldn_friend_invite), until inv_until; the FriendStatus the last request told
+    uint8_t inv_id[FRIEND_LEN];
+    uint64_t inv_until;
+    int told_status;
+} F = {.server_state = HUB_UNKNOWN, .told_status = -1};
 
 static bool id_in(const uint8_t (*set)[FRIEND_LEN], int n, const uint8_t *id) {
     for (int i = 0; i < n; i++)
@@ -2032,14 +2073,57 @@ static uint8_t friends_my_state(char *code) {
     pthread_mutex_lock(&L.mu);
     if (!L.ryu && !L.room && !hunt_search(L.info)) {
         if (L.state == ST_AP_CREATED) {
-            state = 1;
+            state = FSTATE_HOSTING;
             if (L.code_listed) memcpy(code, L.code, CODE_LEN);
         } else if (L.state == ST_STATION_CONNECTED && L.up.relay_pair) {
-            state = 2;
+            state = FSTATE_IN_HUB;
             memcpy(code, L.joined_code, strlen(L.joined_code) == CODE_LEN ? CODE_LEN : 0);
         }
     }
     pthread_mutex_unlock(&L.mu);
+    return state;
+}
+
+// An invite's 5-bit hash of the invited friend's code (FSTATE_INVITE): of the salt and the hub's code too, so a salt
+// that tells two friends apart can be picked.
+static uint8_t invite_hash(const uint8_t *id, int salt, const uint8_t *code) {
+    Sha256 s;
+    char hex[65];
+    uint8_t b = (uint8_t)salt;
+    sha256_init(&s);
+    sha256_update(&s, "MHGURecomp invite:", 18);
+    sha256_update(&s, &b, 1);
+    sha256_update(&s, id, FRIEND_LEN);
+    sha256_update(&s, code, CODE_LEN);
+    sha256_hex(&s, hex);
+    unsigned v;
+    sscanf(hex, "%2x", &v);
+    return (uint8_t)(v & 31);
+}
+
+// What the friends are told of us (FSTATE_*; code: the hub code with it, zeros for none): what we do, as FriendStatus
+// lets them see it, or an invite to the hub we host for the friend inv (NULL: none). others: our other friends online
+// who list us back, whom the invite's salt keeps apart from inv.
+static uint8_t friends_told_state(char *code, int status, const uint8_t *inv, const uint8_t (*others)[FRIEND_LEN], int nothers) {
+    uint8_t state = friends_my_state(code);
+    if (status == FRIEND_STATUS_OFFLINE) {
+        memset(code, 0, CODE_LEN);
+        return FSTATE_HIDDEN;
+    }
+    if (inv && state == FSTATE_HOSTING && code[0]) {
+        int best = 0, fewest = LDN_FRIENDS_MAX + 1;
+        for (int salt = 0; salt < 4 && fewest; salt++) {
+            uint8_t h = invite_hash(inv, salt, (const uint8_t *)code);
+            int same = 0;
+            for (int i = 0; i < nothers; i++) same += invite_hash(others[i], salt, (const uint8_t *)code) == h;
+            if (same < fewest) fewest = same, best = salt;
+        }
+        return (uint8_t)(FSTATE_INVITE | best << 5 | invite_hash(inv, best, (const uint8_t *)code));
+    }
+    if (status == FRIEND_STATUS_DND) {
+        memset(code, 0, CODE_LEN);
+        return FSTATE_BUSY;
+    }
     return state;
 }
 
@@ -2148,7 +2232,9 @@ static void *friends_thread(void *arg) {
         pthread_mutex_lock(&friends_mu);
         for (;;) {
             uint64_t now = plat_now_ns();
-            if (now - last >= FRIENDS_POLL_NS || (F.poked && now - last >= FRIENDS_GAP_NS)) break;
+            // (also soon after FriendStatus changes, and when an invite runs out: the friends hear the plain state)
+            bool told = F.told_status == config_live_friend_status() && !(F.inv_until && now >= F.inv_until);
+            if (now - last >= FRIENDS_POLL_NS || ((F.poked || !told) && now - last >= FRIENDS_GAP_NS)) break;
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_sec += 1;
@@ -2164,6 +2250,20 @@ static void *friends_thread(void *arg) {
         memcpy(secret, F.secret, sizeof secret);
         int nremoved = F.nremoved;
         memcpy(removed, F.removed, sizeof removed);
+        int status = config_live_friend_status();
+        if (status != F.told_status)
+            LOG("[ldn] friends: we show as %s\n", status == FRIEND_STATUS_DND ? "Do Not Disturb"
+                                                : status == FRIEND_STATUS_OFFLINE ? "offline" : "online");
+        F.told_status = status;
+        // an invite still running: the friend it's for and the others online who list us back (its salt tells them apart)
+        uint8_t inv[FRIEND_LEN], others[LDN_FRIENDS_MAX][FRIEND_LEN];
+        int nothers = 0;
+        bool inviting = F.inv_until > plat_now_ns();
+        if (!inviting) F.inv_until = 0;  // (one that ran out: this request tells the plain state)
+        memcpy(inv, F.inv_id, FRIEND_LEN);
+        for (int i = 0; inviting && i < F.n; i++)
+            if (F.list[i].mutual && F.list[i].state != LDN_FRIEND_OFFLINE && memcmp(F.ids[i], inv, FRIEND_LEN))
+                memcpy(others[nothers++], F.ids[i], FRIEND_LEN);
         pthread_mutex_unlock(&friends_mu);
         last = plat_now_ns();
         char srv[LOBBY_NAME];
@@ -2187,7 +2287,9 @@ static void *friends_thread(void *arg) {
                     lobby_header(req, NULL);
                     uint8_t *p = req + LOBBY_HEADER;
                     memcpy(p, secret, FRIEND_SECRET), p += FRIEND_SECRET;
-                    *p = friends_my_state((char *)p + 1), p += 1 + CODE_LEN;
+                    *p = friends_told_state((char *)p + 1, status, inviting ? inv : NULL,
+                                            (const uint8_t (*)[FRIEND_LEN])others, nothers);
+                    p += 1 + CODE_LEN;
                     *p++ = (uint8_t)n;
                     memcpy(p, ids, (size_t)n * FRIEND_LEN), p += n * FRIEND_LEN;
                     char name[33];
@@ -2233,23 +2335,35 @@ static void *friends_thread(void *arg) {
             for (int i = 0; i < F.n; i++) {
                 LdnFriend *fr = &F.list[i];
                 int was = fr->state, now = LDN_FRIEND_OFFLINE;
+                bool invited_before = fr->invites_us;
                 fr->hub[0] = 0;
+                fr->invites_us = false;
                 for (int k = 0; k < count && 1 + (k + 1) * entry <= got; k++) {
                     const uint8_t *e = buf + 1 + k * entry;
                     if (memcmp(e, F.ids[i], FRIEND_LEN)) continue;
                     uint8_t st = e[FRIEND_LEN];
-                    now = st == 1 ? LDN_FRIEND_HOSTING : st == 2 ? LDN_FRIEND_IN_HUB : LDN_FRIEND_ONLINE;
-                    memcpy(fr->hub, e + FRIEND_LEN + 1, CODE_LEN);
+                    const uint8_t *code = e + FRIEND_LEN + 1;
+                    if (st == FSTATE_HIDDEN) break;  // (appearing offline: offline here too)
+                    now = st == FSTATE_HOSTING || (st & FSTATE_INVITE) ? LDN_FRIEND_HOSTING
+                        : st == FSTATE_IN_HUB                         ? LDN_FRIEND_IN_HUB
+                        : st == FSTATE_BUSY                           ? LDN_FRIEND_BUSY
+                                                                      : LDN_FRIEND_ONLINE;
+                    if (now != LDN_FRIEND_BUSY) memcpy(fr->hub, code, CODE_LEN);  // (Do Not Disturb: no hub to join)
                     fr->hub[CODE_LEN] = 0;
+                    fr->invites_us = (st & FSTATE_INVITE) && code[0] && invite_hash(F.id, st >> 5 & 3, code) == (st & 31);
                     fr->mutual = true;  // (the server tells only friends who list us back)
                 }
                 fr->state = now;
                 // A notice when a friend starts hosting ([Multiplayer] FriendHubNotices On), or comes online from
                 // offline (FriendOnlineNotices On); none from the first answer (it only learns who is online already)
-                // or for a friend still unknown.
+                // or for a friend still unknown. An invite always has one (the first answer too), instead of those.
                 bool hosting = now == LDN_FRIEND_HOSTING && was != LDN_FRIEND_HOSTING;
                 bool came = now != LDN_FRIEND_OFFLINE && was == LDN_FRIEND_OFFLINE;
-                if (F.polled && was != LDN_FRIEND_UNKNOWN && nn < 4 && ((hosting && config_live_friend_hub_notices()) || (came && config_live_friend_online_notices())))
+                if (fr->invites_us && !invited_before)
+                    LOG("[ldn] friends: %s invites us to their hub %s\n", fr->name, fr->hub);
+                if (fr->invites_us && !invited_before && nn < 4)
+                    snprintf(notes[nn++], sizeof notes[0], "I%s", fr->name);
+                else if (F.polled && was != LDN_FRIEND_UNKNOWN && nn < 4 && ((hosting && config_live_friend_hub_notices()) || (came && config_live_friend_online_notices())))
                     snprintf(notes[nn++], sizeof notes[0], "%c%s", hosting ? 'H' : 'O', fr->name);
             }
             // the requests after the friends: u8 r, r x (friend[10], u8 len, name); rejected ones and those with
@@ -2305,12 +2419,14 @@ static void *friends_thread(void *arg) {
         }
         pthread_mutex_unlock(&friends_mu);
         int lang = config_language();
+        if (status == FRIEND_STATUS_DND) nn = 0;  // (Do Not Disturb: the Friends tab still shows it all)
         for (int i = 0; i < nn; i++) {
             char line[160];
             const char *title = notes[i][0] == 'H' ? UI_TEXT("%s is hosting a hub")
+                              : notes[i][0] == 'I' ? UI_TEXT("%s invites you to their hub")
                               : notes[i][0] == 'R' ? UI_TEXT("%s wants to be friends")
                                                    : UI_TEXT("%s is online");
-            const char *text = notes[i][0] == 'H' ? UI_TEXT("To join: settings menu, Friends tab.")
+            const char *text = notes[i][0] == 'H' || notes[i][0] == 'I' ? UI_TEXT("To join: settings menu, Friends tab.")
                              : notes[i][0] == 'R' ? UI_TEXT("To accept or reject: settings menu, Friends tab.")
                                                   : UI_TEXT("Your friend is playing.");
             snprintf(line, sizeof line, settings_text(lang, title), notes[i] + 1);
@@ -2343,9 +2459,36 @@ int ldn_friends(LdnFriend *out, int max, int *server_state) {
     friends_load_locked();
     int n = F.n < max ? F.n : max;
     memcpy(out, F.list, (size_t)n * sizeof *out);
+    bool inviting = F.inv_until > plat_now_ns();
+    for (int i = 0; i < n; i++) out[i].invited = inviting && !memcmp(F.ids[i], F.inv_id, FRIEND_LEN);
     if (server_state) *server_state = F.server_state;
     pthread_mutex_unlock(&friends_mu);
     return n;
+}
+
+bool ldn_can_invite(void) {
+    char code[CODE_LEN];
+    return config_live_friend_status() != FRIEND_STATUS_OFFLINE && friends_my_state(code) == FSTATE_HOSTING && code[0];
+}
+
+const char *ldn_friend_invite(const char *typed) {
+    uint8_t id[FRIEND_LEN];
+    if (!friend_parse(typed, id)) return UI_TEXT("That is not a friend code: 16 letters and digits.");
+    if (!ldn_can_invite()) return UI_TEXT("Host a hub first: an invite is to the hub you host.");
+    pthread_mutex_lock(&friends_mu);
+    const char *why = UI_TEXT("That friend isn't online.");
+    for (int i = 0; i < F.n; i++)
+        if (!memcmp(F.ids[i], id, FRIEND_LEN) && F.list[i].mutual && F.list[i].state != LDN_FRIEND_OFFLINE &&
+            F.list[i].state != LDN_FRIEND_UNKNOWN) {
+            memcpy(F.inv_id, id, FRIEND_LEN);
+            F.inv_until = plat_now_ns() + FRIEND_INVITE_NS;
+            LOG("[ldn] friends: inviting %s to our hub\n", F.list[i].name);
+            why = NULL;
+            break;
+        }
+    pthread_mutex_unlock(&friends_mu);
+    if (!why) friends_poke();
+    return why;
 }
 
 // "code name" as typed (the name may be left out). NULL: added; else why not (UI_TEXT: the menu translates it).
@@ -2619,6 +2762,7 @@ static void *uplink_thread(void *arg) {
         } else if (type == F_DESTROY && n >= 4) {
             reason = (int)rd32(buf);
         } else if (type == F_AUX && n > 0) {
+            ak_received(buf, n);
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
             hitsync_aux_received(buf, (uint32_t)n);
@@ -3373,13 +3517,13 @@ HLE_FUNC("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", ldn_set_accep
     RET(0);
 }
 
-// Reject(Ipv4Address): the host sends a player away
-HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE(); LDN_CALL();
+// Reject(Ipv4Address): the host sends a player away. The game's Kick Players (Start Menu, Hub Settings: the host only,
+// in the Hub) ends here, through Pia (0x1551ed0, the only caller); an autokick too (below).
+static void reject_ip(uint32_t ip) {
     uint32_t r = DR_REJECTED;
     if (L.ryu) {
         for (int i = 1; i < MAX_NODES; i++)
-            if (node_at(L.info, i)[NODE_CONNECTED] && rd32(node_at(L.info, i) + NODE_IP) == ARG(0)) ryu_reject((uint32_t)i, r);
-        RET(0);
+            if (node_at(L.info, i)[NODE_CONNECTED] && rd32(node_at(L.info, i) + NODE_IP) == ip) ryu_reject((uint32_t)i, r);
         return;
     }
     if (L.room) {  // a room member in a hub we host: told the hub is gone for it, and its node freed
@@ -3388,7 +3532,7 @@ HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE(); LDN_CAL
         room_own_ip(own);
         pthread_mutex_lock(&L.mu);
         for (int i = 1; i < MAX_NODES; i++)
-            if (L.room_client[i] && rd32(node_at(L.info, i) + NODE_IP) == ARG(0)) {
+            if (L.room_client[i] && rd32(node_at(L.info, i) + NODE_IP) == ip) {
                 memcpy(to[n++], L.room_cip[i], 4);
                 memset(node_at(L.info, i), 0, NODE_SIZE);
                 node_at(L.info, i)[NODE_ID] = (uint8_t)i;
@@ -3398,15 +3542,200 @@ HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE(); LDN_CAL
         pthread_mutex_unlock(&L.mu);
         for (int i = 0; i < n; i++) room_send_ldn(RLDN_DESTROY_NETWORK, own, to[i], false, NULL, 0);
         if (n) { room_sync_all(); signal_change(); }
-        RET(0);
         return;
     }
     for (int i = 1; i < MAX_NODES; i++)
-        if (L.nodes[i].alive && L.nodes[i].ip == ARG(0)) {
+        if (L.nodes[i].alive && L.nodes[i].ip == ip) {
             link_send(&L.nodes[i], F_DESTROY, &r, 4, NULL, 0);
             link_close(&L.nodes[i]);
         }
+}
+HLE_FUNC("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ldn_reject) { NTRACE(); LDN_CALL();
+    LOG("[ldn] the game sends %s away (Kick Players)\n", ipstr(ARG(0)));
+    reject_ip(ARG(0));
     RET(0);
+}
+
+// ---- Autokick ([Multiplayer] AutokickCheaters; hitsync.c decides when). The hub we host sends a hunter away whose game
+// plays something this one has nothing for: a weapon type, a hunting style or weapon actions (a gameplay mod we don't
+// have; nothing that only shows in the damage it reports). The same end as the game's own Kick Players, but in a
+// quest too, and whoever posted the quest. That player's game gets a notice first (F_AUX AK_KICKED: 0.21.8 and later
+// show it), the link is cut AK_NOTICE_NS later (a notice behind a closed socket can be lost), and for AK_BAN_NS the
+// player can't join again: refused at its hello, by its account id (hello, 0.21.8+) or its MAC (one per network
+// session of the game: older builds), with AK_REFUSE_TAG so a newer game says why. Crossplay hubs have no F_AUX (no
+// notice) and no hello of ours: a banned MAC that gets in is sent away again.
+// Which link is the hunter's (hitsync.c knows its player slot): every game in our hub says its own (AK_MEMBER, every
+// AK_MEMBER_NS; older builds' lag compensation Hello says it too). A slot nobody claims belongs to the one station that
+// claims none, if just one doesn't; a slot two stations claim, or no way to tell: no kick (logged).
+#define AK_MAGIC      0xEBu  // aux message (emsync.c 0xE5 / 0xE9 / 0xEA, hpscale.c 0xE6, hitsync.c 0xE7, partsync.c 0xE8, friends 0xE9)
+enum { AK_MEMBER = 1, AK_KICKED };  // u8 magic, u8 kind, u8 (member: its player slot; kicked: minutes until it may join)
+#define AK_MEMBER_NS  2000000000ull
+#define AK_NOTICE_NS  1500000000ull
+#define AK_BAN_NS     300000000000ull
+#define AK_RETRY_NS   10000000000ull  // one slot tried again (the Hub's check runs twice a second)
+#define AK_GONE_NS    60000000000ull  // after a kick, that slot left alone: the game keeps the hunter's copy there for
+                                      // 10-20 s (measured), and a new player could take the slot meanwhile
+#define AK_BANS       16
+#define HITSYNC_HELLO 0xE7u           // hitsync.c's Hello: u8 magic, u8 0, u8 slot, u8 on
+
+static pthread_mutex_t ak_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct { uint8_t account[8], mac[6]; uint64_t until; } ak_bans[AK_BANS];
+static struct { uint32_t ip; uint64_t due; } ak_due[MAX_NODES];
+static uint64_t ak_next[4];  // a slot's next try
+
+static bool all_zero(const uint8_t *a, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (a[i]) return false;
+    return true;
+}
+
+// Host: an F_AUX message from that station (before it's relayed): the player slot it says it has.
+static void ak_heard(Link *l, const uint8_t *m, int n) {
+    if (n >= 3 && m[2] < 4 && ((m[0] == AK_MAGIC && m[1] == AK_MEMBER) || (m[0] == HITSYNC_HELLO && m[1] == 0 && n >= 4)))
+        l->game_slot = (uint8_t)(m[2] + 1);
+}
+static bool ak_relayed(const uint8_t *m, int n) { return !(n >= 1 && m[0] == AK_MAGIC); }  // (only for the host)
+
+// Station: the host's notice before it sends us away.
+static void ak_received(const uint8_t *m, int n) {
+    if (n < 3 || m[0] != AK_MAGIC || m[1] != AK_KICKED) return;
+    int lang = config_language();
+    char text[400];
+    snprintf(text, sizeof text,
+             settings_text(lang, UI_TEXT("The host doesn't have a mod you play with: it changes your weapon type, hunting style or moves. You can join this hub again in %d minutes.")),
+             m[2] ? m[2] : 1);
+    overlay_notice_for(settings_text(lang, UI_TEXT("The hub host autokicked you for cheating")), text, 20000);
+    LOG("[ldn] the hub's host autokicked us: its game saw our hunter play something it doesn't have (a mod it lacks)\n");
+}
+
+// Host: seconds this player is still banned for (0: not banned).
+static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac) {
+    uint64_t now = plat_now_ns();
+    uint32_t left = 0;
+    pthread_mutex_lock(&ak_mu);
+    for (int i = 0; i < AK_BANS; i++) {
+        if (ak_bans[i].until <= now) continue;
+        bool same = (!all_zero(account, 8) && !memcmp(account, ak_bans[i].account, 8)) ||
+                    (!all_zero(ak_bans[i].mac, 6) && !memcmp(mac, ak_bans[i].mac, 6));
+        uint32_t s = (uint32_t)((ak_bans[i].until - now + 999999999ull) / 1000000000ull);
+        if (same && s > left) left = s;
+    }
+    pthread_mutex_unlock(&ak_mu);
+    return left;
+}
+
+// Station: the host refused us; with the tag because it autokicked us a moment ago.
+static void ak_refused(const uint8_t *buf, int n) {
+    if (n < 12 || rd32(buf + 4) != AK_REFUSE_TAG) return;
+    uint32_t min = (rd32(buf + 8) + 59) / 60;
+    int lang = config_language();
+    char text[300];
+    snprintf(text, sizeof text, settings_text(lang, UI_TEXT("The host autokicked you from this hub. You can join it again in %d minutes.")),
+             min ? (int)min : 1);
+    overlay_notice(settings_text(lang, UI_TEXT("Could not join the hub.")), text);
+    LOG("[ldn] the host autokicked us a moment ago: we can join its hub again in %u s\n", rd32(buf + 8));
+}
+
+bool ldn_autokick(int slot, int why, const char *name) {
+    if (slot < 0 || slot > 3 || L.state != ST_AP_CREATED) return false;
+    uint64_t now = plat_now_ns();
+    if (now < ak_next[slot]) return false;
+    ak_next[slot] = now + AK_RETRY_NS;
+    const char *what = why == LDN_KICK_CLASS ? "a weapon type" : why == LDN_KICK_STYLE ? "a hunting style" : "weapon actions";
+    int node = -1, claims = 0, unknown = 0, unknown_node = -1;
+    uint32_t ip = 0;
+    uint8_t account[8] = {0}, mac[6] = {0};
+    pthread_mutex_lock(&L.mu);
+    bool ours = !L.ryu && !L.room;  // (our own links: the stations' messages say their slots)
+    for (int i = 1; i < MAX_NODES; i++) {
+        if (!node_at(L.info, i)[NODE_CONNECTED] || (ours && !L.nodes[i].alive)) continue;
+        int gs = ours ? L.nodes[i].game_slot : 0;
+        if (gs == slot + 1) claims++, node = i;
+        else if (!gs) unknown++, unknown_node = i;
+    }
+    if (!claims && unknown == 1) node = unknown_node;
+    bool found = node > 0 && claims <= 1;
+    if (found) {
+        ip = rd32(node_at(L.info, node) + NODE_IP);
+        memcpy(mac, node_at(L.info, node) + NODE_MAC, 6);
+        if (ours) memcpy(account, L.nodes[node].account, 8);
+    }
+    pthread_mutex_unlock(&L.mu);
+    if (!found) {
+        if (claims || unknown)  // (else nobody is left: a hunter's copy the game hasn't taken out yet)
+            LOG("[ldn] autokick: slot %d plays %s this game doesn't have, but which player that is can't be told (%d claim "
+                "the slot, %d say none): not kicked\n", slot, what, claims, unknown);
+        return false;
+    }
+    bool again = false;
+    pthread_mutex_lock(&ak_mu);
+    int free_due = -1, ban = 0;
+    for (int i = 0; i < MAX_NODES; i++) {
+        again |= ak_due[i].ip == ip;
+        if (!ak_due[i].ip && free_due < 0) free_due = i;
+    }
+    if (!again && free_due >= 0) {
+        ak_due[free_due].ip = ip, ak_due[free_due].due = now + AK_NOTICE_NS;
+        for (int i = 1; i < AK_BANS; i++)  // (a free one, else the one that ends first)
+            if (ak_bans[i].until < ak_bans[ban].until) ban = i;
+        memcpy(ak_bans[ban].account, account, 8), memcpy(ak_bans[ban].mac, mac, 6);
+        ak_bans[ban].until = now + AK_BAN_NS;
+    }
+    pthread_mutex_unlock(&ak_mu);
+    if (again || free_due < 0) return again;
+    ak_next[slot] = now + AK_GONE_NS;
+    uint8_t m[3] = {AK_MAGIC, AK_KICKED, (uint8_t)(AK_BAN_NS / 60000000000ull)};
+    if (ours) {
+        pthread_mutex_lock(&L.mu);
+        if (L.nodes[node].alive && L.nodes[node].ip == ip) link_send(&L.nodes[node], F_AUX, m, sizeof m, NULL, 0);
+        pthread_mutex_unlock(&L.mu);
+    }
+    LOG("[ldn] autokick: %.32s (slot %d, %s) plays %s this game doesn't have: sent away, and refused for %llu minutes\n",
+        name && *name ? name : "a hunter", slot, ipstr(ip), what, AK_BAN_NS / 60000000000ull);
+    int lang = config_language();
+    const char *line = why == LDN_KICK_CLASS ? UI_TEXT("Their weapon type isn't in your game.")
+                     : why == LDN_KICK_STYLE ? UI_TEXT("Their hunting style isn't in your game.")
+                                             : UI_TEXT("They used moves your game doesn't have.");
+    char text[300];
+    if (name && *name) snprintf(text, sizeof text, "%.32s: %s", name, settings_text(lang, line));
+    else snprintf(text, sizeof text, "%s", settings_text(lang, line));
+    overlay_notice(settings_text(lang, UI_TEXT("Autokicked a player")), text);
+    return true;
+}
+
+void ldn_autokick_tick(int my_slot) {
+    static uint64_t next_member, next_check;
+    uint64_t now = plat_now_ns();
+    if (L.state == ST_STATION_CONNECTED && !L.ryu && !L.room && my_slot >= 0 && my_slot < 4 && now >= next_member) {
+        next_member = now + AK_MEMBER_NS;
+        uint8_t m[3] = {AK_MAGIC, AK_MEMBER, (uint8_t)my_slot};
+        link_send(&L.up, F_AUX, m, sizeof m, NULL, 0);
+    }
+    bool host = L.state == ST_AP_CREATED;
+    uint32_t go[MAX_NODES];
+    int n = 0;
+    pthread_mutex_lock(&ak_mu);
+    for (int i = 0; i < MAX_NODES; i++)
+        if (ak_due[i].ip && (!host || now >= ak_due[i].due)) {
+            if (host) go[n++] = ak_due[i].ip;
+            ak_due[i].ip = 0;  // (no hub any more: nobody to send away)
+        }
+    pthread_mutex_unlock(&ak_mu);
+    for (int i = 0; i < n; i++) reject_ip(go[i]);
+    if (host && (L.ryu || L.room) && now >= next_check) {  // (crossplay: a banned player who got in goes again)
+        next_check = now + 1000000000ull;
+        static const uint8_t none[8];
+        n = 0;
+        pthread_mutex_lock(&L.mu);
+        for (int i = 1; i < MAX_NODES; i++)
+            if (node_at(L.info, i)[NODE_CONNECTED] && ak_banned(none, node_at(L.info, i) + NODE_MAC))
+                go[n++] = rd32(node_at(L.info, i) + NODE_IP);
+        pthread_mutex_unlock(&L.mu);
+        for (int i = 0; i < n; i++) {
+            LOG("[ldn] autokick: %s was autokicked a moment ago: sent away again\n", ipstr(go[i]));
+            reject_ip(go[i]);
+        }
+    }
 }
 
 // ---- station (joining)
@@ -3602,6 +3931,7 @@ static uint32_t connect_network(const uint8_t *info, const uint8_t *user, uint16
         hclose(s);
         uint32_t r = rd32(buf);
         LOG("[ldn] the host refused (result %#x)\n", r);
+        ak_refused(buf, n);
         return (r & 0x1FF) == 203 ? r : R_CONNECT_REJECTED;  // (an nn::ldn result only)
     }
     int node = buf[0];

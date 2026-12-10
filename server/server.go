@@ -28,7 +28,7 @@
 //   - PRESENCE: friends (see presence). An install's identity is a random 32-byte secret it keeps; its friend code
 //     is the first 10 bytes of SHA-256("MHGURecomp friend:" + secret). The server stores neither for long: only who
 //     was online in the last presenceTTL, with their friend codes and what they were doing. A player's state is told
-//     only to the players it lists that list it back.
+//     only to the players it lists that list it back, and not at all while it appears offline (stateHidden).
 //
 // Requests may carry more than this server reads: bytes after the fields it knows are ignored, so a newer game can
 // add some without a new server (and loses nothing with this one but what it added).
@@ -104,7 +104,9 @@ const (
 	stateOnline  = 0                // in the game
 	stateHosting = 1                // hosting a hub (code: its session code, or zeros)
 	stateInHub   = 2                // in someone's hub (code: that hub's, when known); a state the server doesn't
-	// know is passed on as it came (a newer game's: older games show it as online)
+	// know is passed on as it came (a newer game's: older games show it as online): 3 Do Not Disturb, and 0x80 and up
+	// a hub invite (for the games to read)
+	stateHidden   = 4  // appearing offline (ini FriendStatus Offline): left out of the other players' answers
 	nameMax       = 32 // bytes of a name in PRESENCE (UTF-8: the hunter name the player goes by)
 	maxRequests   = 8  // friend requests in one answer (the newest)
 	friendSalt    = "MHGURecomp friend:"
@@ -1072,7 +1074,7 @@ func (s *Server) presence(c *net.TCPConn, body []byte) {
 			gone = append(gone, f[:]...)
 			continue
 		}
-		if !o.friends[id] {
+		if !o.friends[id] || o.state == stateHidden { // (appearing offline: as if it weren't online)
 			continue
 		}
 		out = append(out, f[:]...)

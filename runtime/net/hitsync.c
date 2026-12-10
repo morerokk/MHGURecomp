@@ -53,6 +53,12 @@
 //     network delay after the hunter, the report arrives about one delay after the hit); after PAIR_MIN pairs, reports
 //     adding up to more than PAIR_RATIO times the copy's hits in those pairs (a damage cheat counted only on the
 //     hunter's own game). Unpaired hits (lag) don't count either way, and pairs where the copy did more pull it down.
+// Autokick ([Multiplayer] AutokickCheaters, default Off): in a hub this game hosts (whoever posted the quest), the checks
+// run with lag compensation off too, and a weapon class, a style or weapon actions this game has nothing for
+// (TRUST_KICK: never the damage, which real lag can trip, nor an unknown weapon piece) send that hunter away from the
+// hub (ldn.c ldn_autokick: a notice to that player, the link cut, a 5-minute ban). Outside a quest (the Hub) the
+// copies' weapon class and style are checked twice a second, for that alone. Only a copy this game has is
+// judged: a hunter in a quest the host isn't in is judged once back in the Hub (class and style only).
 //
 // Debug: MHGU_LOG_HITSYNC=1 logs each report and copy's hit and adds up per hunter what a report said against what the
 // hunter's copy did on the owner (how much the original game would have lost or added). MHGU_HITSYNC_DIFF=1 instead
@@ -153,6 +159,10 @@ static bool g_log;
 
 static bool sane(uint32_t a) { return a >= 0x08000000u && a < 0xF0000000u && !(a & 3); }
 static bool active(void) { return config_live_lag_compensation() && ldn_net_up(); }
+// [Multiplayer] AutokickCheaters in a hub we host: the trust checks' sure signs of a mod we lack send that hunter away
+// (ldn_autokick), with lag compensation on or off.
+static bool autokicking(void) { return config_live_autokick() && ldn_hosting(); }
+static bool judging(void) { return ldn_net_up() && (config_live_lag_compensation() || autokicking()); }
 
 // A message to every other game: the link's F_AUX, or in crossplay a UDP broadcast on UDP_PORT (as the plugin sends).
 static void hs_send(const void *m, uint32_t len) {
@@ -214,6 +224,7 @@ static bool large(uint32_t en, uint32_t *info) {
 #define REC_CLASS     0x4d4u      // u8 weapon class (15: a Prowler)
 #define REC_STYLE     0x4d9u      // u8 hunting style (0 Guild .. 5 Valor in the original game)
 #define REC_WEAPON    0x18u       // the weapon piece: u16 kind (& 0x1f) at +4, u16 id at +6
+#define PL_NAME       0x514u      // (in the record) the hunter's name, 32 bytes
 #define CLASS_PALICO  15u
 #define KIND_WEAPON_FIRST 7u
 #define KIND_WEAPON_LAST  21u
@@ -228,7 +239,10 @@ static bool large(uint32_t en, uint32_t *info) {
 #define PAIR_NS       1500000000ull
 #define PAIR_MIN      20
 #define PAIR_RATIO_X10 13         // 1.3
-enum { TRUST_WEAPON = 1, TRUST_STYLE = 2, TRUST_MOVES = 4, TRUST_DAMAGE = 8 };
+enum { TRUST_WEAPON = 1, TRUST_STYLE = 2, TRUST_MOVES = 4, TRUST_DAMAGE = 8, TRUST_CLASS = 16 };
+// What an autokick acts on: only the signs nothing but a mod gives. Not the damage check (real lag can trip it) nor an
+// unknown weapon piece (id 0 can also be the game taking a weapon off).
+#define TRUST_KICK (TRUST_CLASS | TRUST_STYLE | TRUST_MOVES)
 
 uint32_t equipcheck_panel_class(uint32_t rec);  // (equipcheck.c) the class a Great Sword stands in for
 bool equipcheck_class_known(uint32_t cls);
@@ -264,6 +278,15 @@ static void trust_sync(int slot, uint32_t pl) {
     }
 }
 
+// Autokick: that slot's hunter (its copy pl) sent away from our hub, for a TRUST_KICK reason.
+static void kick(int slot, int why, uint32_t pl) {
+    if (!(why & TRUST_KICK) || !autokicking()) return;
+    char name[33] = "";
+    uint32_t rec = sane(pl) ? LD32(pl + PL_INFO) : 0;
+    if (sane(rec)) memcpy(name, G2H(rec + PL_NAME), 32);
+    ldn_autokick(slot, why & TRUST_CLASS ? LDN_KICK_CLASS : why & TRUST_STYLE ? LDN_KICK_STYLE : LDN_KICK_MOVES, name);
+}
+
 static void distrust(int slot, int why, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void distrust(int slot, int why, const char *fmt, ...) {
     if (g_distrust[slot] & why) return;
@@ -275,7 +298,8 @@ static void distrust(int slot, int why, const char *fmt, ...) {
     bool first = !g_distrust[slot];
     g_distrust[slot] |= (uint8_t)why;
     LOG("[hitsync] slot %d: %s%s\n", slot, what,
-        first ? ": its hit reports aren't used for the rest of this quest (its copy's hits count, as in the original game)" : "");
+        first && active() ? ": its hit reports aren't used for the rest of this quest (its copy's hits count, as in the original game)" : "");
+    kick(slot, why, g_slot_pl[slot]);
 }
 
 // -- gear
@@ -307,12 +331,44 @@ static void check_gear(Cpu *c, int slot, uint32_t pl) {
     if (!sane(rec)) return;
     uint32_t cls = equipcheck_panel_class(rec);
     if (cls == CLASS_PALICO) return;
-    if (!equipcheck_class_known(cls)) { distrust(slot, TRUST_WEAPON, "weapon class %u isn't in this game", cls); return; }
+    if (!equipcheck_class_known(cls)) { distrust(slot, TRUST_CLASS, "weapon class %u isn't in this game", cls); return; }
     uint32_t w = rec + REC_WEAPON, kind = LD16(w + 4u) & 0x1fu, id = LD16(w + 6u);
     if (kind >= KIND_WEAPON_FIRST && kind <= KIND_WEAPON_LAST && (!id || !piece_known(c, kind, id)))  // (0: the game took it off)
         distrust(slot, TRUST_WEAPON, "its weapon (kind %u, id %u) isn't in this game", kind, id);
     uint32_t style = LD8(rec + REC_STYLE);
     if (!style_known(cls, style)) distrust(slot, TRUST_STYLE, "hunting style %u of weapon class %u isn't in this game", style, cls);
+}
+
+// Outside a quest (the Hub): only for an autokick, the weapon type and style its copy shows (no trust state there).
+// From hitsync_tick (the Hub's copies get no netPlAction).
+static void check_gear_town(int slot, uint32_t pl) {
+    uint32_t rec = LD32(pl + PL_INFO);
+    if (!sane(rec)) return;
+    uint32_t cls = equipcheck_panel_class(rec), style = LD8(rec + REC_STYLE);
+    if (cls == CLASS_PALICO) return;
+    int why = !equipcheck_class_known(cls) ? TRUST_CLASS : !style_known(cls, style) ? TRUST_STYLE : 0;
+    if (!why) return;
+    static uint64_t said[4];  // (twice a second: the log once in a while)
+    uint64_t now = plat_now_ns();
+    if (!said[slot] || now - said[slot] > 10000000000ull) {
+        said[slot] = now;
+        LOG("[hitsync] slot %d in town: %s %u isn't in this game\n", slot, why == TRUST_CLASS ? "weapon class" : "hunting style",
+            why == TRUST_CLASS ? cls : style);
+    }
+    kick(slot, why, pl);
+}
+
+static void town_tick(void) {
+    static uint64_t next;
+    uint64_t now = plat_now_ns();
+    if (now < next) return;
+    next = now + 500000000ull;
+    uint32_t sp = LD32(G_SPLAYER);
+    int me = local_slot();
+    for (int s = 0; sane(sp) && me >= 0 && s < 4; s++) {
+        uint32_t pl = LD32(sp + 0x1c + 4u * (uint32_t)s);
+        if (s != me && sane(pl)) check_gear_town(s, pl);
+    }
 }
 
 // -- actions: the weapon's action switch, as this game's code has it
@@ -421,7 +477,7 @@ static void pend_check(int slot, uint64_t now, bool replaced) {
 
 static void pl_action(Cpu *c) {
     uint32_t pl = c->r[1];
-    int slot = active() && quest_no() ? slot_of(pl) : -1;
+    int slot = judging() && quest_no() ? slot_of(pl) : -1;
     if (slot >= 0 && slot != local_slot()) pend_check(slot, plat_now_ns(), true);  // (before the new action replaces it)
     fnhook_call_next(c, FN_PL_ACTION);
     if (slot < 0 || slot == local_slot()) return;
@@ -729,7 +785,9 @@ void hitsync_tick(void) {
     } else if (me < 0) {
         was = false;
     }
-    if (on) trust_tick();
+    if (judging()) trust_tick();
+    if (autokicking() && ldn_net_up() && !quest_no()) town_tick();
+    ldn_autokick_tick(me);
     if (g_log && now - last_log >= 10000000000ull) {
         last_log = now;
         for (int i = 0; i < 4; i++)

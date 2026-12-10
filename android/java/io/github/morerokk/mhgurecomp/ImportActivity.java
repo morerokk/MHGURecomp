@@ -45,10 +45,10 @@ import java.util.Locale;
 import java.util.Map;
 
 public class ImportActivity extends Activity {
-    public static final int GAME = 1, SAVE = 2, EXPORT = 3, FOLDER = 4, MOD_ZIP = 5, MOD_FOLDER = 6, GAME_FOLDER = 7, FILES_FOLDER = 8, FILES_BACK = 9;
+    public static final int GAME = 1, SAVE = 2, EXPORT = 3, FOLDER = 4, MOD_ZIP = 5, MOD_FOLDER = 6, GAME_FOLDER = 7, FILES_FOLDER = 8, FILES_BACK = 9, DRIVERS = 13;
     public static final int RUNNING = 0, DONE = 1, CANCELLED = 2, FAILED = 3;
     static final long SAVE_SIZE = 0x4eb8bcL;  // (a save's system file: runtime/services/bonus.c)
-    static final int PICK = 1, ALL_FILES = 2;
+    static final int PICK = 1, ALL_FILES = 2, PICK_DRIVER = 3;
 
     private static volatile int state = CANCELLED;
     private static int mode;
@@ -85,6 +85,7 @@ public class ImportActivity extends Activity {
         super.onCreate(saved);
         if (saved != null) { end(CANCELLED); return; }  // (made again by the system: its dialogs are gone)
         picked = "";
+        if (mode == DRIVERS) { driversDialog(); return; }
         String text = mode == GAME
             ? "Pick the folder that holds your dump's exefs and romfs folders (for example in Download). "
               + "They are copied into the app, replacing the game files it has. This takes a few minutes."
@@ -165,6 +166,11 @@ public class ImportActivity extends Activity {
             else fail("Without \"All files access\" the app can't use that folder, so " + (mode == FOLDER ? "the save stays where it was." : "nothing was changed."));
             return;
         }
+        if (request == PICK_DRIVER) {
+            if (result != RESULT_OK || data == null) { end(CANCELLED); return; }
+            driverZipPicked(data.getData());
+            return;
+        }
         if (request != PICK) return;
         if (result != RESULT_OK || data == null) { end(CANCELLED); return; }
         if (mode == FOLDER || mode == GAME_FOLDER || mode == FILES_FOLDER) { folderPicked(data.getData()); return; }
@@ -223,6 +229,20 @@ public class ImportActivity extends Activity {
         if (closes && mode <= SAVE) text += " The app closes now: start it again to play.";
         dialog().setTitle(title()).setMessage(text)
             .setPositiveButton("OK", on(DONE)).show();
+    }
+
+    // Starts the app again: RestartActivity lives in its own process, so it outlives this one: it ends this process,
+    // then starts the app (an alarm is left to Android's timing, which can be seconds).
+    private void restartApp() {
+        try {
+            Intent i = new Intent(this, RestartActivity.class);
+            i.putExtra("pid", android.os.Process.myPid());
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            startActivity(i);
+        } catch (Exception e) {
+            finishAffinity();
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
     }
 
     private void end(int how) {
@@ -1022,4 +1042,138 @@ public class ImportActivity extends Activity {
     }
 
     private static String gb(long n) { return String.format(Locale.ROOT, "%.1f GB", n / 1e9); }
+
+    // The Vulkan driver screen (mode DRIVERS, the settings' Android tab): the system driver or one of the folders in
+    // <the app's folder>/drivers, and importing a driver from a .zip. The choice is written to env.txt (MHGU_VK_DRIVER),
+    // which runtime/nvn/vulkan/vk_driver.c reads at the next start; the app then restarts (RestartActivity).
+    private File driversDir() {
+        File d = new File(new File(dest), "drivers");
+        if (!d.isDirectory()) d.mkdirs();
+        return d;
+    }
+
+    private File driverFile() { return new File(dest, "vulkan_driver.txt"); }
+
+    private String currentDriverPath() {
+        String p = MHGUActivity.readDriverChoice(new File(dest));
+        return p;
+    }
+
+    private static String firstSo(File dir) {
+        File[] f = dir.listFiles();
+        if (f == null) return null;
+        for (File x : f) if (x.isFile() && x.getName().endsWith(".so")) return x.getAbsolutePath();
+        return null;
+    }
+
+    private List<File> driverDirs() {
+        List<File> out = new ArrayList<>();
+        File[] f = driversDir().listFiles();
+        if (f != null) for (File x : f) if (x.isDirectory() && firstSo(x) != null) out.add(x);
+        java.util.Collections.sort(out, new java.util.Comparator<File>() {
+            @Override public int compare(File a, File b) { return a.getName().compareToIgnoreCase(b.getName()); }
+        });
+        return out;
+    }
+
+    private void writeDriver(String path) {
+        MHGUActivity.writeDriverChoice(new File(dest), path == null ? "" : path);
+        if (path == null || path.isEmpty()) driverFile().delete();  // (no stale fallback over the system choice)
+    }
+
+    private void driversDialog() {
+        final List<File> dirs = driverDirs();
+        final String current = currentDriverPath();
+        final String[] items = new String[dirs.size() + 2];
+        items[0] = "System driver (default)";
+        int checked = 0;
+        for (int i = 0; i < dirs.size(); i++) {
+            items[i + 1] = dirs.get(i).getName();
+            String so = firstSo(dirs.get(i));
+            // (the choice may point at the internal copy: same folder name, other parent)
+            if (so != null && !current.isEmpty() && new File(current).getParentFile() != null
+                && new File(current).getParentFile().getName().equals(dirs.get(i).getName())) checked = i + 1;
+        }
+        items[items.length - 1] = "Import driver (.zip)...";
+        AlertDialog d = dialog().setTitle("Vulkan driver")
+            .setSingleChoiceItems(items, checked, new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dialog, int which) {
+                    if (which == items.length - 1) { dialog.dismiss(); pickDriverZip(); return; }
+                    try {
+                        writeDriver(which == 0 ? "" : firstSo(dirs.get(which - 1)));
+                        dialog.dismiss();
+                        dialog().setTitle("Vulkan driver").setMessage("The driver is set. The app restarts now to use it.")
+                            .setCancelable(false).setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d2, int w2) { restartApp(); }
+                            }).show();
+                    } catch (Exception e) {
+                        dialog.dismiss();
+                        fail("Can't save the choice: " + e.getMessage());
+                    }
+                }
+            })
+            .setNegativeButton("Cancel", on(CANCELLED))
+            .create();
+        d.show();
+    }
+
+    private void pickDriverZip() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/octet-stream"});
+        try {
+            startActivityForResult(i, PICK_DRIVER);
+        } catch (Exception e) {
+            fail("No file picker: " + e.getMessage());
+        }
+    }
+
+    private void driverZipPicked(final Uri src) {
+        progress = dialog().setTitle("Vulkan driver").setMessage("Unpacking the driver...").setNegativeButton("Stop", null).show();
+        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { stop = true; }
+        });
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String error = null, so = null;
+                try {
+                    String name = safeName(displayName(src).replaceAll("(?i)\\.zip$", ""));
+                    if (name.isEmpty()) name = "driver";
+                    File dir = new File(driversDir(), name);
+                    File part = new File(driversDir(), ".import.part");
+                    delete(part);
+                    part.mkdirs();
+                    long total = 0;
+                    byte[] buf = new byte[1 << 16];
+                    try (ZipInputStream z = new ZipInputStream(getContentResolver().openInputStream(src))) {
+                        for (ZipEntry e; (e = z.getNextEntry()) != null; ) {
+                            if (stop) throw new IOException("stopped");
+                            String n = clean(e.getName());
+                            if (e.isDirectory() || n == null) continue;
+                            File out = new File(part, n);
+                            copy(z, out, buf);
+                            total += out.length();
+                            if (total > (512L << 20)) throw new IOException("the zip is larger than 512 MB");
+                        }
+                    }
+                    if (firstSo(part) == null) throw new IOException("there is no .so file in the zip");
+                    delete(dir);
+                    if (!part.renameTo(dir)) throw new IOException("can't move the driver into " + driversDir());
+                    so = firstSo(dir);
+                } catch (Exception e) {
+                    error = stop ? "stopped" : "The driver could not be unpacked: " + e.getMessage();
+                }
+                final String err = error, path = so;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        progress.dismiss();
+                        if (err != null) { fail(err); return; }
+                        writeDriver(path);
+                        done("The driver is in and set. The app closes: start it again to use it.");
+                    }
+                });
+            }
+        }, "driver-import").start();
+    }
 }

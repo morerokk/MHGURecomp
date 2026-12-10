@@ -383,6 +383,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(fix_kerning);
     SAME(fix_walk_cycle);
     SAME(bold_text);
+    SAME(compat_mode);
     SAME(hdr);
     SAME(hdr_peak);
     SAME(hdr_game);
@@ -406,11 +407,17 @@ bool equal(const Config &a, const Config &b) {
     SAME(face_buttons);
     SAME(stick_deadzone[0]);
     SAME(stick_deadzone[1]);
+    SAME(camera_key_speed);
     SAME(kbm_prompts);
     SAME(ldn_port);
     SAME(sync_small_monsters);
     SAME(lag_compensation);
     SAME(ldn_direct);
+    SAME(ldn_autokick);
+    SAME(ldn_friend_requests);
+    SAME(ldn_friend_online_notices);
+    SAME(ldn_friend_hub_notices);
+    SAME(ldn_friend_status);
     SAME(ldn_ryu_serve);
     SAME(ldn_ryu_serve_port);
     SAME(ldn_room_serve);
@@ -881,31 +888,42 @@ std::string my_hub_code() {
     return raw;
 }
 // A friend's row; after removing one the focus goes to the Remove friends row given (the removed row is gone). A friend
-// in the hub you're in has nothing to join.
-void friend_row(std::vector<Row> &rows, const LdnFriend &f, const char *remove_row, const std::string &my_hub) {
+// in the hub you're in has nothing to join. Confirm joins a friend's hub; while you host one (invite: ldn_can_invite),
+// it invites a friend online who has no hub to join to yours.
+void friend_row(std::vector<Row> &rows, const LdnFriend &f, const char *remove_row, const std::string &my_hub,
+                bool invite = false) {
     Row r;
     r.id = std::string("friend.") + f.code;
     r.title = f.name;
     bool here = f.hub[0] && !SDL_strcasecmp(f.hub, my_hub.c_str());
     bool hub = f.hub[0] && !here;
+    invite = invite && !hub && !here && f.mutual && f.state != LDN_FRIEND_OFFLINE && f.state != LDN_FRIEND_UNKNOWN;
     switch (f.state) {
-    case LDN_FRIEND_ONLINE: r.value = tr("Online"); break;
-    case LDN_FRIEND_HOSTING: r.value = hub ? tr("Hosting a hub (Confirm joins)") : tr("Hosting a hub"); break;
+    case LDN_FRIEND_ONLINE: r.value = invite ? tr("Online (Confirm invites)") : tr("Online"); break;
+    case LDN_FRIEND_BUSY: r.value = invite ? tr("Do not disturb (Confirm invites)") : tr("Do not disturb"); break;
+    case LDN_FRIEND_HOSTING:
+        r.value = f.invites_us && hub ? tr("Invites you (Confirm joins)")
+                : hub                 ? tr("Hosting a hub (Confirm joins)")
+                                      : tr("Hosting a hub");
+        break;
     case LDN_FRIEND_IN_HUB: r.value = hub ? tr("In a hub (Confirm joins)") : tr("In a hub"); break;
     case LDN_FRIEND_OFFLINE: r.value = tr("Offline"); break;
     default: r.value = "..."; break;
     }
     if (here) r.value = tr("In your hub");
+    if (invite && f.invited) r.value = tr("Invited to your hub");
     if (removing) r.value = tr("Confirm removes");
     r.help = f.code;
     std::string fc = f.code, hc = f.hub, after = remove_row;
-    r.enabled = removing || hub;
-    r.activate = [fc, hc, after]() {
+    r.enabled = removing || hub || invite;
+    r.activate = [fc, hc, after, invite]() {
         if (removing) {
             ldn_friend_remove(fc.c_str());
             focus(after);
         } else if (!hc.empty())
             ldn_join_code(hc.c_str(), nullptr);
+        else if (invite)
+            ldn_friend_invite(fc.c_str());
     };
     rows.push_back(std::move(r));
 }
@@ -965,6 +983,10 @@ void friends_rows(std::vector<Row> &rows) {
     rows.push_back(std::move(j));
 
     header(rows, "friends.header", tr("Friends"));
+    add_choice(rows, "friend.status", "Your status", s.draft.ldn_friend_status,
+               {tr("Online"), tr("Do not disturb"), tr("Appear offline")}, [](int v) { s.draft.ldn_friend_status = v; },
+               ini("FriendStatus"));
+    rows.back().help = tr("What your friends see of you. Online: what you're doing, and they can join your hub. Do not disturb: you show as online, but friends can't join your hub from their Friends tab or Discord, and no friend notices pop up for you. Appear offline: you look offline to your friends while you still see them.");
     add_bool(rows, "friend.requests", "Friend requests", &s.draft.ldn_friend_requests, ini("FriendRequests"));
     rows.back().help = tr("Players can send you friend requests, and the other hunters in your hub see your friend code to add you. A request you reject stays rejected until the game restarts, unless you add that player yourself. Off: no requests, and your code isn't shared in hubs; you can still add friends by their code.");
     add_bool(rows, "friend.online", "Friend online notices", &s.draft.ldn_friend_online_notices, ini("FriendOnlineNotices"));
@@ -1043,11 +1065,12 @@ void friends_rows(std::vector<Row> &rows) {
     }
     int shown = 0, offline = 0;
     std::string my_hub = my_hub_code();
+    bool invite = ldn_can_invite();
     for (int i = 0; i < n; i++) {
         if (list[i].state == LDN_FRIEND_OFFLINE)
             offline++;
         else
-            friend_row(rows, list[i], "friend.remove", my_hub), shown++;
+            friend_row(rows, list[i], "friend.remove", my_hub, invite), shown++;
     }
     if (!shown && n) {
         Row none;
@@ -2168,6 +2191,7 @@ void reset_section() {
         c.fix_kerning = f.fix_kerning;
         c.fix_walk_cycle = f.fix_walk_cycle;
         c.bold_text = f.bold_text;
+        c.compat_mode = f.compat_mode;
         c.hdr = f.hdr;
         c.hdr_peak = f.hdr_peak;
         c.hdr_game = f.hdr_game;
@@ -2197,6 +2221,7 @@ void reset_section() {
         c.face_buttons = f.face_buttons;
         c.stick_deadzone[0] = f.stick_deadzone[0];
         c.stick_deadzone[1] = f.stick_deadzone[1];
+        c.camera_key_speed = f.camera_key_speed;
         SDL_strlcpy(c.controller, f.controller, sizeof c.controller);
         c.background_input = f.background_input;
         c.kbm_prompts = f.kbm_prompts;
@@ -2221,6 +2246,7 @@ void reset_section() {
         SDL_strlcpy(c.ldn_server, f.ldn_server, sizeof c.ldn_server);
         SDL_strlcpy(c.ldn_key, f.ldn_key, sizeof c.ldn_key);
         c.ldn_direct = f.ldn_direct;
+        c.ldn_autokick = f.ldn_autokick;
         c.ldn_ryu_serve = f.ldn_ryu_serve;
         c.ldn_ryu_serve_port = f.ldn_ryu_serve_port;
         c.ldn_room_serve = f.ldn_room_serve;
@@ -2237,6 +2263,7 @@ void reset_section() {
         c.ldn_friend_requests = f.ldn_friend_requests;
         c.ldn_friend_online_notices = f.ldn_friend_online_notices;
         c.ldn_friend_hub_notices = f.ldn_friend_hub_notices;
+        c.ldn_friend_status = f.ldn_friend_status;
         break;
     case MISC_PAGE:
         c.sync_small_monsters = f.sync_small_monsters;
@@ -2782,6 +2809,7 @@ std::vector<Row> main_rows() {
         add_bool(r, "walkcycle", "Smooth walk cycle", &c.fix_walk_cycle, ini("FixWalkCycle"));
         r.back().help = tr("Evens out the lurch forward the village walk makes once every stride. Takes effect after a restart.");
         add_bool(r, "boldtext", "Bold text", &c.bold_text, ini("BoldText"));
+        add_bool(r, "compat", "Compatibility mode", &c.compat_mode, ini("CompatibilityMode"));
         add_bool(r, "fsr", "FSR", &c.fsr, ini("FSR"));
         if (c.hdr) {  // (FSR's input stays 8-bit: with HDR it is off, config.c)
             r.back().enabled = false;
@@ -2835,6 +2863,8 @@ std::vector<Row> main_rows() {
                (int)hi("LeftStickDeadzone"), 1, ini("LeftStickDeadzone"));
         number(r, "stick.right", "Right stick dead zone (%)", &c.stick_deadzone[1], (int)lo("RightStickDeadzone"),
                (int)hi("RightStickDeadzone"), 1, ini("RightStickDeadzone"));
+        number(r, "camera.keys", "Camera key speed (degrees/s)", &c.camera_key_speed, (int)lo("CameraKeySpeed"),
+               (int)hi("CameraKeySpeed"), 5, ini("CameraKeySpeed"));
         add_bool(r, "background", "Background input", &c.background_input, ini("BackgroundInput"));
         add_bool(r, "kbm.prompts", "Keyboard button prompts", &c.kbm_prompts, ini("KeyboardPrompts"));
         add_choice(r, "combo", "Combo input window", c.combo_window, {tr("Lenient"), tr("Strict")},
@@ -2867,6 +2897,7 @@ std::vector<Row> main_rows() {
         hub_check(r);
         add_bool(r, "direct", "Direct connections", &c.ldn_direct, ini("Direct"));
         r.back().help = tr("In an internet hub, your game and the host's send their packets straight to each other when both routers let them, for a lower ping; else through the hub server. The other player's game then sees your IP address. Off: always through the hub server.");
+        add_bool(r, "autokick", "Autokick Cheaters (Experimental)", &c.ldn_autokick, ini("AutokickCheaters"));
         // (all of them take effect at the next start: config.c marks them restart)
         header(r, "crossplay.header", tr("Emulator Crossplay"));
         add_bool(r, "ryu.serve", "Host for Ryujinx players", &c.ldn_ryu_serve, ini("RyuServe"));
@@ -3105,6 +3136,13 @@ std::vector<Row> main_rows() {
         r.back().help = tr("Adds a mod from a .zip file anywhere on this device. The app checks the zip's layout and offers to fix it if the game couldn't find the mod's files. Close and reopen the app to load it.");
         action(r, "import.mod.folder", tr("Import mod (folder)"), []() { ui_request_import(6); });
         r.back().help = tr("Adds a mod from a folder anywhere on this device. The app checks the folder's layout and offers to fix it if the game couldn't find the mod's files. Close and reopen the app to load it.");
+        action(r, "driver", tr("Vulkan driver"), []() { ui_request_import(13); });
+        {
+            char label[256];
+            android_driver_label(label, sizeof label);
+            r.back().value = *label ? label : tr("System driver (default)");
+        }
+        r.back().help = tr("Which Vulkan driver the game runs on: this device's own, or one you imported (a Mesa Turnip build, for example) into the app's drivers folder. The screen lists the drivers it finds and takes a .zip. The app restarts to use the new one. Only a driver built for this device's GPU works; a driver that cannot be opened is logged and the game starts on the system one.");
         action(r, "import.game", tr("Import game files"), []() { ui_request_import(1); });
         r.back().help = tr("Copies the exefs and romfs folders into the app from any folder on this device, replacing the game files it has, and uses them from now on. The app closes afterwards.");
 #ifdef MHGU_DUAL_SCREEN

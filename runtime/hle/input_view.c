@@ -454,6 +454,11 @@ bool input_view_menu_cancel(bool pad_b) {
     if (!g_on || !g_menus) return pad_b;
     return ((g_snap.hold[g_var] | g_snap.pulse[g_var]) >> ACT_MENU_CANCEL) & 1;
 }
+// CameraLeft / Right / Up / Down as held now (mousecam.c turns the hunt camera by them)
+unsigned input_view_camera_keys(void) {
+    if (!g_on) return 0;
+    return (unsigned)((g_snap.hold[g_var] | g_snap.pulse[g_var]) >> ACT_CAM_LEFT) & 0xfu;
+}
 static void tr_mb2(Cpu *c) {
     if (g_on) {  // (once a frame: the menu word the town's actions give, for town_pad)
         g_town_mw_prev = g_town_mw;
