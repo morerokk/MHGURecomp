@@ -1219,6 +1219,10 @@ static void to_device(const float *sink, float *out, uint32_t n, int channels) {
     }
 }
 
+// SDL_InitSubSystem(SDL_INIT_AUDIO), on macOS with 256-frame device periods instead of SDL's 1024 at 48 kHz: SDL's
+// CoreAudio queue holds 3 of those (64 ms) and the renderer keeps 2 more queued ahead of it (pacing), about 105 ms in
+// all, on top of the device's own (~150 ms more for AirPods). At 256 it is about 50 ms. SDL_AUDIO_DEVICE_SAMPLE_FRAMES
+// in the environment still wins (a hint set at normal priority yields to it).
 static int output_channels(void) { return config_audio_output() == AUDIO_OUT_51 ? 6 : 2; }
 static void apply_gain(SDL_AudioStream *st);
 
@@ -1226,7 +1230,14 @@ static void apply_gain(SDL_AudioStream *st);
 // twice what WASAPI gives on a PC, and every buffer along the way is sized from the period (renderer_tick's queue
 // target, SDL's two periods mixed ahead, AAudio's two periods): ~60 ms more delay than on a PC. 480 frames (10 ms)
 // as on a PC; the environment's SDL_AUDIO_DEVICE_SAMPLE_FRAMES (env.txt) still wins, e.g. 960 for the old size.
+// macOS: 256-frame device periods instead of SDL's 1024 at 48 kHz: SDL's CoreAudio queue holds 3 of those (64 ms) and
+// the renderer keeps 2 more queued ahead of it (pacing), about 105 ms in all, on top of the device's own (~150 ms more
+// for AirPods). At 256 it is about 50 ms. SDL_AUDIO_DEVICE_SAMPLE_FRAMES in the environment still wins (a hint set at
+// normal priority yields to it).
 static bool audio_start(void) {
+#ifdef SDL_PLATFORM_MACOS
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
+#endif
 #ifdef __ANDROID__
     // (libc's getenv: env.txt's setenv may come after SDL took its own copy of the environment)
     const char *e = getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES");
