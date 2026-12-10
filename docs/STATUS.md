@@ -1567,6 +1567,15 @@ weapon type names are tables in presence.c (the game draws map names as pictures
 Tested on Windows (2026-10-31, test save, Discord running): town (Wycademy = town type 6), quest 404 (Volvidon, camp
 then Area 1 while walking), quest 521 (all large monsters: the large monster list), both settings toggled in the menu.
 Not tested yet: online hubs and the party size, Linux, the Hub / Pub / other villages' names in game.
+Monster names since 2026-12-10: the game's own 0x75bda4 (monsterName entry = registry index; the old table walk
+through 0x182e7f8 named Valstrax "Rathalos" and most monsters added late in the registry wrongly), then the English
+GMD, or the game's loaded monsterName for an entry a mod named (MHGU Definitive Edition replaces 0x75bda4 and names
+its monsters in the loaded text: Gogmazios was left out). Stage: the game's quest info fill 0x814898 called into a
+buffer on the guest stack once per quest; its +0xf8 entry differs from the stage table 0x1834f74 when a mod runs its
+own map on a GU stage (DE: Battlequarters on the Fortress...), and that entry's loaded questMessage text is shown
+(DE's own short names, "S. Hollow"). Tested with DE 4.0.0 (scratch-drp/run.sh, quickhunt): quest 738 "Hunting
+Purple Gypceros | S. Hollow", 1023 Stygian Zinogre on the Volcanic Hollow; 404 without mods as before. The G-rank
+Hub quests of the report (11401 Sky Render, 11492 Act of Gog) not run: Hub quests can't be quickhunted.
 Images are art assets of the Discord application (uploaded in its Developer Portal, used by key): "logo" as
 the large image, a pixel-art icon per weapon type as the small one (presence.c g_weapon_icons; a fan-made sprite
 sheet, used with permission). Next: map pictures as the large image in quests.
