@@ -55,7 +55,7 @@ Ryujinx and Ryubing have made this irritatingly difficult, since you cannot conf
 
 **The Ryujinx players have to follow these steps:**
 
-- Open `%AppData%/Roaming/Ryujinx/config.json`
+- Open `%Appdata%\Ryujinx\Config.json`
 - Find the `"ldn_server": ""` entry
 - Change it to `"ldn_server": "xxx.xxx.xxx.xxx:30456"`
 - Search Hubs ingame, you should be able to find the recomp player's hub and join it

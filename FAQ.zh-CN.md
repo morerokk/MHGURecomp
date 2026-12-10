@@ -57,7 +57,7 @@ Ryujinx 和 Ryubing 把这件事弄得非常麻烦：界面里无法设置 LDN �
 
 **Ryujinx 玩家需要按以下步骤操作：**
 
-- 打开 `%AppData%/Roaming/Ryujinx/config.json`
+- 打开 `%Appdata%\Ryujinx\Config.json`
 - 找到 `"ldn_server": ""` 这一项
 - 把它改成 `"ldn_server": "xxx.xxx.xxx.xxx:30456"`
 - 在游戏中搜索集会所，应该就能找到 recomp 玩家的集会所并加入

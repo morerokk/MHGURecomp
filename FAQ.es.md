@@ -70,7 +70,7 @@ que ponerlo en el archivo config.json.
 
 **Los jugadores de Ryujinx tienen que seguir estos pasos:**
 
-- Abre `%AppData%/Roaming/Ryujinx/config.json`
+- Abre `%Appdata%\Ryujinx\Config.json`
 - Busca la entrada `"ldn_server": ""`
 - Cámbiala a `"ldn_server": "xxx.xxx.xxx.xxx:30456"`
 - Busca salas en el juego: deberías poder encontrar la sala del jugador de la recomp y unirte

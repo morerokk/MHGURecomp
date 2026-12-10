@@ -57,7 +57,7 @@ Ryujinx와 Ryubing은 이걸 짜증 날 만큼 어렵게 만들어 놨습니다.
 
 **Ryujinx 플레이어는 다음 단계를 따라야 합니다.**
 
-- `%AppData%/Roaming/Ryujinx/config.json`을 여세요
+- `%Appdata%\Ryujinx\Config.json`을 여세요
 - `"ldn_server": ""` 항목을 찾으세요
 - 이를 `"ldn_server": "xxx.xxx.xxx.xxx:30456"`으로 바꾸세요
 - 게임 안에서 집회소를 검색하면 리컴프 플레이어의 집회소를 찾아 들어갈 수 있습니다
