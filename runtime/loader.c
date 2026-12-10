@@ -8,6 +8,7 @@
 
 Module g_modules[MAX_MODULES];
 int g_nmodules, g_nexefs;
+uint32_t g_plugin_base = PLUGIN_BASE;
 
 enum { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
        DT_INIT = 12, DT_FINI = 13, DT_REL = 17, DT_RELSZ = 18, DT_PLTREL = 20, DT_JMPREL = 23,
@@ -332,15 +333,20 @@ static bool relocate(Module *m, bool plugin) {
     return true;
 }
 
-bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift) {
+bool loader_moved(const char *mod, uint32_t addr, uint32_t slack, int32_t *shift) {
+    const Module *in = NULL;
+    uint32_t in_at = 0;
     for (int i = 2; i < g_nexefs; i++) {
         const Module *m = &g_modules[i];
-        if (m->expected && addr + slack >= m->expected && addr < m->expected + m->size + slack) {
-            *shift = (int32_t)(m->base - m->expected);
-            return true;
-        }
+        uint32_t at = m->expected ? m->expected : m->base;
+        if (addr + slack < at || addr >= at + m->size + slack) continue;
+        bool own = !strcmp(m->mod, mod);
+        if (!in || at == in_at || own) in = m, in_at = at;
+        if (own) break;
     }
-    return false;
+    if (!in || !in->expected) return false;
+    *shift = (int32_t)(in->base - in->expected);
+    return true;
 }
 
 // Where a mod's subsdk goes. On the console and in emulators the modules sit one after another: main, the subsdks
@@ -350,11 +356,20 @@ bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift) {
 // on it: then the subsdk goes in the room between sdk and HLE_BASE instead, at a whole multiple of 256 KiB from the
 // expected address (so the mod's `add pc, pc, #imm` jumps into it, multiples of that, still encode: runtime/mods.c),
 // and its addresses outside its own image are relocated as if it were where expected (main's), mods.c moves the
-// patches' jumps and offsets into it by the difference.
-static uint32_t place_subsdk(uint32_t expected, uint32_t size, uint32_t lo) {
+// patches' jumps and offsets into it by the difference. When that room is full (it holds one module of MHGU
+// Definitive Edition's size) it goes at the start of the Forge plugins' room, the same way, and the plugins after it.
+// *lo: where the room after sdk is free from.
+static uint32_t place_subsdk(uint32_t expected, uint32_t size, uint32_t *lo) {
     uint32_t b = expected;
-    while (b < lo) b += 0x40000;
-    return (uint64_t)b + size <= HLE_BASE ? b : 0;
+    while (b < *lo) b += 0x40000;
+    if ((uint64_t)b + size <= HLE_BASE) {
+        *lo = b + size;
+        return b;
+    }
+    while (b < g_plugin_base) b += 0x40000;
+    if ((uint64_t)b + size > PLUGIN_END) return 0;
+    g_plugin_base = (b + size + 0xFFFF) & ~0xFFFFu;  // (plugins sit at multiples of 64 KiB: runtime/forge.c)
+    return b;
 }
 
 void loader_load(const char *exefs) {
@@ -366,35 +381,44 @@ void loader_load(const char *exefs) {
         snprintf(path, sizeof path, "%s/%s", exefs, m->name);
         load_nso(m, path, mods[i].base);
     }
-    // the mods' subsdks (runtime/mods.h), in their order: the game's own (subsdk0) only take their room in the layout
+    // the mods' subsdks (runtime/mods.h), in their order: the game's own (subsdk0) only take their room in the layout.
+    // The console and emulators load one file of a name, the last mod's. Here every mod's is loaded, each as if it
+    // were that one (the same expected address), and each mod's patches of main lead into its own (loader_moved).
     uint32_t expected = MAIN_BASE + g_modules[0].size, lo = SDK_BASE + g_modules[1].size;
     for (int k = 0; k < 10; k++) {
         char name[16];
         snprintf(name, sizeof name, "subsdk%d", k);
-        const char *mod = mods_exefs_file(name, path, sizeof path, forge_module);
-        if (!mod) {
-            snprintf(path, sizeof path, "%s/%s", exefs, name);
-            expected += nso_size(path);
-            continue;
+        const char *mod, *first = NULL;
+        uint32_t size = 0;  // (the last mod's, the one the layout has: the game's own when no mod has one)
+        int from = 0;
+        while ((mod = mods_exefs_file(name, &from, path, sizeof path, forge_module))) {
+            rt_blame(EXIT_CRASH_SUBSDK);  // (a mod's subsdk that can't be loaded: the exit code says so; until relocated)
+            size = nso_size(path);
+            uint32_t base = size ? place_subsdk(expected, size, &lo) : 0;
+            if (!size) FATAL("mod %s: exefs/%s is not an NSO (remove the mod, or turn it off in the Mods tab)\n", mod, name);
+            if (!base || g_nmodules == MAX_MODULES)
+                FATAL("mod %s: no room for exefs/%s (%#x bytes) in the code region\n", mod, name, size);
+            if (first)
+                LOG("[mods] %s and %s both have exefs/%s: both are loaded, each mod's patches use its own. Mods that "
+                    "were not made to go together may still not work right\n", first, mod, name);
+            Module *m = &g_modules[g_nmodules++];
+            m->name = strdup(name);
+            m->mod = mod;
+            if (base != expected) m->expected = expected;
+            if (base != expected)
+                LOG("[mods] %s: %s at %08x (the game's layout puts it at %08x, where this port has sdk: its addresses "
+                    "outside itself are relocated for %08x)\n", mod, name, base, expected, expected);
+            else
+                LOG("[mods] %s: %s at %08x\n", mod, name, base);
+            load_nso(m, path, base);
+            rt_blame(0);
+            if (!first) first = mod;
         }
-        rt_blame(EXIT_CRASH_SUBSDK);  // (a mod's subsdk that can't be loaded: the exit code says so; until relocated)
-        uint32_t size = nso_size(path), base = size ? place_subsdk(expected, size, lo) : 0;
-        if (!size) FATAL("mod %s: exefs/%s is not an NSO (remove the mod, or turn it off in the Mods tab)\n", mod, name);
-        if (!base || g_nmodules == MAX_MODULES)
-            FATAL("mod %s: no room for exefs/%s (%#x bytes) in the code region\n", mod, name, size);
-        Module *m = &g_modules[g_nmodules++];
-        m->name = strdup(name);
-        m->mod = mod;
-        if (base != expected) m->expected = expected;
-        if (base != expected)
-            LOG("[mods] %s: %s at %08x (the game's layout puts it at %08x, where this port has sdk: its addresses "
-                "outside itself are relocated for %08x)\n", mod, name, base, expected, expected);
-        else
-            LOG("[mods] %s: %s at %08x\n", mod, name, base);
-        load_nso(m, path, base);
+        if (!first) {
+            snprintf(path, sizeof path, "%s/%s", exefs, name);
+            size = nso_size(path);
+        }
         expected += size;
-        lo = base + size;
-        rt_blame(0);
     }
     g_nexefs = g_nmodules;
     for (int i = 0; i < g_nmodules; i++) {

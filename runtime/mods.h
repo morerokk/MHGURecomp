@@ -26,9 +26,11 @@ void mods_patch_module(struct Module *m, const uint8_t build_id[32]);  // exefs 
 void mods_patch_code(void);  // then the patches of main's and sdk's code: once the dispatch tables are set up
 // pc is where a mod's patch jumps to no code (logged by mods_patch_code): a line naming the mod in buf
 bool mods_jump_note(uint32_t pc, char *buf, size_t n);
-// The mods' exefs/<name> (a subsdk): its path in path, and the mod's name (the last mod that has one); NULL: none.
-// skip: a file to pass over (and its mod's name), else NULL.
-const char *mods_exefs_file(const char *name, char *path, size_t n, bool (*skip)(const char *path, const char *mod));
+// The mods' exefs/<name> (a subsdk), one mod a call, in their order: its path in path, and the mod's name; NULL: no
+// more. *from: 0 at the first call, the call keeps its place there. skip: a file to pass over (and its mod's name),
+// else NULL.
+const char *mods_exefs_file(const char *name, int *from, char *path, size_t n,
+                            bool (*skip)(const char *path, const char *mod));
 void forge_init(void);  // Forge plugins from the mods' RomFS (runtime/forge.c): before the game starts
 void hpscale_init(void);  // large monster HP by the number of hunters (runtime/hle/hpscale.c)
 bool hpscale_village_from_hub(uint32_t quest);  // a Village quest started from the Hub or the Pub (hpscale.c)

@@ -1758,7 +1758,7 @@ void forge_init(void) {
         if (d) closedir(d);
     }
     str_savedata = gstring("savedata");
-    uint32_t at = PLUGIN_BASE, at2 = PLUGIN2_BASE;
+    uint32_t at = g_plugin_base, at2 = PLUGIN2_BASE;
     for (int i = 0; i < nf; i++) {
         size_t len;
         uint8_t *data = read_all(found[i], &len);

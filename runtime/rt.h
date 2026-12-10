@@ -57,11 +57,14 @@ typedef struct Module {
 #define MAX_MODULES 128  // main + sdk + mods' subsdks + Forge plugins
 extern Module g_modules[MAX_MODULES];
 extern int g_nmodules;
+extern uint32_t g_plugin_base;  // where Forge's plugins go: PLUGIN_BASE, or after the mods' subsdks loaded there (loader_load)
 extern int g_nexefs;  // the code modules of exefs/: main, sdk, then the mods' subsdks (g_modules[0..g_nexefs)); then Forge's
 void loader_load(const char *exefs_dir);
 // A mod's subsdk not where the game's layout puts it: is addr within slack bytes of the range it expects (an address
-// the mod's patches use for it)? *shift: where it is minus where it is expected. false: no such module.
-bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift);
+// the mod's patches use for it)? *shift: where it is minus where it is expected. false: no such module. mod: whose
+// patch asks. Mods that each bring a subsdk of the same name expect theirs in the same range: the mod's own it is,
+// else the last one's (the one the console would load).
+bool loader_moved(const char *mod, uint32_t addr, uint32_t slack, int32_t *shift);
 uint32_t loader_find_symbol(const char *name);
 // An NRO (a module loaded at run time: Forge plugins) at base, relocated against the loaded modules. NULL if invalid.
 Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base);

@@ -52,21 +52,20 @@ int mods_romfs_layers(const char **out, int max) {
 }
 
 // ------------------------------------------------------------------ exefs modules
-const char *mods_exefs_file(const char *name, char *path, size_t n, bool (*skip)(const char *path, const char *mod)) {
+const char *mods_exefs_file(const char *name, int *from, char *path, size_t n,
+                            bool (*skip)(const char *path, const char *mod)) {
     list_mods();
-    const char *found = NULL;
-    for (int i = 0; i < g_nmods; i++) {
-        char mod[1100], ex[1100], p[1300];
+    for (int i = *from; i < g_nmods; i++) {
+        char mod[1100], ex[1100];
         struct stat st;
         snprintf(mod, sizeof mod, "%s/%s", mods_dir(), g_names[i]);
         if (!mods_find_dir(mod, "exefs", 3, ex, sizeof ex)) continue;
-        snprintf(p, sizeof p, "%s/%s", ex, name);
-        if (stat(p, &st) || !S_ISREG(st.st_mode) || (skip && skip(p, g_names[i]))) continue;
-        if (found) LOG("[mods] %s and %s both have exefs/%s: %s's is used\n", found, g_names[i], name, g_names[i]);
-        found = g_names[i];
-        snprintf(path, n, "%s", p);
+        snprintf(path, n, "%s/%s", ex, name);
+        if (stat(path, &st) || !S_ISREG(st.st_mode) || (skip && skip(path, g_names[i]))) continue;
+        *from = i + 1;
+        return g_names[i];
     }
-    return found;
+    return NULL;
 }
 
 // ------------------------------------------------------------------ exefs patches
@@ -169,16 +168,16 @@ static bool arm_imm(uint32_t v, uint32_t *enc) {
     return false;
 }
 
-// A patched word at a that leads into a mod's subsdk the loader placed elsewhere than the game's layout (loader_moved):
-// a B / BL, an `add` / `sub pc, pc, #imm` (MH4U Port's hooks) or a pc-relative offset (a literal the code adds to
-// pc, from up to 4 KiB before it) moved by the same difference. 1: a jump moved, 2: an offset moved, 0: not one of
-// those, -1: can't be encoded.
-static int retarget(uint32_t a, uint32_t *w) {
+// A word at a, patched by mod, that leads into a mod's subsdk the loader placed elsewhere than the game's layout
+// (loader_moved): a B / BL, an `add` / `sub pc, pc, #imm` (MH4U Port's hooks) or a pc-relative offset (a literal the
+// code adds to pc, from up to 4 KiB before it) moved by the same difference. 1: a jump moved, 2: an offset moved,
+// 0: not one of those, -1: can't be encoded.
+static int retarget(const char *mod, uint32_t a, uint32_t *w) {
     uint32_t v = *w, enc;
     int32_t shift;
     if (v >> 28 != 0xF && (v & 0x0E000000) == 0x0A000000) {
         uint32_t t = a + 8 + (uint32_t)((int32_t)(v << 8) >> 6);
-        if (!loader_moved(t, 0, &shift)) return 0;
+        if (!loader_moved(mod, t, 0, &shift)) return 0;
         int32_t d = (int32_t)(t + (uint32_t)shift - (a + 8));
         if (d < -0x2000000 || d >= 0x2000000) return -1;
         *w = (v & 0xFF000000) | ((uint32_t)d >> 2 & 0xFFFFFF);
@@ -187,13 +186,13 @@ static int retarget(uint32_t a, uint32_t *w) {
     if ((v & 0x0FFFF000) == 0x028FF000 || (v & 0x0FFFF000) == 0x024FF000) {
         uint32_t imm = ror32(v & 0xFF, 2 * (v >> 8 & 15));
         uint32_t t = a + 8 + ((v & 0x0FFFF000) == 0x028FF000 ? imm : 0u - imm);
-        if (!loader_moved(t, 0, &shift)) return 0;
+        if (!loader_moved(mod, t, 0, &shift)) return 0;
         int32_t d = (int32_t)(t + (uint32_t)shift - (a + 8));
         if (!arm_imm(d < 0 ? 0u - (uint32_t)d : (uint32_t)d, &enc)) return -1;
         *w = (v & 0xF0000000) | (d < 0 ? 0x024FF000 : 0x028FF000) | enc;
         return 1;
     }
-    if (!loader_moved(a + v, 0x1000, &shift)) return 0;
+    if (!loader_moved(mod, a + v, 0x1000, &shift)) return 0;
     *w = v + (uint32_t)shift;
     return 2;
 }
@@ -312,7 +311,7 @@ void mods_patch_code(void) {
             uint32_t w, mem;
             memcpy(&w, p->bytes + k, 4);
             mem = w;
-            int r = retarget(a + k, &w);
+            int r = retarget(p->mod, a + k, &w);
             if (r < 0) LOG("[mods] %s: %s: the jump at %s+%x into a moved subsdk can't be encoded there (left as it is)\n",
                            p->mod, p->file, m->name, a + k - m->base);
             moved += r > 0, failed += r < 0;
