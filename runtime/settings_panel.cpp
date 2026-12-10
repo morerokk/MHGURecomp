@@ -971,7 +971,7 @@ void friends_rows(std::vector<Row> &rows) {
     case LDN_INVITE_FAILED: j.value = tr("No answer"); break;
     default: j.value = tr("Enter a code"); break;
     }
-    j.help = tr("Enter a hub's session code: the hub server finds the hub, and it comes first in Join Hub for the next 10 minutes. Then search for hubs in the game and pick it.");
+    j.help = tr("Enter a hub's session code: the hub server finds the hub, and the game joins it right away, or once you're back in a town. If that fails, it comes first in Join Hub for the next 10 minutes.");
     j.activate = []() {
         keyboard(tr("Join by code"), "", 12, [](const std::string &typed, std::string &error) {
             if (ldn_join_code(typed.c_str(), nullptr)) return true;

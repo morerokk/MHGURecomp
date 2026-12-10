@@ -132,9 +132,9 @@ class SettingsLocaleTest(unittest.TestCase):
         for group in ("Hunt and town", "Menus"):
             self.assertIn(group, keys)
 
-        # notices on screen (runtime/net/ldn.c: UI_TEXT("..."))
-        notices = literals(" ".join(re.findall(r'UI_TEXT\((' + LITERAL + r')\)',
-                                               (ROOT / "runtime/net/ldn.c").read_text(encoding="utf-8"))))
+        # notices on screen (runtime/net/ldn.c, runtime/hle/autojoin.c: UI_TEXT("..."))
+        notices = literals(" ".join(re.findall(r'UI_TEXT\((' + LITERAL + r')\)', "".join(
+            (ROOT / f).read_text(encoding="utf-8") for f in ("runtime/net/ldn.c", "runtime/hle/autojoin.c")))))
         self.assertTrue(notices)
         self.assertFalse(set(notices) - set(keys), f"Untranslated notices: {sorted(set(notices) - set(keys))}")
 

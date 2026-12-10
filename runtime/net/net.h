@@ -61,6 +61,13 @@ bool ldn_join_code(const char *typed, const char *server);
 enum { LDN_INVITE_NONE, LDN_INVITE_SEARCHING, LDN_INVITE_READY, LDN_INVITE_NOT_FOUND, LDN_INVITE_FAILED,
        LDN_INVITE_OLD_SERVER };
 int ldn_invite_state(char *code, size_t size);  // LDN_INVITE_*; code: the last code asked for ("ABCD-EFGH")
+uint32_t ldn_invite_take(void);         // a found invite the auto-join hasn't had yet: its generation (0: none)
+bool ldn_invite_current(uint32_t gen);  // that invite is still the one, found and fresh
+void ldn_scan_invite_only(bool on);     // the game's searches give only the invited hub (at row 0)
+int ldn_scan_rows(void);                // how many networks the last search gave the game
+struct Cpu;
+void autojoin_init(void);               // the game joins invited hubs by itself (runtime/hle/autojoin.c)
+void autojoin_tick(struct Cpu *c);      // game thread, each frame (its input polling)
 bool ldn_join_secret(char *out, size_t size);   // Discord's join secret for our hub ("ABCD-EFGH@server")
 void ldn_join_from_secret(const char *secret);  // someone's Discord "Join": only for our own hub server
 

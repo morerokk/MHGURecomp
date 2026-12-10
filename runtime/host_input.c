@@ -38,6 +38,7 @@
 #include "hle/mousecam.h"
 #include "keymap.h"
 #ifdef MHGU_DUAL_SCREEN
+#include "net/net.h"
 #include "nvn/vulkan/bottom_hud.h"
 #endif
 #include "mods.h"
@@ -312,6 +313,7 @@ static void script_parse(void) {
 //   mousemove <x> <y> <ms> mouse look as if the mouse moved at that many counts a second (y down) for that long
 //   wheel <notches>        the mouse wheel turned that far (> 0 up; by default the item bar to the left)
 //   keyev <key> <0|1>      that key (SDL's name: Space, Return, Q) pressed or released, as the keyboard sends it
+//   joincode <code>        Join by code with that session code (the game then joins the hub: runtime/hle/autojoin.c)
 //   menuat <x> <y> [btn]   the free pointer moved to that point of the 1280x720 screen (placed as the menu in focus is),
 //                          then that mouse button (1 left, 3 right) clicked there
 char g_shot_request[256];  // (runtime/nvn/vulkan/device.c saves it)
@@ -662,6 +664,10 @@ static void control_poll(void) {
             }
             if (!strcmp(cmd, "btnstat")) {  // btnstat: the mouse buttons held as game buttons (tests)
                 LOG("[control] btnstat mouse_held %#x captured %d\n", mouse_held, mouse_captured);
+                continue;
+            }
+            if (!strcmp(cmd, "joincode")) {  // joincode <session code>: (tests) Join by code, as the Friends tab does
+                LOG("[control] joincode %s: %s\n", arg, ldn_join_code(arg, NULL) ? "asked" : "not a code");
                 continue;
             }
             if (!strcmp(cmd, "keyev")) {  // keyev <SDL key name> <0|1>: that key pressed / released (tests: SDL's own event)
