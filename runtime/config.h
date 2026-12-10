@@ -14,6 +14,7 @@ enum { COMBO_LENIENT, COMBO_STRICT };  // [Controls] ComboInputWindow (runtime/h
 enum { MENU_CONFIRM_ORIGINAL, MENU_CONFIRM_SOUTH, MENU_CONFIRM_EAST };
 enum { FXAA_ORIGINAL, FXAA_311 };  // [Anti-aliasing] FXAAMode (runtime/nvn/vulkan/exec.c)
 enum { AUDIO_OUT_STEREO, AUDIO_OUT_51 };  // [Audio] Output (runtime/services/audio.c)
+enum { FRIEND_STATUS_ONLINE, FRIEND_STATUS_DND, FRIEND_STATUS_OFFLINE };  // [Multiplayer] FriendStatus (net/ldn.c)
 
 // [Keybinds]: the keyboard and mouse controls (runtime/host_input.c), in the file's order. Each takes up to two keys
 // or mouse buttons: an SDL scancode, KEY_MOUSE + SDL_BUTTON_*, or the wheel's KEY_WHEEL_UP / KEY_WHEEL_DOWN (0: none).
@@ -114,6 +115,7 @@ typedef struct {
     int ldn_friend_requests;  // [Multiplayer] FriendRequests: get friend requests and share the friend code in hubs (net/ldn.c)
     int ldn_friend_online_notices;  // [Multiplayer] FriendOnlineNotices: a notice when a friend comes online (net/ldn.c)
     int ldn_friend_hub_notices;     // [Multiplayer] FriendHubNotices: a notice when a friend opens a hub (net/ldn.c)
+    int ldn_friend_status;          // [Multiplayer] FriendStatus: FRIEND_STATUS_*, what friends see of us (net/ldn.c)
     char chat_key[32];        // [Controls] ChatKey: the key that opens a line of chat (runtime/hle/chat.c), by SDL's
                               // name for it ("/", "Y"...); "" none
     char pause_key[32];       // [Controls] PauseKey: Pause/Suspend's key (runtime/pause.h), by SDL's name; "" none
@@ -344,6 +346,7 @@ int config_live_ldn_direct(void);  // [Multiplayer] Direct (net/ldn.c: for the n
 int config_live_friend_requests(void);  // [Multiplayer] FriendRequests (net/ldn.c)
 int config_live_friend_online_notices(void);  // [Multiplayer] FriendOnlineNotices (net/ldn.c)
 int config_live_friend_hub_notices(void);     // [Multiplayer] FriendHubNotices (net/ldn.c)
+int config_live_friend_status(void);          // [Multiplayer] FriendStatus: FRIEND_STATUS_* (net/ldn.c, hle/presence.c)
 int config_live_sync_small_monsters(void);  // [Multiplayer] SyncSmallMonsters (net/emsync.c)
 int config_live_lag_compensation(void);  // [Multiplayer] LagCompensation (net/hitsync.c)
 int config_live_autokick(void);          // [Multiplayer] AutokickCheaters (net/hitsync.c)

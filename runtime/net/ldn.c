@@ -1846,6 +1846,19 @@ void ldn_join_from_secret(const char *secret) {
 #define FRIENDS_REMOVED_MAX 64  // (the server takes this many in a PRESENCE; full: the oldest goes)
 #define HUNTERS_MAX (MAX_NODES - 1)
 #define FRIEND_MAGIC 0xE9u  // aux message (emsync.c 0xE5, hpscale.c 0xE6, hitsync.c 0xE7, partsync.c 0xE8)
+// The state byte of a PRESENCE, which the hub server hands on as it came to the friends who list us back: 0 in the
+// game, 1 hosting, 2 in a hub joined through the server (a game from before FriendStatus, 0.21.8 and older, reads any other
+// value as "online", and joins whatever hub code comes with it). Then, ini FriendStatus: 3 Do Not Disturb, 4 appearing offline (neither with
+// a hub code; this game takes 4 as offline, and a hub server that knows it leaves such a player out of the answers);
+// and a hub invite: FSTATE_INVITE + salt << 5 + hash (hosting, the hub code with it), for the friend whose
+// invite_hash(their friend code, salt, hub code) is hash. Only friends who list us back hear it, and the salt is picked
+// so that no other of them who is online has the same hash: one byte, no new server request.
+#define FSTATE_HOSTING 1
+#define FSTATE_IN_HUB 2
+#define FSTATE_BUSY 3
+#define FSTATE_HIDDEN 4
+#define FSTATE_INVITE 0x80u
+#define FRIEND_INVITE_NS 75000000000ull  // how long an invite is told (a friend asks every 30 s: at least two answers)
 static pthread_mutex_t friends_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t friends_cv = PTHREAD_COND_INITIALIZER;
 static struct {
@@ -1870,7 +1883,11 @@ static struct {
     // the hub's hunters that said hello: by their address in the network
     int nhunters;
     struct { uint32_t ip; uint8_t id[FRIEND_LEN]; char name[33]; } hunters[HUNTERS_MAX];
-} F = {.server_state = HUB_UNKNOWN};
+    // the friend we invite to our hub (ldn_friend_invite), until inv_until; the FriendStatus the last request told
+    uint8_t inv_id[FRIEND_LEN];
+    uint64_t inv_until;
+    int told_status;
+} F = {.server_state = HUB_UNKNOWN, .told_status = -1};
 
 static bool id_in(const uint8_t (*set)[FRIEND_LEN], int n, const uint8_t *id) {
     for (int i = 0; i < n; i++)
@@ -2056,14 +2073,57 @@ static uint8_t friends_my_state(char *code) {
     pthread_mutex_lock(&L.mu);
     if (!L.ryu && !L.room && !hunt_search(L.info)) {
         if (L.state == ST_AP_CREATED) {
-            state = 1;
+            state = FSTATE_HOSTING;
             if (L.code_listed) memcpy(code, L.code, CODE_LEN);
         } else if (L.state == ST_STATION_CONNECTED && L.up.relay_pair) {
-            state = 2;
+            state = FSTATE_IN_HUB;
             memcpy(code, L.joined_code, strlen(L.joined_code) == CODE_LEN ? CODE_LEN : 0);
         }
     }
     pthread_mutex_unlock(&L.mu);
+    return state;
+}
+
+// An invite's 5-bit hash of the invited friend's code (FSTATE_INVITE): of the salt and the hub's code too, so a salt
+// that tells two friends apart can be picked.
+static uint8_t invite_hash(const uint8_t *id, int salt, const uint8_t *code) {
+    Sha256 s;
+    char hex[65];
+    uint8_t b = (uint8_t)salt;
+    sha256_init(&s);
+    sha256_update(&s, "MHGURecomp invite:", 18);
+    sha256_update(&s, &b, 1);
+    sha256_update(&s, id, FRIEND_LEN);
+    sha256_update(&s, code, CODE_LEN);
+    sha256_hex(&s, hex);
+    unsigned v;
+    sscanf(hex, "%2x", &v);
+    return (uint8_t)(v & 31);
+}
+
+// What the friends are told of us (FSTATE_*; code: the hub code with it, zeros for none): what we do, as FriendStatus
+// lets them see it, or an invite to the hub we host for the friend inv (NULL: none). others: our other friends online
+// who list us back, whom the invite's salt keeps apart from inv.
+static uint8_t friends_told_state(char *code, int status, const uint8_t *inv, const uint8_t (*others)[FRIEND_LEN], int nothers) {
+    uint8_t state = friends_my_state(code);
+    if (status == FRIEND_STATUS_OFFLINE) {
+        memset(code, 0, CODE_LEN);
+        return FSTATE_HIDDEN;
+    }
+    if (inv && state == FSTATE_HOSTING && code[0]) {
+        int best = 0, fewest = LDN_FRIENDS_MAX + 1;
+        for (int salt = 0; salt < 4 && fewest; salt++) {
+            uint8_t h = invite_hash(inv, salt, (const uint8_t *)code);
+            int same = 0;
+            for (int i = 0; i < nothers; i++) same += invite_hash(others[i], salt, (const uint8_t *)code) == h;
+            if (same < fewest) fewest = same, best = salt;
+        }
+        return (uint8_t)(FSTATE_INVITE | best << 5 | invite_hash(inv, best, (const uint8_t *)code));
+    }
+    if (status == FRIEND_STATUS_DND) {
+        memset(code, 0, CODE_LEN);
+        return FSTATE_BUSY;
+    }
     return state;
 }
 
@@ -2172,7 +2232,9 @@ static void *friends_thread(void *arg) {
         pthread_mutex_lock(&friends_mu);
         for (;;) {
             uint64_t now = plat_now_ns();
-            if (now - last >= FRIENDS_POLL_NS || (F.poked && now - last >= FRIENDS_GAP_NS)) break;
+            // (also soon after FriendStatus changes, and when an invite runs out: the friends hear the plain state)
+            bool told = F.told_status == config_live_friend_status() && !(F.inv_until && now >= F.inv_until);
+            if (now - last >= FRIENDS_POLL_NS || ((F.poked || !told) && now - last >= FRIENDS_GAP_NS)) break;
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_sec += 1;
@@ -2188,6 +2250,20 @@ static void *friends_thread(void *arg) {
         memcpy(secret, F.secret, sizeof secret);
         int nremoved = F.nremoved;
         memcpy(removed, F.removed, sizeof removed);
+        int status = config_live_friend_status();
+        if (status != F.told_status)
+            LOG("[ldn] friends: we show as %s\n", status == FRIEND_STATUS_DND ? "Do Not Disturb"
+                                                : status == FRIEND_STATUS_OFFLINE ? "offline" : "online");
+        F.told_status = status;
+        // an invite still running: the friend it's for and the others online who list us back (its salt tells them apart)
+        uint8_t inv[FRIEND_LEN], others[LDN_FRIENDS_MAX][FRIEND_LEN];
+        int nothers = 0;
+        bool inviting = F.inv_until > plat_now_ns();
+        if (!inviting) F.inv_until = 0;  // (one that ran out: this request tells the plain state)
+        memcpy(inv, F.inv_id, FRIEND_LEN);
+        for (int i = 0; inviting && i < F.n; i++)
+            if (F.list[i].mutual && F.list[i].state != LDN_FRIEND_OFFLINE && memcmp(F.ids[i], inv, FRIEND_LEN))
+                memcpy(others[nothers++], F.ids[i], FRIEND_LEN);
         pthread_mutex_unlock(&friends_mu);
         last = plat_now_ns();
         char srv[LOBBY_NAME];
@@ -2211,7 +2287,9 @@ static void *friends_thread(void *arg) {
                     lobby_header(req, NULL);
                     uint8_t *p = req + LOBBY_HEADER;
                     memcpy(p, secret, FRIEND_SECRET), p += FRIEND_SECRET;
-                    *p = friends_my_state((char *)p + 1), p += 1 + CODE_LEN;
+                    *p = friends_told_state((char *)p + 1, status, inviting ? inv : NULL,
+                                            (const uint8_t (*)[FRIEND_LEN])others, nothers);
+                    p += 1 + CODE_LEN;
                     *p++ = (uint8_t)n;
                     memcpy(p, ids, (size_t)n * FRIEND_LEN), p += n * FRIEND_LEN;
                     char name[33];
@@ -2257,23 +2335,35 @@ static void *friends_thread(void *arg) {
             for (int i = 0; i < F.n; i++) {
                 LdnFriend *fr = &F.list[i];
                 int was = fr->state, now = LDN_FRIEND_OFFLINE;
+                bool invited_before = fr->invites_us;
                 fr->hub[0] = 0;
+                fr->invites_us = false;
                 for (int k = 0; k < count && 1 + (k + 1) * entry <= got; k++) {
                     const uint8_t *e = buf + 1 + k * entry;
                     if (memcmp(e, F.ids[i], FRIEND_LEN)) continue;
                     uint8_t st = e[FRIEND_LEN];
-                    now = st == 1 ? LDN_FRIEND_HOSTING : st == 2 ? LDN_FRIEND_IN_HUB : LDN_FRIEND_ONLINE;
-                    memcpy(fr->hub, e + FRIEND_LEN + 1, CODE_LEN);
+                    const uint8_t *code = e + FRIEND_LEN + 1;
+                    if (st == FSTATE_HIDDEN) break;  // (appearing offline: offline here too)
+                    now = st == FSTATE_HOSTING || (st & FSTATE_INVITE) ? LDN_FRIEND_HOSTING
+                        : st == FSTATE_IN_HUB                         ? LDN_FRIEND_IN_HUB
+                        : st == FSTATE_BUSY                           ? LDN_FRIEND_BUSY
+                                                                      : LDN_FRIEND_ONLINE;
+                    if (now != LDN_FRIEND_BUSY) memcpy(fr->hub, code, CODE_LEN);  // (Do Not Disturb: no hub to join)
                     fr->hub[CODE_LEN] = 0;
+                    fr->invites_us = (st & FSTATE_INVITE) && code[0] && invite_hash(F.id, st >> 5 & 3, code) == (st & 31);
                     fr->mutual = true;  // (the server tells only friends who list us back)
                 }
                 fr->state = now;
                 // A notice when a friend starts hosting ([Multiplayer] FriendHubNotices On), or comes online from
                 // offline (FriendOnlineNotices On); none from the first answer (it only learns who is online already)
-                // or for a friend still unknown.
+                // or for a friend still unknown. An invite always has one (the first answer too), instead of those.
                 bool hosting = now == LDN_FRIEND_HOSTING && was != LDN_FRIEND_HOSTING;
                 bool came = now != LDN_FRIEND_OFFLINE && was == LDN_FRIEND_OFFLINE;
-                if (F.polled && was != LDN_FRIEND_UNKNOWN && nn < 4 && ((hosting && config_live_friend_hub_notices()) || (came && config_live_friend_online_notices())))
+                if (fr->invites_us && !invited_before)
+                    LOG("[ldn] friends: %s invites us to their hub %s\n", fr->name, fr->hub);
+                if (fr->invites_us && !invited_before && nn < 4)
+                    snprintf(notes[nn++], sizeof notes[0], "I%s", fr->name);
+                else if (F.polled && was != LDN_FRIEND_UNKNOWN && nn < 4 && ((hosting && config_live_friend_hub_notices()) || (came && config_live_friend_online_notices())))
                     snprintf(notes[nn++], sizeof notes[0], "%c%s", hosting ? 'H' : 'O', fr->name);
             }
             // the requests after the friends: u8 r, r x (friend[10], u8 len, name); rejected ones and those with
@@ -2329,12 +2419,14 @@ static void *friends_thread(void *arg) {
         }
         pthread_mutex_unlock(&friends_mu);
         int lang = config_language();
+        if (status == FRIEND_STATUS_DND) nn = 0;  // (Do Not Disturb: the Friends tab still shows it all)
         for (int i = 0; i < nn; i++) {
             char line[160];
             const char *title = notes[i][0] == 'H' ? UI_TEXT("%s is hosting a hub")
+                              : notes[i][0] == 'I' ? UI_TEXT("%s invites you to their hub")
                               : notes[i][0] == 'R' ? UI_TEXT("%s wants to be friends")
                                                    : UI_TEXT("%s is online");
-            const char *text = notes[i][0] == 'H' ? UI_TEXT("To join: settings menu, Friends tab.")
+            const char *text = notes[i][0] == 'H' || notes[i][0] == 'I' ? UI_TEXT("To join: settings menu, Friends tab.")
                              : notes[i][0] == 'R' ? UI_TEXT("To accept or reject: settings menu, Friends tab.")
                                                   : UI_TEXT("Your friend is playing.");
             snprintf(line, sizeof line, settings_text(lang, title), notes[i] + 1);
@@ -2367,9 +2459,36 @@ int ldn_friends(LdnFriend *out, int max, int *server_state) {
     friends_load_locked();
     int n = F.n < max ? F.n : max;
     memcpy(out, F.list, (size_t)n * sizeof *out);
+    bool inviting = F.inv_until > plat_now_ns();
+    for (int i = 0; i < n; i++) out[i].invited = inviting && !memcmp(F.ids[i], F.inv_id, FRIEND_LEN);
     if (server_state) *server_state = F.server_state;
     pthread_mutex_unlock(&friends_mu);
     return n;
+}
+
+bool ldn_can_invite(void) {
+    char code[CODE_LEN];
+    return config_live_friend_status() != FRIEND_STATUS_OFFLINE && friends_my_state(code) == FSTATE_HOSTING && code[0];
+}
+
+const char *ldn_friend_invite(const char *typed) {
+    uint8_t id[FRIEND_LEN];
+    if (!friend_parse(typed, id)) return UI_TEXT("That is not a friend code: 16 letters and digits.");
+    if (!ldn_can_invite()) return UI_TEXT("Host a hub first: an invite is to the hub you host.");
+    pthread_mutex_lock(&friends_mu);
+    const char *why = UI_TEXT("That friend isn't online.");
+    for (int i = 0; i < F.n; i++)
+        if (!memcmp(F.ids[i], id, FRIEND_LEN) && F.list[i].mutual && F.list[i].state != LDN_FRIEND_OFFLINE &&
+            F.list[i].state != LDN_FRIEND_UNKNOWN) {
+            memcpy(F.inv_id, id, FRIEND_LEN);
+            F.inv_until = plat_now_ns() + FRIEND_INVITE_NS;
+            LOG("[ldn] friends: inviting %s to our hub\n", F.list[i].name);
+            why = NULL;
+            break;
+        }
+    pthread_mutex_unlock(&friends_mu);
+    if (!why) friends_poke();
+    return why;
 }
 
 // "code name" as typed (the name may be left out). NULL: added; else why not (UI_TEXT: the menu translates it).

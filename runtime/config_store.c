@@ -81,6 +81,7 @@ static SDL_AtomicInt live_autokick;
 static SDL_AtomicInt live_friend_requests;
 static SDL_AtomicInt live_friend_online_notices;
 static SDL_AtomicInt live_friend_hub_notices;
+static SDL_AtomicInt live_friend_status;
 static SDL_AtomicInt live_share_urgent;
 static SDL_AtomicInt live_share_deviant;
 // [Monster HP, Village Quests]
@@ -206,6 +207,7 @@ static void publish_live(const Config *c, bool all) {
         SDL_SetAtomicInt(&live_friend_online_notices, c->ldn_friend_online_notices);
     if (all || c->ldn_friend_hub_notices != saved.ldn_friend_hub_notices)
         SDL_SetAtomicInt(&live_friend_hub_notices, c->ldn_friend_hub_notices);
+    if (all || c->ldn_friend_status != saved.ldn_friend_status) SDL_SetAtomicInt(&live_friend_status, c->ldn_friend_status);
     if (all || c->bonus_content != saved.bonus_content) SDL_SetAtomicInt(&live_bonus, c->bonus_content);
     if (all || c->save_backups != saved.save_backups || c->backups_on != saved.backups_on)
         SDL_SetAtomicInt(&live_backups, c->backups_on ? c->save_backups : 0);
@@ -313,6 +315,7 @@ int config_live_autokick(void) { return SDL_GetAtomicInt(&live_autokick); }
 int config_live_friend_requests(void) { return SDL_GetAtomicInt(&live_friend_requests); }
 int config_live_friend_online_notices(void) { return SDL_GetAtomicInt(&live_friend_online_notices); }
 int config_live_friend_hub_notices(void) { return SDL_GetAtomicInt(&live_friend_hub_notices); }
+int config_live_friend_status(void) { return SDL_GetAtomicInt(&live_friend_status); }
 int config_live_bonus_content(void) { return SDL_GetAtomicInt(&live_bonus); }
 int config_live_save_backups(void) { return SDL_GetAtomicInt(&live_backups); }
 void config_live_ldn_join(char *join, size_t size) {

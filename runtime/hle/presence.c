@@ -250,8 +250,10 @@ void presence_tick(void) {
     if (online && party > 0) {
         a.party = party, a.party_max = party_max;
         snprintf(a.party_id, sizeof a.party_id, "%s", party_id);
-        // in the hub (not on a quest: nobody joins one under way), its session code: Discord's "Join" for others
-        if (place != 100 && party < party_max) ldn_join_secret(a.join_secret, sizeof a.join_secret);
+        // in the hub (not on a quest: nobody joins one under way), its session code: Discord's "Join" for others (not
+        // with FriendStatus Do Not Disturb or Offline: nobody joins through it then)
+        if (place != 100 && party < party_max && config_live_friend_status() == FRIEND_STATUS_ONLINE)
+            ldn_join_secret(a.join_secret, sizeof a.join_secret);
     }
     a.start = since;
     discord_set_activity(&a);

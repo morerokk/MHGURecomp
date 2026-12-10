@@ -67,19 +67,27 @@ void ldn_join_from_secret(const char *secret);  // someone's Discord "Join": onl
 // Friends (link version 4): this install's friend code and the list, in the save folder (friends-id.bin,
 // friends.txt); the hub server tells each player which of the friends it lists are online and list it back.
 #define LDN_FRIENDS_MAX 64
-enum { LDN_FRIEND_UNKNOWN, LDN_FRIEND_OFFLINE, LDN_FRIEND_ONLINE, LDN_FRIEND_HOSTING, LDN_FRIEND_IN_HUB };
+// (BUSY: their FriendStatus is Do Not Disturb: online, without a hub to join)
+enum { LDN_FRIEND_UNKNOWN, LDN_FRIEND_OFFLINE, LDN_FRIEND_ONLINE, LDN_FRIEND_HOSTING, LDN_FRIEND_IN_HUB, LDN_FRIEND_BUSY };
 typedef struct {
     char code[24];  // "ABCD-EFGH-JKMN-PQRS"
     char name[33];
     char hub[9];    // their hub's session code ("": none known)
     int state;      // LDN_FRIEND_*
     bool mutual;    // they list you back (the hub server told so this session): a friend to the game itself too
+    bool invites_us;  // they invite you to the hub they host (hub: its code) - in their last answer
+    bool invited;     // you invite them to your hub (ldn_friend_invite), for a while
 } LdnFriend;
 void ldn_friends_start(void);                    // the thread that keeps the friends' states (at start)
 void ldn_my_friend_code(char *out, size_t size);  // "ABCD-EFGH-JKMN-PQRS"
 int ldn_friends(LdnFriend *out, int max, int *server_state);  // a copy of the list; server_state: HUB_* of the last ask
 const char *ldn_friend_add(const char *code_and_name);  // NULL: added; else why not (a text to translate)
 void ldn_friend_remove(const char *code);
+// Hub invites: while you host a hub with a session code (and FriendStatus isn't Offline), a friend can be invited to
+// it. The invite rides on what the hub server tells your friends of you, for a while (LdnFriend.invited); their game
+// shows it and joins the hub by its code. One friend at a time: a new invite replaces the last.
+bool ldn_can_invite(void);
+const char *ldn_friend_invite(const char *code);  // NULL: invited; else why not (a text to translate)
 // Friend requests: players who added you while you haven't added them (ini FriendRequests: Off, none). Accepting adds
 // them; a rejected one stays out until the game restarts, unless you add that player yourself.
 typedef struct { char code[24], name[33]; } LdnRequest;

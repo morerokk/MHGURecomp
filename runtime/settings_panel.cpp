@@ -415,6 +415,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(ldn_friend_requests);
     SAME(ldn_friend_online_notices);
     SAME(ldn_friend_hub_notices);
+    SAME(ldn_friend_status);
     SAME(ldn_ryu_serve);
     SAME(ldn_ryu_serve_port);
     SAME(ldn_room_serve);
@@ -885,31 +886,42 @@ std::string my_hub_code() {
     return raw;
 }
 // A friend's row; after removing one the focus goes to the Remove friends row given (the removed row is gone). A friend
-// in the hub you're in has nothing to join.
-void friend_row(std::vector<Row> &rows, const LdnFriend &f, const char *remove_row, const std::string &my_hub) {
+// in the hub you're in has nothing to join. Confirm joins a friend's hub; while you host one (invite: ldn_can_invite),
+// it invites a friend online who has no hub to join to yours.
+void friend_row(std::vector<Row> &rows, const LdnFriend &f, const char *remove_row, const std::string &my_hub,
+                bool invite = false) {
     Row r;
     r.id = std::string("friend.") + f.code;
     r.title = f.name;
     bool here = f.hub[0] && !SDL_strcasecmp(f.hub, my_hub.c_str());
     bool hub = f.hub[0] && !here;
+    invite = invite && !hub && !here && f.mutual && f.state != LDN_FRIEND_OFFLINE && f.state != LDN_FRIEND_UNKNOWN;
     switch (f.state) {
-    case LDN_FRIEND_ONLINE: r.value = tr("Online"); break;
-    case LDN_FRIEND_HOSTING: r.value = hub ? tr("Hosting a hub (Confirm joins)") : tr("Hosting a hub"); break;
+    case LDN_FRIEND_ONLINE: r.value = invite ? tr("Online (Confirm invites)") : tr("Online"); break;
+    case LDN_FRIEND_BUSY: r.value = invite ? tr("Do not disturb (Confirm invites)") : tr("Do not disturb"); break;
+    case LDN_FRIEND_HOSTING:
+        r.value = f.invites_us && hub ? tr("Invites you (Confirm joins)")
+                : hub                 ? tr("Hosting a hub (Confirm joins)")
+                                      : tr("Hosting a hub");
+        break;
     case LDN_FRIEND_IN_HUB: r.value = hub ? tr("In a hub (Confirm joins)") : tr("In a hub"); break;
     case LDN_FRIEND_OFFLINE: r.value = tr("Offline"); break;
     default: r.value = "..."; break;
     }
     if (here) r.value = tr("In your hub");
+    if (invite && f.invited) r.value = tr("Invited to your hub");
     if (removing) r.value = tr("Confirm removes");
     r.help = f.code;
     std::string fc = f.code, hc = f.hub, after = remove_row;
-    r.enabled = removing || hub;
-    r.activate = [fc, hc, after]() {
+    r.enabled = removing || hub || invite;
+    r.activate = [fc, hc, after, invite]() {
         if (removing) {
             ldn_friend_remove(fc.c_str());
             focus(after);
         } else if (!hc.empty())
             ldn_join_code(hc.c_str(), nullptr);
+        else if (invite)
+            ldn_friend_invite(fc.c_str());
     };
     rows.push_back(std::move(r));
 }
@@ -969,6 +981,10 @@ void friends_rows(std::vector<Row> &rows) {
     rows.push_back(std::move(j));
 
     header(rows, "friends.header", tr("Friends"));
+    add_choice(rows, "friend.status", "Your status", s.draft.ldn_friend_status,
+               {tr("Online"), tr("Do not disturb"), tr("Appear offline")}, [](int v) { s.draft.ldn_friend_status = v; },
+               ini("FriendStatus"));
+    rows.back().help = tr("What your friends see of you. Online: what you're doing, and they can join your hub. Do not disturb: you show as online, but friends can't join your hub from their Friends tab or Discord, and no friend notices pop up for you. Appear offline: you look offline to your friends while you still see them.");
     add_bool(rows, "friend.requests", "Friend requests", &s.draft.ldn_friend_requests, ini("FriendRequests"));
     rows.back().help = tr("Players can send you friend requests, and the other hunters in your hub see your friend code to add you. A request you reject stays rejected until the game restarts, unless you add that player yourself. Off: no requests, and your code isn't shared in hubs; you can still add friends by their code.");
     add_bool(rows, "friend.online", "Friend online notices", &s.draft.ldn_friend_online_notices, ini("FriendOnlineNotices"));
@@ -1047,11 +1063,12 @@ void friends_rows(std::vector<Row> &rows) {
     }
     int shown = 0, offline = 0;
     std::string my_hub = my_hub_code();
+    bool invite = ldn_can_invite();
     for (int i = 0; i < n; i++) {
         if (list[i].state == LDN_FRIEND_OFFLINE)
             offline++;
         else
-            friend_row(rows, list[i], "friend.remove", my_hub), shown++;
+            friend_row(rows, list[i], "friend.remove", my_hub, invite), shown++;
     }
     if (!shown && n) {
         Row none;
@@ -2242,6 +2259,7 @@ void reset_section() {
         c.ldn_friend_requests = f.ldn_friend_requests;
         c.ldn_friend_online_notices = f.ldn_friend_online_notices;
         c.ldn_friend_hub_notices = f.ldn_friend_hub_notices;
+        c.ldn_friend_status = f.ldn_friend_status;
         break;
     case MISC_PAGE:
         c.sync_small_monsters = f.sync_small_monsters;

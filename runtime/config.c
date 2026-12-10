@@ -141,6 +141,7 @@
     .ldn_friend_requests = 1,                                                                       \
     .ldn_friend_online_notices = 0,                                                                 \
     .ldn_friend_hub_notices = 0,                                                                    \
+    .ldn_friend_status = FRIEND_STATUS_ONLINE,                                                      \
     .ldn_ryu_serve_port = 30456,                                                                    \
     .ldn_room_serve_port = 24872,                                                                   \
     .sync_small_monsters = 1,                                                                       \
@@ -594,6 +595,12 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "FriendHubNotices = Off\n"
     "\n"
+    "; FriendStatus: what your friends see of you. Online: what you're doing, and they can join your hub from their\n"
+    "; Friends tab. DoNotDisturb: shown online, but without your hub to join, and no friend notices pop up for you.\n"
+    "; Offline: you appear offline to your friends while you still see them.\n"
+    "; Default: Online\n"
+    "FriendStatus = Online\n"
+    "\n"
     "; Sync small monsters between players in multiplayer. Everyone in the hunt should use the same setting.\n"
     "; Default: On\n"
     "SyncSmallMonsters = On\n"
@@ -1043,6 +1050,8 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Multiplayer", "FriendRequests", ldn_friend_requests, false),
     ON_OFF("Multiplayer", "FriendOnlineNotices", ldn_friend_online_notices, false),
     ON_OFF("Multiplayer", "FriendHubNotices", ldn_friend_hub_notices, false),
+    {"Multiplayer", "FriendStatus", SET_CHOICE, F(ldn_friend_status), 0, 0, 0,
+     "Online,DoNotDisturb|DND|Busy,Offline|AppearOffline|Invisible", NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "SyncSmallMonsters", sync_small_monsters, false),
     ON_OFF("Multiplayer", "LagCompensation", lag_compensation, false),
     ON_OFF("Multiplayer", "ShareUrgentCredit", share_urgent, false),
