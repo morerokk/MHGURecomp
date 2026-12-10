@@ -499,6 +499,26 @@ func TestPresence(t *testing.T) {
 	}
 }
 
+// A player appearing offline (stateHidden) still hears its friends, but isn't told to them; Do Not Disturb (3) and
+// invites (0x80 and up) are passed on as they came.
+func TestPresenceHidden(t *testing.T) {
+	s := start(t, nil)
+	a, b := idOf(1), idOf(2)
+	askPresence(t, s, presenceBody(2, stateHosting, "BBBB2222", a))
+	if got := askPresence(t, s, presenceBody(1, stateHidden, "", b)); len(got) != 1 || got[b] != (friendState{stateHosting, "BBBB2222"}) {
+		t.Fatalf("a hidden player sees %v", got)
+	}
+	if got := askPresence(t, s, presenceBody(2, stateOnline, "", a)); len(got) != 0 {
+		t.Fatalf("a hidden friend told: %v", got)
+	}
+	for _, state := range []byte{3, 0x80 | 2<<5 | 17} {
+		askPresence(t, s, presenceBody(1, state, "", b))
+		if got := askPresence(t, s, presenceBody(2, stateOnline, "", a)); got[a] != (friendState{state, ""}) {
+			t.Fatalf("state %#x told as %v", state, got)
+		}
+	}
+}
+
 // A full presence table refuses new players (busy) but keeps answering the ones in it.
 func TestPresenceFull(t *testing.T) {
 	s := start(t, func(c *Config) { c.MaxPresence = 2 })
