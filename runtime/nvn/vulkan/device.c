@@ -932,9 +932,10 @@ static void *shot_thread(void *arg) {
 }
 
 // End the window image's render pass and present it. shot_path: also save the window image as PNG (shot_notify:
-// with a notice on screen once it is written).
-static void frame_end(const char *shot_path, bool shot_notify) {
-    if (!cur_frame.ok) return;
+// with a notice on screen once it is written). True: the image was presented (vkQueuePresentKHR succeeded, or
+// SUBOPTIMAL, which still presents); false: nothing reached the screen (out of date, surface lost, other errors).
+static bool frame_end(const char *shot_path, bool shot_notify) {
+    if (!cur_frame.ok) return false;
     VkCommandBuffer cb = vk_cmd();
     vkCmdEndRenderPass(cb);
     VkSpan shot = {0};
@@ -987,6 +988,7 @@ static void frame_end(const char *shot_path, bool shot_notify) {
     step_begin(STEP_PRESENT);
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     step_end();
+    bool presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
     // (Android says SUBOPTIMAL whenever the system turns the image: a new swapchain would be no better. A new
     // window size is caught in frame_begin.)
 #ifdef __ANDROID__
@@ -1004,7 +1006,7 @@ static void frame_end(const char *shot_path, bool shot_notify) {
                       // stalled the game ~0.8 s on a Retina Mac)
         vk_wait_seq(seq);
         ShotJob *j = malloc(sizeof *j);
-        if (!j) { LOG("[vk] saving %s failed: out of memory\n", shot_path); return; }
+        if (!j) { LOG("[vk] saving %s failed: out of memory\n", shot_path); return presented; }
         j->w = hdr ? compose.width : g_vk.sc_extent.width, j->h = hdr ? compose.height : g_vk.sc_extent.height;
         j->bgr = !hdr && (g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB);
         j->px = malloc((size_t)j->w * j->h * 4);
@@ -1018,6 +1020,7 @@ static void frame_end(const char *shot_path, bool shot_notify) {
         if (!j->px || pthread_create(&th, NULL, shot_thread, j) != 0) shot_thread(j);
         else pthread_detach(th);
     }
+    return presented;
 }
 
 bool vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) {
@@ -1122,10 +1125,9 @@ void backend_present(NvnTexture *t) {
                 if (shot_held) shot_held = 0, overlay_notice_hold(false);
             } else snprintf(path, sizeof path, "shots/frame_%05llu.png", (unsigned long long)(g_frames + 1));
         }
-        frame_end(shot ? path : NULL, notify);
-        // The game's first frame is presented: a chosen driver that got this far works, so the startup guard's marker
-        // goes and the choice stays for the next start (vk_driver_presented, vk_driver.c).
-        if (!g_frames) vk_driver_presented();
+        // A frame that reached the screen: the startup guard's marker goes (vk_driver_presented, vk_driver.c). Not when
+        // the present failed (out of date, surface lost): that frame never showed, so the guard stays.
+        if (frame_end(shot ? path : NULL, notify)) vk_driver_presented();
     } else {
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
     }

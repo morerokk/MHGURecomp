@@ -82,9 +82,15 @@ bool vk_driver_init(void) {
     // The guard goes down before the driver is opened, and stays until the game's first frame is on the screen
     // (vk_driver_presented): a driver that takes the process down while initialising leaves it there, so the next start
     // recovers rather than dying there again.
+    // Without the marker there is no guard, so the chosen driver is not opened at all: the system driver is the safe
+    // start, and the choice stays for the next one.
     armed = driver_recovery_arm(home, chosen);
-    if (!armed) LOG("[vk] couldn't write %s/%s: a driver that fails can't be recovered from this start\n", home,
-                    DRIVER_RECOVERY_MARKER);
+    if (!armed) {
+        LOG("[vk] couldn't write %s/%s: not opening %s, the game starts on the system driver\n", home,
+            DRIVER_RECOVERY_MARKER, chosen);
+        chosen[0] = 0;
+        return false;
+    }
     // (in a linker namespace that reaches the platform's libraries, where this build can; a plain dlopen otherwise)
     char nserr[512] = "";
     driver_handle = vk_ns_dlopen(chosen, nserr, sizeof nserr);
@@ -117,7 +123,7 @@ system:
 }
 
 // The game's first frame is on the screen: the chosen driver got that far, so a later start has nothing to recover
-// from. (From backend_present, device.c, with the first game frame only; a system start never armed the marker.)
+// from. (From backend_present, device.c, with a game frame whose present succeeded; a system start never armed it.)
 void vk_driver_presented(void) {
 #ifdef __ANDROID__
     if (!armed) return;

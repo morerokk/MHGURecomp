@@ -40,7 +40,8 @@ take the app down at every start with nothing to change it from: the player is l
 
 The port therefore keeps a marker beside the choice. Before it opens a chosen driver it writes
 `vulkan_driver.pending` in the files folder (and flushes it to the disk, so a process that dies in the next moment
-leaves it there), and it deletes it once the game's first frame is on the screen. The loading screen doesn't count.
+leaves it there), and it deletes it once the game's first frame is on the screen. The loading screen doesn't count, and neither does a
+frame whose present failed (out of date, surface lost): it never reached the screen.
 
 A marker found at a start therefore means the last start armed it and never got to a frame: the game runs on the system
 driver that time, and forgets the choice so that the next start is an ordinary one:
@@ -58,6 +59,8 @@ driver back at the next one.
   from then on is used as before.
 - If the choice couldn't be cleared (the files folder is read-only for the app), the marker stays instead, and the
   next start tries again rather than putting the driver back.
+- If the marker can't be written, the chosen driver is not opened at all: that start uses the system driver and the
+  choice stays.
 - A start on the system driver never writes the marker. An ordinary load failure (the file isn't there, it isn't a
   Vulkan library, it has no `vkGetInstanceProcAddr`) is not a crash: the marker is removed there and the choice kept,
   as above.
