@@ -189,6 +189,7 @@ static float hdr_peak(void) {
     return h > 1.0f ? fminf(peak, SCRGB_NITS * h) : peak;
 }
 #else
+#define SCRGB_NITS 80.0f
 #define SCRGB_NITS_GLSL "80.0"
 static float hdr_peak(void) { return config_live_hdr_peak(); }
 #endif
@@ -518,9 +519,11 @@ void vk_hdr_encode(VkCommandBuffer cb, VkRenderPass rp, TexBackend *compose) {
 // into the window image through shaders.c's present.frag.out, encode_frag's maths on the picture as the present draw
 // samples it. The composition image's round trip is skipped: a window-size RGBA16F image written and read back again
 // each frame (about 40 MB at a phone's 2400x1080), a full barrier and a render pass, which mobile GPUs feel most.
+// Its scRGB unit and peak are encode_frag's (SCRGB_NITS, hdr_peak): 203 nits and the display's headroom on macOS, where
+// 80 and the configured peak made the frames with no overlay 2.5 times brighter than the ones with it.
 void vk_hdr_out_params(float h[4], float lum[4]) {
-    h[0] = gamma_value(), h[1] = (float)config_live_hdr_tonemap(), h[2] = present_2020 ? 1.0f : 0.0f, h[3] = 0;
-    lum[0] = config_live_hdr_game(), lum[1] = config_live_hdr_ui(), lum[2] = config_live_hdr_peak(), lum[3] = (float)g_hdr_out;
+    h[0] = gamma_value(), h[1] = (float)config_live_hdr_tonemap(), h[2] = present_2020 ? 1.0f : 0.0f, h[3] = SCRGB_NITS;
+    lum[0] = config_live_hdr_game(), lum[1] = config_live_hdr_ui(), lum[2] = hdr_peak(), lum[3] = (float)g_hdr_out;
 }
 
 // ---- the HDR analysis ([HDR] Analysis, hdr_stats.h): the presented picture measured by a compute pass before it is
