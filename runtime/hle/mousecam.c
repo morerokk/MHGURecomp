@@ -29,6 +29,10 @@
 // eye's, which otherwise ease toward the camera's over many updates (it felt like the stick). (The Bow charging on the move runs both too, but not the aim camera: there
 // the camera's own pitch is the aim, and stays the mouse's.)
 //
+// The stick itself only moves the heading, and the camera update (0x225308) eases +0x9e0 / +0x9e4 toward it each update
+// (0x21c3cc: a share of the gap, times the update's frame time): turns start and stop softly. [Controls] StickCameraSmoothing = Off (issue
+// #443) adds the stick's turn to the eased angles too, after the handler, as for the mouse (stick_unsmoothed).
+//
 // Where neither runs (villages, whose camera doesn't turn, or other cameras) host_input.c gives the mouse to the
 // right stick as before (mousecam_active).
 //
@@ -159,10 +163,23 @@ void mousecam_status(void) {
 
 static int aim_pitch_turn(Cpu *c, uint32_t cam, uint32_t pl, uint32_t mode, int ip);
 
+// [Controls] StickCameraSmoothing Off: the stick's turn this update (what the handler added to the heading) goes to the
+// eased angles as well, so the camera turns with the stick instead of easing after it. Only the turn moves them: a
+// gap the camera was already easing through (a reset behind the hunter) is kept.
+static void stick_unsmoothed(uint32_t cam, uint32_t yaw_to0, uint32_t pitch_to0) {
+    int dy = (int16_t)(uint16_t)(LD32(cam + QC_YAW_TO) - yaw_to0);
+    int dp = (int16_t)LD32(cam + QC_PITCH_TO) - (int16_t)pitch_to0;
+    if (dy) ST32(cam + QC_YAW_NOW, (LD32(cam + QC_YAW_NOW) + (uint32_t)dy) & 0xffffu);
+    if (dp) ST32(cam + QC_PITCH_NOW, (uint32_t)clamp_pitch((int16_t)LD32(cam + QC_PITCH_NOW) + dp) & 0xffffu);
+}
+
 static void camera_stick(Cpu *c) {
     uint32_t cam = c->r[0], invert = c->r[1];
     bool aim_cam = cam == g_aimcam_cam && g_aimcam_runs == g_stick_runs;  // (the aim camera ran since the last time)
+    bool unsmoothed = !aim_cam && sane(cam) && !config_live_stick_camera_smoothing();  // (aiming: the aim camera's angles)
+    uint32_t yaw_to0 = unsmoothed ? LD32(cam + QC_YAW_TO) : 0, pitch_to0 = unsmoothed ? LD32(cam + QC_PITCH_TO) : 0;
     fnhook_call_original(c, FN_CAMERA_STICK);
+    if (unsmoothed) stick_unsmoothed(cam, yaw_to0, pitch_to0);
     g_cam = cam, g_stick_runs++;
     int iy, ip;
     if (!take_turn(invert, &iy, &ip) || !sane(cam)) return;

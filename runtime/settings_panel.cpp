@@ -412,6 +412,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(stick_deadzone[0]);
     SAME(stick_deadzone[1]);
     SAME(camera_key_speed);
+    SAME(stick_camera_smoothing);
     SAME(kbm_prompts);
     SAME(ldn_port);
     SAME(sync_small_monsters);
@@ -2272,6 +2273,7 @@ void reset_section() {
         c.stick_deadzone[0] = f.stick_deadzone[0];
         c.stick_deadzone[1] = f.stick_deadzone[1];
         c.camera_key_speed = f.camera_key_speed;
+        c.stick_camera_smoothing = f.stick_camera_smoothing;
         SDL_strlcpy(c.controller, f.controller, sizeof c.controller);
         c.background_input = f.background_input;
         c.kbm_prompts = f.kbm_prompts;
@@ -2913,6 +2915,7 @@ std::vector<Row> main_rows() {
                (int)hi("LeftStickDeadzone"), 1, ini("LeftStickDeadzone"));
         number(r, "stick.right", "Right stick dead zone (%)", &c.stick_deadzone[1], (int)lo("RightStickDeadzone"),
                (int)hi("RightStickDeadzone"), 1, ini("RightStickDeadzone"));
+        add_bool(r, "camera.smooth", "Stick camera smoothing", &c.stick_camera_smoothing, ini("StickCameraSmoothing"));
         number(r, "camera.keys", "Camera key speed (degrees/s)", &c.camera_key_speed, (int)lo("CameraKeySpeed"),
                (int)hi("CameraKeySpeed"), 5, ini("CameraKeySpeed"));
         add_bool(r, "background", "Background input", &c.background_input, ini("BackgroundInput"));
