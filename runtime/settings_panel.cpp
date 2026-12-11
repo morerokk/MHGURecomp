@@ -39,7 +39,7 @@
 extern "C" const char *plat_utf8_path(const char *path, char *buf, size_t size);  // (runtime/platform.h)
 
 namespace {
-enum class View { Main, Keyboard, CloseChanges, Exit, Restart, Reset, Move, Conflicts, KeyCapture, Keybinds, Actions, Changelog, OfflineFriends, PadPick };
+enum class View { Main, Keyboard, CloseChanges, Exit, Restart, Reset, Move, Conflicts, KeyCapture, Keybinds, Actions, Changelog, OfflineFriends, PadPick, KeepScreens };
 enum class Command { None, Save };
 struct Row {
     std::string id, title, value;
@@ -107,6 +107,11 @@ struct State {
     int capture_bind = -1;     // the keybind (BIND_*) a key is being chosen for; -1: the chat key, -2 the pause key
     bool capture_add = false;  // the key chosen is that keybind's second, else its only one
     bool capture_from_actions = false;  // the keybind or chat key is being chosen from the Game actions screen (Keys)
+    // [Dual Screen] SwapScreens saved and applied at once (Android): KeepScreens asks to keep it, and goes back to
+    // screens_prev at screens_until (SDL_GetTicks) or on Revert, Back or the menu closing (the screen the menu is on
+    // may be one the player can't see or touch). screens_prev -1: nothing asked.
+    int screens_prev = -1;
+    uint64_t screens_until = 0;
 } s;
 std::atomic<bool> request_exit, request_back, is_dirty, is_confirming, is_capturing, capture_mouse, capture_wheel,
     capture_pointing, capture_pad, capture_controller;
@@ -354,7 +359,7 @@ void draw_guides(ImGuiWindow *window, const GuideLayout &layout, float top) {
 }
 bool confirmation() {
     return s.view == View::CloseChanges || s.view == View::Exit || s.view == View::Restart ||
-           s.view == View::Reset;
+           s.view == View::Reset || s.view == View::KeepScreens;
 }
 bool equal(const Config &a, const Config &b) {
 #define SAME(f)                                                                                              \
@@ -407,6 +412,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(stick_deadzone[0]);
     SAME(stick_deadzone[1]);
     SAME(camera_key_speed);
+    SAME(stick_camera_smoothing);
     SAME(kbm_prompts);
     SAME(ldn_port);
     SAME(sync_small_monsters);
@@ -473,7 +479,7 @@ bool equal(const Config &a, const Config &b) {
         return false;
 #ifdef MHGU_DUAL_SCREEN
     if (a.second_display != b.second_display || strcmp(a.bottom_panels, b.bottom_panels) || a.bottom_background != b.bottom_background ||
-        strcmp(a.bottom_wallpaper, b.bottom_wallpaper) || a.bottom_window != b.bottom_window)
+        strcmp(a.bottom_wallpaper, b.bottom_wallpaper) || a.bottom_window != b.bottom_window || a.swap_screens != b.swap_screens)
         return false;
 #endif
     for (int n = 0; n < 4; ++n)
@@ -558,7 +564,54 @@ void discard() {
     s.error.clear();
     s.saved_notice = false;
 }
+#ifdef MHGU_DUAL_SCREEN
+// [Dual Screen] SwapScreens changed by Save (applied at once): KeepScreens asks whether to keep it for 15 seconds.
+// (over the tab, whatever dialog the Save came from: Keep or Go back returns to the tab)
+constexpr uint64_t KEEP_SCREENS_MS = 15000;
+void screens_ask(int previous) {
+    s.screens_prev = previous;
+    s.screens_until = SDL_GetTicks() + KEEP_SCREENS_MS;
+    s.view = View::Main;
+    s.origins.clear();
+    s.focus = "dual.swap";  // (where Keep or Go back returns to)
+    push(View::KeepScreens, "screens.keep");
+}
+// Back to the screens as they were: in the ini too (only SwapScreens: nothing else changed since that Save)
+void screens_revert() {
+    if (s.screens_prev < 0)
+        return;
+    int prev = s.screens_prev;
+    s.screens_prev = -1;
+    g_config.swap_screens = s.draft.swap_screens = s.saved.swap_screens = prev;
+    config_second_display_request();  // (applied by the UI thread: nvn/vulkan/second_display_android.c)
+    char error[512];
+    Config c = s.saved;
+    if (!config_save(&c, error, sizeof error))
+        s.error = settings_text(s.draft.language, error);
+    if (s.view == View::KeepScreens)
+        pop();
+}
+void screens_keep() {
+    s.screens_prev = -1;
+    if (s.view == View::KeepScreens)
+        pop();
+}
+bool screens_asking() { return s.screens_prev >= 0; }
+// Each frame, open or not: the time up (or the menu closed without Keep) goes back
+void screens_tick(bool open) {
+    if (s.screens_prev >= 0 && (!open || SDL_GetTicks() >= s.screens_until))
+        screens_revert();
+}
+#else
+bool screens_asking() { return false; }
+#endif
 void ask_back(bool *open) {
+#ifdef MHGU_DUAL_SCREEN
+    if (s.view == View::KeepScreens) {  // (Back is Revert)
+        screens_revert();
+        return;
+    }
+#endif
     if (s.dropdown.open)
         close_dropdown();
     else if (s.view != View::Main) {
@@ -2220,6 +2273,7 @@ void reset_section() {
         c.stick_deadzone[0] = f.stick_deadzone[0];
         c.stick_deadzone[1] = f.stick_deadzone[1];
         c.camera_key_speed = f.camera_key_speed;
+        c.stick_camera_smoothing = f.stick_camera_smoothing;
         SDL_strlcpy(c.controller, f.controller, sizeof c.controller);
         c.background_input = f.background_input;
         c.kbm_prompts = f.kbm_prompts;
@@ -2294,6 +2348,7 @@ void reset_section() {
         SDL_strlcpy(c.bottom_panels, f.bottom_panels, sizeof c.bottom_panels);
         c.bottom_background = f.bottom_background;
         SDL_strlcpy(c.bottom_wallpaper, f.bottom_wallpaper, sizeof c.bottom_wallpaper);
+        c.swap_screens = f.swap_screens;
 #endif
         break;
 #endif
@@ -2619,6 +2674,10 @@ void dual_screen_rows(std::vector<Row> &r) {
 #endif
     if (!there) return;
     if (!c.second_display) return;  // (its options only while it is on)
+#ifdef __ANDROID__
+    add_bool(r, "dual.swap", "Swap screens", &c.swap_screens, ini("SwapScreens"));
+    r.back().help = tr("The game on the second screen and the bottom screen on the one the app opened on, for devices whose second screen is the top one (such as the Retroid Dual Screen add-on). Applies at Save; keep it within 15 seconds or the screens switch back by themselves.");
+#endif
     constexpr int n = (int)(sizeof bottom_layouts / sizeof bottom_layouts[0]);
     std::vector<std::string> names;
     int now = n;
@@ -2856,6 +2915,7 @@ std::vector<Row> main_rows() {
                (int)hi("LeftStickDeadzone"), 1, ini("LeftStickDeadzone"));
         number(r, "stick.right", "Right stick dead zone (%)", &c.stick_deadzone[1], (int)lo("RightStickDeadzone"),
                (int)hi("RightStickDeadzone"), 1, ini("RightStickDeadzone"));
+        add_bool(r, "camera.smooth", "Stick camera smoothing", &c.stick_camera_smoothing, ini("StickCameraSmoothing"));
         number(r, "camera.keys", "Camera key speed (degrees/s)", &c.camera_key_speed, (int)lo("CameraKeySpeed"),
                (int)hi("CameraKeySpeed"), 5, ini("CameraKeySpeed"));
         add_bool(r, "background", "Background input", &c.background_input, ini("BackgroundInput"));
@@ -3206,7 +3266,14 @@ bool save() {
     g_config.bottom_background = s.draft.bottom_background;
     SDL_strlcpy(g_config.bottom_wallpaper, s.draft.bottom_wallpaper, sizeof g_config.bottom_wallpaper);
     g_config.bottom_window = s.draft.bottom_window;
+    int swapped_before = g_config.swap_screens;
+    g_config.swap_screens = s.draft.swap_screens;
     config_second_display_request();  // (applied by the UI thread: nvn/vulkan/second_display*.c)
+#ifdef __ANDROID__
+    // (the game moved to the other screen, or back: kept only once the player says so, below)
+    if (swapped_before != g_config.swap_screens && g_config.second_display && config_second_display_available())
+        screens_ask(swapped_before);
+#endif
 #endif
     s.saved_notice = true;
     s.error.clear();
@@ -3358,13 +3425,20 @@ std::vector<Row> rows_for_view(bool *open) {
             s.position_override = true;
             pop();
         });
+#ifdef MHGU_DUAL_SCREEN
+    } else if (s.view == View::KeepScreens) {
+        uint64_t now = SDL_GetTicks();
+        int left = now < s.screens_until ? (int)((s.screens_until - now + 999) / 1000) : 0;
+        action(r, "screens.keep", tr("Keep"), []() { screens_keep(); });
+        action(r, "screens.revert", fmt("Go back (%d)", left), []() { screens_revert(); });
+#endif
     } else {
         action(r, "dialog.cancel", tr("Cancel"), []() { pop(); });
         if (s.view == View::Reset)
             action(r, "dialog.reset", tr("Reset"), []() { reset_section(); });
         if (s.view == View::CloseChanges) {
             action(r, "dialog.save", tr("Save and close"), [open]() {
-                if (save())
+                if (save() && !screens_asking())  // (a screen swap to keep first: its question shows instead)
                     *open = false;
             });
             action(r, "dialog.discard", tr("Discard and close"), [open]() {
@@ -3374,7 +3448,7 @@ std::vector<Row> rows_for_view(bool *open) {
         }
         if (s.view == View::Exit) {
             action(r, "dialog.exit", tr((dirty() || pending_text()) ? "Save and exit" : "Exit game"), []() {
-                if ((!dirty() && !pending_text()) || save())
+                if (((!dirty() && !pending_text()) || save()) && !screens_asking())
                     ui_request_action(false);
             });
             if (dirty() || pending_text())
@@ -3382,7 +3456,7 @@ std::vector<Row> rows_for_view(bool *open) {
         }
         if (s.view == View::Restart)
             action(r, "dialog.restart", tr("Save and restart"), []() {
-                if (save())
+                if (save() && !screens_asking())
                     ui_request_action(true);
             });
     }
@@ -3857,6 +3931,9 @@ void settings_panel_before_frame(bool open) {
     }
 }
 void settings_panel(bool *open) {
+#ifdef MHGU_DUAL_SCREEN
+    screens_tick(*open);
+#endif
     if (!*open) {
         s.editing = false;
         is_dirty = false;
@@ -4106,6 +4183,8 @@ void settings_panel(bool *open) {
                                 : tr(s.view == View::Exit         ? "Exit game?"
                                      : s.view == View::Restart    ? "Restart game?"
                                      : s.view == View::Reset      ? "Reset this tab?"
+                                     : s.view == View::KeepScreens
+                                         ? "Keep the screens like this? If nothing is chosen, they switch back by themselves."
                                      : s.view == View::Move       ? "Move menu"
                                      : s.view == View::Conflicts  ? "Mod conflicts"
                                      : s.view == View::OfflineFriends ? "Offline friends"
@@ -4210,7 +4289,7 @@ void settings_panel(bool *open) {
     if (s.command != Command::None) {
         auto cmd = s.command;
         s.command = Command::None;
-        if (cmd == Command::Save && save())
+        if (cmd == Command::Save && save() && !screens_asking())
             focus("reset");
     }
     if (!equal(before, s.draft) && dirty())

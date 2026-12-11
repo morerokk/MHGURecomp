@@ -207,6 +207,19 @@ box, a held finger lights the Hunter Art panel, turning it off and on and unplug
 a real dual-screen device (which screen Android calls external: the Thor's top one), the Vulkan 1.1 path (fence counts
 instead of the timeline), the D-pad panel's camera.
 
+Swap screens ([Dual Screen] SwapScreens, issue #551, 2026-12-11): the Retroid Dual Screen add-on is display 1 on top of
+the handheld's own display 0, so the game opened on the bottom screen and the panels went on top. An activity can't move
+to another display while it runs, so the pictures swap instead: the Presentation's SurfaceView goes to the renderer
+(second_display_game_window; device.c surface_ready moves the swapchain there at its next frame, and back), and the bottom
+screen goes on a SurfaceView over SDL's in the activity (setZOrderMediaOverlay). DualScreen.java tells SDL its window has
+the Presentation's size (nativeSetScreenResolution + onNativeResize, again after SDL's own surfaceChanged) and hands the
+Presentation's touches to SDL's view, scaled to it, so the game, its menus and the touch pointer follow the picture; the
+keys stay with the activity. The bottom picture now follows its surface's size (it was fixed at the first one). Save in
+the settings menu applies it at once and asks Keep / Go back (15 s): Go back, Back or the time running out restore the
+old value, in the ini too. Tested 2026-12-11 on the emulator (second display 1080x1240): swap on and off from the menu,
+the timeout, Keep, Back, a tap on the second display (a settings tab), leaving the app and coming back, a cold start
+swapped. Not tested: a real Retroid add-on, a touch on the bottom screen's panels in a quest while swapped.
+
 On PC (same day) the same picture goes into an SDL window of its own on another monitor than the game's
 (second_display_desktop.c; Display tab, greyed out with one monitor): borderless over that monitor (Wayland: full screen
 on it), SDL_WINDOW_NOT_FOCUSABLE, touches and left clicks press the panels, all on the UI thread (ui.c). Its events never

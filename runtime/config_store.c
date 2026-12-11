@@ -57,6 +57,7 @@ static SDL_AtomicInt live_vsync = {1};
 static SDL_AtomicInt live_face;
 static SDL_AtomicInt live_stick_deadzone[2] = {{39}, {39}};
 static SDL_AtomicInt live_camera_key_speed = {165};
+static SDL_AtomicInt live_stick_camera_smoothing = {1};
 static SDL_SpinLock live_controller_lock;  // [Controls] Controller (runtime/host_input.c)
 static char live_controller[sizeof saved.controller] = "Auto";
 static int live_controller_gen;
@@ -137,6 +138,8 @@ static void publish_live(const Config *c, bool all) {
     for (int i = 0; i < 2; i++)
         if (all || c->stick_deadzone[i] != saved.stick_deadzone[i]) SDL_SetAtomicInt(&live_stick_deadzone[i], c->stick_deadzone[i]);
     if (all || c->camera_key_speed != saved.camera_key_speed) SDL_SetAtomicInt(&live_camera_key_speed, c->camera_key_speed);
+    if (all || c->stick_camera_smoothing != saved.stick_camera_smoothing)
+        SDL_SetAtomicInt(&live_stick_camera_smoothing, c->stick_camera_smoothing);
     if (all || strcmp(c->controller, saved.controller)) {
         SDL_LockSpinlock(&live_controller_lock);
         SDL_strlcpy(live_controller, c->controller, sizeof live_controller);
@@ -262,6 +265,7 @@ int config_live_vsync(void) { return SDL_GetAtomicInt(&live_vsync); }
 int config_live_menu_confirm(void) { return SDL_GetAtomicInt(&live_menu_confirm); }
 int config_live_face_buttons(void) { return SDL_GetAtomicInt(&live_face); }
 int config_live_camera_key_speed(void) { return SDL_GetAtomicInt(&live_camera_key_speed); }
+int config_live_stick_camera_smoothing(void) { return SDL_GetAtomicInt(&live_stick_camera_smoothing); }
 int config_live_stick_deadzone(int stick) { return SDL_GetAtomicInt(&live_stick_deadzone[stick != 0]); }
 int config_live_controller(char *buf, size_t size) {
     SDL_LockSpinlock(&live_controller_lock);

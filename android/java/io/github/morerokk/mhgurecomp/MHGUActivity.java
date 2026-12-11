@@ -339,6 +339,11 @@ public class MHGUActivity extends SDLActivity {
     // restarted. A screen reader has nothing to read in the game, so its views aren't offered to those services at all.
     // (Services that watch keys or the foreground app still work: they don't need the views. Dialogs are their own
     // windows and stay readable.) DualScreen does the same for the bottom screen.
+    // SDL's view (the game's surface, its touches): DualScreen's SwapScreens hands it the second display's touches.
+    static View sdlView() {
+        return mSurface;
+    }
+
     static void hideFromAccessibility(Window w) {
         if (w != null) w.getDecorView().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     }

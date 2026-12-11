@@ -112,6 +112,7 @@
     .face_buttons = FACE_POSITION,                                                                  \
     .stick_deadzone = {39, 39},                                                                     \
     .camera_key_speed = 165,                                                                        \
+    .stick_camera_smoothing = 1,                                                                    \
     .controller = "Auto",                                                                           \
     .menu_confirm = MENU_CONFIRM_ORIGINAL,                                                          \
     .background_input = 1,                                                                          \
@@ -438,6 +439,11 @@ static const char DEFAULT_INI[] =
     "; Between 10 and 720\n"
     "; Default: 165 (about the right stick at full tilt)\n"
     "CameraKeySpeed = 165\n"
+    "\n"
+    "; In a hunt the game eases the camera toward where the stick turns it, so turns speed up and slow down gently. Off: the\n"
+    "; camera turns exactly with the stick, as mouse look does (it still eases when it resets behind you or follows a target)\n"
+    "; Default: On\n"
+    "StickCameraSmoothing = On\n"
     "\n"
     "; The controller this window reads. Auto: any controller, the one a button was last pressed on. Pick one in the\n"
     "; settings menu (Controls) when two copies of the game run on one computer, one controller each\n"
@@ -825,6 +831,13 @@ static const char DEFAULT_INI[] =
     "; size on any monitor, the panels kept in shape; click it and press F11 for full screen on its monitor and back)\n"
     "; Default: FullScreen\n"
     "Window = FullScreen\n"
+#else
+    "\n"
+    "; On: the game on the second screen and the bottom screen on the one the app opened on, for devices whose second\n"
+    "; screen is the top one (the Retroid Dual Screen add-on). Off: the game where the app opened, the bottom screen on\n"
+    "; the other one\n"
+    "; Default: Off\n"
+    "SwapScreens = Off\n"
 #endif
 #endif
     ;
@@ -1016,6 +1029,7 @@ const ConfigSetting g_settings[] = {
     {"Controls", "LeftStickDeadzone", SET_INT, F(stick_deadzone[0]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
     {"Controls", "RightStickDeadzone", SET_INT, F(stick_deadzone[1]), 0, 0, 90, NULL, NULL, false, ERR_MISC},
     {"Controls", "CameraKeySpeed", SET_INT, F(camera_key_speed), 0, 10, 720, NULL, NULL, false, ERR_MISC},
+    ON_OFF("Controls", "StickCameraSmoothing", stick_camera_smoothing, false),
     {"Controls", "Controller", SET_TEXT, F(controller), sizeof g_config.controller, 0, 0, NULL, NULL, false, ERR_MISC},
     {"Controls", "MenuConfirm", SET_CHOICE, F(menu_confirm), 0, 0, 0, "Original,South,East", NULL, false, ERR_CONFIRM},
     ON_OFF("Controls", "BackgroundInput", background_input, false),
@@ -1048,6 +1062,7 @@ const ConfigSetting g_settings[] = {
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
     {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},
+    ON_OFF("Dual Screen", "SwapScreens", swap_screens, false),
 #endif
     {"Multiplayer", "Join", SET_TEXT, F(ldn_join), sizeof g_config.ldn_join, 0, 0, NULL, NULL, false, ERR_NET},
     {"Multiplayer", "Server", SET_TEXT, F(ldn_server), sizeof g_config.ldn_server, 0, 0, NULL, NULL, false, ERR_SERVER},
