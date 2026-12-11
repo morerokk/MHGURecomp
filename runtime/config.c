@@ -825,6 +825,13 @@ static const char DEFAULT_INI[] =
     "; size on any monitor, the panels kept in shape; click it and press F11 for full screen on its monitor and back)\n"
     "; Default: FullScreen\n"
     "Window = FullScreen\n"
+#else
+    "\n"
+    "; On: the game on the second screen and the bottom screen on the one the app opened on, for devices whose second\n"
+    "; screen is the top one (the Retroid Dual Screen add-on). Off: the game where the app opened, the bottom screen on\n"
+    "; the other one\n"
+    "; Default: Off\n"
+    "SwapScreens = Off\n"
 #endif
 #endif
     ;
@@ -1048,6 +1055,7 @@ const ConfigSetting g_settings[] = {
     {"Dual Screen", "Background", SET_CHOICE, F(bottom_background), 0, 0, 0, "Wallpaper,Dark,Black", NULL, false, ERR_MISC},
     {"Dual Screen", "Wallpaper", SET_TEXT, F(bottom_wallpaper), sizeof g_config.bottom_wallpaper, 0, 0, NULL, NULL, false, ERR_WALLPAPER},
     {"Dual Screen", "Window", SET_CHOICE, F(bottom_window), 0, 0, 0, "FullScreen,Windowed|Window", NULL, false, ERR_MISC},
+    ON_OFF("Dual Screen", "SwapScreens", swap_screens, false),
 #endif
     {"Multiplayer", "Join", SET_TEXT, F(ldn_join), sizeof g_config.ldn_join, 0, 0, NULL, NULL, false, ERR_NET},
     {"Multiplayer", "Server", SET_TEXT, F(ldn_server), sizeof g_config.ldn_server, 0, 0, NULL, NULL, false, ERR_SERVER},

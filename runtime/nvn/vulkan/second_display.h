@@ -28,6 +28,16 @@ bool second_display_event(const union SDL_Event *e);
 // comes with the last window), so ui.c takes the game window's close request for it.
 bool second_display_window_open(void);
 
+#ifdef __ANDROID__
+// [Dual Screen] SwapScreens: the game's picture on the second display, the bottom screen on the game's own. The game's
+// window there (an ANativeWindow*), held for the caller (ANativeWindow_release it), or NULL: the game stays on SDL's
+// window. The renderer's thread (device.c surface_ready), each frame.
+void *second_display_game_window(void);
+// The renderer tells which window its surface is on now (NULL none): the second display's window waits for it to be
+// let go before it goes (Java's surfaceDestroyed).
+void second_display_game_window_using(void *window);
+#endif
+
 // ---- the picture, the same on every platform (second_display.c)
 // What the panel shows, w x h RGBA8 (opaque): the game's newest bottom picture when there is one, the background alone
 // before the first and a while after the last (out of a quest), with the wallpaper round the panels. Call it as often as
