@@ -108,6 +108,12 @@ static const MenuGeom builtin[] = {
     // screenshot (2026-11-15)
     {.lr = 0x3b8514u, .x = 896, .y = 100, .w = 356, .h = 36, .dy = 38, .z = 97, .kw = 178, .kh = 18, .builtin = true,
      .offmask = 0x3f, .offy = {0, 38, 76, 114, 152, 254}, .cols = 1},  // (every row: one not given goes by the nearest)
+    // Create Hub's page 1 (and the Hub's Hub Settings): its nine rows 36 apart (as learned), then Autokick Cheaters, the
+    // row the recomp adds (runtime/hle/hubak.c: the cursor has 11 cells while it moves), then the Create Hub button below
+    // the window, a highlight of its own (Anm_cursor_M31: 194 x 28 at 1057, 488 with the row added). Without the row
+    // (a layout hubak doesn't know) the button is cell 9, where the learned geometry had it.
+    {.lr = 0x7e2e74u, .x = 784, .y = 102, .w = 468, .h = 34, .dy = 36, .z = 100, .kw = 234, .kh = 17, .builtin = true,
+     .offmask = 0x7ff, .offx = {[10] = 273}, .offy = {0, 36, 72, 108, 144, 180, 216, 252, 288, 324, 386}, .cols = 1},
     {CALL_PAUSE_MENU, 970, 101, 282, 34, 0, 36, 97, 141, 17, 0, 0, true},
     {CALL_TITLE_MENU, 170, 153, 940, 64, 0, 84, 0, 0, 0, 0, 0, true},
     {CALL_TITLE_OPTIONS, 170, 195, 940, 64, 0, 84, 0, 0, 0, 0, 0, true},

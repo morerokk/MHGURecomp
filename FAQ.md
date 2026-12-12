@@ -1,3 +1,5 @@
+<p align="center"><b>English</b> · <a href="FAQ.es.md">Español</a> · <a href="FAQ.zh-CN.md">简体中文</a> · <a href="FAQ.ko.md">한국어</a></p>
+
 # Frequently Asked Questions
 
 ## How do I transfer my savegames from an emulator?
@@ -39,6 +41,25 @@ Have an MHGURecomp player host the right kind of server, and join it from the em
 
 You should avoid playing on public emulator servers without permission from the person hosting said server.
 
+### How to setup Ryujinx to play with MHGURecomp players
+
+Ryujinx and Ryubing have made this irritatingly difficult, since you cannot configure an LDN server in the UI, you have to set it in the config.json file.
+
+**The MHGURecomp player should ideally host, and follow these steps:**
+
+- Obtain your public IP (such as from whatismyip.com)
+- Make sure the default port (30456) is forwarded to your PC, both TCP and UDP
+- Give this IP address and port to your friends
+- Enable `RyuServe` in the Network settings (F1 menu)
+- Host a hub ingame
+
+**The Ryujinx players have to follow these steps:**
+
+- Open `%Appdata%\Ryujinx\Config.json`
+- Find the `"ldn_server": ""` entry
+- Change it to `"ldn_server": "xxx.xxx.xxx.xxx:30456"`
+- Search Hubs ingame, you should be able to find the recomp player's hub and join it
+
 ## Can I play with friends who are playing on gu-native?
 
 Yes, with the [emulator crossplay](https://github.com/morerokk/MHGURecomp#crossplay-with-emulators-experimental) feature.
@@ -60,8 +81,6 @@ Use the [High FPS Fixes](https://gamebanana.com/mods/739130) mod on emulators, i
 ## My game is crashing/I found a bug!
 
 [Open an issue.](https://github.com/morerokk/MHGURecomp/issues/new/choose) Make sure to include a log.txt file from your game folder.
-
-If the crash says `vkQueueSubmit failed: -4` ("device lost", seen mostly on Intel graphics), first try turning on **Compatibility mode** in the settings menu's Graphics tab and restart the game. Mention in your issue whether it helped.
 
 ## Where can I put feature requests?
 

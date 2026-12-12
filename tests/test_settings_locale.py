@@ -134,7 +134,7 @@ class SettingsLocaleTest(unittest.TestCase):
 
         # notices on screen (runtime/net/ldn.c, runtime/hle/autojoin.c: UI_TEXT("..."))
         notices = literals(" ".join(re.findall(r'UI_TEXT\((' + LITERAL + r')\)', "".join(
-            (ROOT / f).read_text(encoding="utf-8") for f in ("runtime/net/ldn.c", "runtime/hle/autojoin.c")))))
+            (ROOT / f).read_text(encoding="utf-8") for f in ("runtime/net/ldn.c", "runtime/hle/autojoin.c", "runtime/hle/hubak.c")))))
         self.assertTrue(notices)
         self.assertFalse(set(notices) - set(keys), f"Untranslated notices: {sorted(set(notices) - set(keys))}")
 

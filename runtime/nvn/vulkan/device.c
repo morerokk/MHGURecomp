@@ -29,6 +29,10 @@
 #ifdef __APPLE__
 #include <vulkan/vulkan_metal.h>  // (VK_EXT_metal_objects: MetalFX, metalfx.m)
 #endif
+#ifdef __ANDROID__
+#include <android/native_window.h>
+#include <vulkan/vulkan_android.h>
+#endif
 #ifdef MHGU_DUAL_SCREEN
 #include "bottom_hud.h"
 #include "second_display.h"
@@ -863,18 +867,41 @@ static VkSemaphore binary_semaphore(void) {
 }
 
 #ifdef __ANDROID__
-static void *surface_window;  // the window g_vk.surface was made for
+static void *surface_window;  // the window g_vk.surface was made for, held (ANativeWindow_acquire) while it is
 
 static void *android_window(void) {
     return SDL_GetPointerProperty(SDL_GetWindowProperties(ui_window()), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
 }
 
+// The window the game's picture goes on, held for the caller (ANativeWindow_release it): the second display's while
+// [Dual Screen] SwapScreens has the game there (second_display_android.c), else SDL's. NULL: none now (the app away).
+static void *game_window_hold(void) {
+#ifdef MHGU_DUAL_SCREEN
+    void *w = second_display_game_window();
+    if (w) return w;
+#endif
+    void *s = android_window();
+    if (s) ANativeWindow_acquire((ANativeWindow *)s);
+    return s;
+}
 #endif
 
-// (every platform: backend_init makes the first surface with it. A chosen driver is Android's only)
-static bool make_surface(void) {
+// (every platform: backend_init makes the first surface with it. win: Android's window for it, SDL's or the second
+// display's (game_window_hold); elsewhere unused. A chosen driver is Android's only)
+static bool make_surface(void *win) {
 #ifdef __ANDROID__
-    if (vk_driver_custom()) return vk_driver_create_surface(g_vk.inst, android_window(), &g_vk.surface);
+    if (vk_driver_custom()) return vk_driver_create_surface(g_vk.inst, win, &g_vk.surface);
+    if (win != android_window()) {  // (not SDL's window: made here as SDL would make it)
+        PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
+        PFN_vkCreateAndroidSurfaceKHR create = gipa ? (PFN_vkCreateAndroidSurfaceKHR)gipa(g_vk.inst, "vkCreateAndroidSurfaceKHR") : NULL;
+        VkAndroidSurfaceCreateInfoKHR ci = {.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
+                                            .window = (struct ANativeWindow *)win};
+        VkResult r = create ? create(g_vk.inst, &ci, NULL, &g_vk.surface) : VK_ERROR_EXTENSION_NOT_PRESENT;
+        if (r != VK_SUCCESS) SDL_SetError("vkCreateAndroidSurfaceKHR: %d", (int)r);
+        return r == VK_SUCCESS;
+    }
+#else
+    (void)win;
 #endif
     return SDL_Vulkan_CreateSurface(ui_window(), g_vk.inst, NULL, &g_vk.surface);
 }
@@ -900,25 +927,37 @@ static void surface_destroy(void) {
     if (vk_driver_custom()) vk_driver_destroy_surface(g_vk.inst, g_vk.surface);
     else SDL_Vulkan_DestroySurface(g_vk.inst, g_vk.surface, NULL);
     g_vk.surface = VK_NULL_HANDLE;
+    if (surface_window) ANativeWindow_release((ANativeWindow *)surface_window);
     surface_window = NULL;
+#ifdef MHGU_DUAL_SCREEN
+    second_display_game_window_using(NULL);  // (the second display's window, if it was that, may go now)
+#endif
 }
 
 // Is there a surface to draw on? Lets go of a dead one (a window can only have one surface, and the memory is better
-// given back while the app is away) and makes one on the window Android has now.
+// given back while the app is away) and makes one on the window Android has now: SDL's, or with [Dual Screen]
+// SwapScreens the second display's (the game moves between the two at once: second_display_android.c).
 static bool surface_ready(void) {
-    void *win = android_window();
-    if (win && win == surface_window && !surface_lost) return true;
+    void *win = game_window_hold();
+    if (win && win == surface_window && !surface_lost) {
+        ANativeWindow_release((ANativeWindow *)win);  // (surface_window holds it already)
+        return true;
+    }
     if (g_vk.swapchain) LOG("[vk] the window went away: surface closed\n");
     if (g_vk.surface) surface_destroy();
     surface_lost = false;
     if (!win) return false;
-    if (!make_surface()) {
+    if (!make_surface(win)) {
         if (!vk_driver_custom()) LOG("[vk] no new surface yet: %s\n", SDL_GetError());
         else LOG("[vk] no new surface yet (driver %s)\n", vk_driver_name());
         g_vk.surface = VK_NULL_HANDLE;
+        ANativeWindow_release((ANativeWindow *)win);
         return false;
     }
-    surface_window = win;
+    surface_window = win;  // (keeps the hold)
+#ifdef MHGU_DUAL_SCREEN
+    second_display_game_window_using(win);
+#endif
     create_swapchain();
     return !surface_lost;
 }
@@ -1331,14 +1370,14 @@ static void exit_handler(void) {
     _exit(rt_exit_status());  // (rt_exit's code: exit()'s own status never reaches here)
 }
 
+#ifdef __APPLE__
 // The window's Vulkan surface. On macOS it is a Metal view + CAMetalLayer that SDL adds to the window, which AppKit only
 // takes from the main thread: made from the game thread that initialises NVN, the layer never reached the screen
 // (a black window, frames presented without an error). The main thread is in ui_run's event loop, which runs it.
-static bool surface_ok;
-static void create_surface(void *unused) {
-    (void)unused;
-    surface_ok = make_surface();
+static void create_surface(void *result) {
+    *(bool *)result = make_surface(NULL);
 }
+#endif
 
 // The window's state for a stall's log line (SDL_GetWindowFlags only reads the window's flags: fine off its thread)
 static void window_state(char *out, size_t n) {
@@ -1390,18 +1429,23 @@ void backend_init(void) {
     create_instance();
 #ifdef __ANDROID__
     while (!android_window()) SDL_Delay(50);  // (minimised right at the start: no window until the app comes back)
+    void *first = android_window();  // (SDL's: SwapScreens moves the game at the first frame, surface_ready)
+    ANativeWindow_acquire((ANativeWindow *)first);
+#elif !defined(__APPLE__)
+    void *first = NULL;
 #endif
 #ifdef __APPLE__
-    if (!SDL_RunOnMainThread(create_surface, NULL, true)) FATAL("SDL_RunOnMainThread: %s\n", SDL_GetError());
+    bool surface_ok = false;
+    if (!SDL_RunOnMainThread(create_surface, &surface_ok, true)) FATAL("SDL_RunOnMainThread: %s\n", SDL_GetError());
 #else
-    create_surface(NULL);
+    bool surface_ok = make_surface(first);
 #endif
     if (!surface_ok) {
         if (!vk_driver_custom()) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
         FATAL("the chosen Vulkan driver (%s) made no surface\n", vk_driver_name());
     }
 #ifdef __ANDROID__
-    surface_window = android_window();
+    surface_window = first;
 #endif
     pick_device();
     create_device();

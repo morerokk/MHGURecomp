@@ -22,7 +22,8 @@
   <a href="#controles">Controles</a> ·
   <a href="#ajustes">Ajustes</a> ·
   <a href="#mods">Mods</a> ·
-  <a href="#compilar-desde-el-código-fuente">Compilar</a>
+  <a href="#compilar-desde-el-código-fuente">Compilar</a> ·
+  <a href="FAQ.es.md">Preguntas frecuentes</a>
 </p>
 
 # MHGU Recomp

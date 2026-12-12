@@ -28,7 +28,8 @@ void discord_init(void);
 // as Discord's rate limit allows. NULL: nothing is shown.
 void discord_set_activity(const DiscordActivity *a);
 // runtime/hle/presence.c: the game's state into an activity (each frame, from the game's input polling)
-void presence_tick(void);
+struct Cpu;
+void presence_tick(struct Cpu *c);  // (c: the game thread's, to ask the game for names)
 bool presence_hunter_name(char *out, size_t size);  // the loaded hunter's name (UTF-8); false: none yet
 
 #ifdef __cplusplus

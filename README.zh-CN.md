@@ -22,7 +22,8 @@
   <a href="#操作">操作</a> ·
   <a href="#设置">设置</a> ·
   <a href="#模组">模组</a> ·
-  <a href="#从源码构建">从源码构建</a>
+  <a href="#从源码构建">从源码构建</a> ·
+  <a href="FAQ.zh-CN.md">常见问题</a>
 </p>
 
 # MHGU Recomp

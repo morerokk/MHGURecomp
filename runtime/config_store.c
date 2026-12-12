@@ -17,6 +17,8 @@
 #endif
 
 static Config saved, startup;
+// (saves come from the settings menu and from the game's own windows: runtime/hle/hubak.c, on the game's thread)
+static SDL_SpinLock saved_lock, save_lock;
 static bool have_saved, runtime_ready, runtime_fsr;
 static SDL_AtomicInt window_focused = {1};
 // [Display]
@@ -55,6 +57,7 @@ static SDL_AtomicInt live_vsync = {1};
 static SDL_AtomicInt live_face;
 static SDL_AtomicInt live_stick_deadzone[2] = {{39}, {39}};
 static SDL_AtomicInt live_camera_key_speed = {165};
+static SDL_AtomicInt live_stick_camera_smoothing = {1};
 static SDL_SpinLock live_controller_lock;  // [Controls] Controller (runtime/host_input.c)
 static char live_controller[sizeof saved.controller] = "Auto";
 static int live_controller_gen;
@@ -139,6 +142,8 @@ static void publish_live(const Config *c, bool all) {
     for (int i = 0; i < 2; i++)
         if (all || c->stick_deadzone[i] != saved.stick_deadzone[i]) SDL_SetAtomicInt(&live_stick_deadzone[i], c->stick_deadzone[i]);
     if (all || c->camera_key_speed != saved.camera_key_speed) SDL_SetAtomicInt(&live_camera_key_speed, c->camera_key_speed);
+    if (all || c->stick_camera_smoothing != saved.stick_camera_smoothing)
+        SDL_SetAtomicInt(&live_stick_camera_smoothing, c->stick_camera_smoothing);
     if (all || strcmp(c->controller, saved.controller)) {
         SDL_LockSpinlock(&live_controller_lock);
         SDL_strlcpy(live_controller, c->controller, sizeof live_controller);
@@ -218,7 +223,9 @@ static void publish_live(const Config *c, bool all) {
 }
 void config_store_loaded(const Config *c) {
     publish_live(c, !have_saved);
+    SDL_LockSpinlock(&saved_lock);
     saved = *c; have_saved = true;
+    SDL_UnlockSpinlock(&saved_lock);
     SDL_SetAtomicInt(&language, c->language);
     SDL_SetAtomicInt(&volume, c->volume);
     SDL_SetAtomicInt(&mute_in_background, c->mute_in_background);
@@ -262,6 +269,7 @@ int config_live_vsync(void) { return SDL_GetAtomicInt(&live_vsync); }
 int config_live_menu_confirm(void) { return SDL_GetAtomicInt(&live_menu_confirm); }
 int config_live_face_buttons(void) { return SDL_GetAtomicInt(&live_face); }
 int config_live_camera_key_speed(void) { return SDL_GetAtomicInt(&live_camera_key_speed); }
+int config_live_stick_camera_smoothing(void) { return SDL_GetAtomicInt(&live_stick_camera_smoothing); }
 int config_live_stick_deadzone(int stick) { return SDL_GetAtomicInt(&live_stick_deadzone[stick != 0]); }
 int config_live_controller(char *buf, size_t size) {
     SDL_LockSpinlock(&live_controller_lock);
@@ -362,7 +370,12 @@ void config_live_ldn(char *server, size_t server_size, char *key, size_t key_siz
     SDL_UnlockSpinlock(&live_ldn_lock);
 }
 int config_language(void) { return SDL_GetAtomicInt(&language); }
-Config config_editable(void) { return saved; }
+Config config_editable(void) {
+    SDL_LockSpinlock(&saved_lock);
+    Config c = saved;
+    SDL_UnlockSpinlock(&saved_lock);
+    return c;
+}
 float config_audio_gain(void) {
     if (SDL_GetAtomicInt(&mute_in_background) && !SDL_GetAtomicInt(&window_focused)) return 0.0f;
     return SDL_GetAtomicInt(&volume) / 100.0f;
@@ -449,7 +462,14 @@ static bool line_says(const Entry *e, const char *eq, const Config *c) {
     Config read = *c;
     return config_parse(e->setting, v, &read) && config_equal(e->setting, &read, c);
 }
+static bool save_file(const Config *c, char *error, size_t error_size);
 bool config_save(const Config *c, char *error, size_t error_size) {
+    SDL_LockSpinlock(&save_lock);  // (one at a time: each rewrites the whole file)
+    bool ok = save_file(c, error, error_size);
+    SDL_UnlockSpinlock(&save_lock);
+    return ok;
+}
+static bool save_file(const Config *c, char *error, size_t error_size) {
     if (!config_validate(c, error, error_size)) return false;
     static Entry entries[ENTRY_MAX];  // (big: off the stack)
     int n = 0;

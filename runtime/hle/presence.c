@@ -7,8 +7,10 @@
 // Images: the large one is the "logo" art asset (maps later), the small one the weapon type's icon (g_weapon_icons),
 // its hover text the hunter. ini [Discord] ShowHunter = Off leaves the hunter's name and HR out. Names of monsters
 // and quests are the game's own English texts; the maps' names are not in the game's text files (the game draws
-// them), so they are here.
-//   MHGU_LOG_DISCORD=1   log every activity sent to Discord
+// them), so they are here. What a mod adds (Definitive Edition's monsters and maps) comes from the game's loaded
+// texts, in the game's language.
+//   MHGU_LOG_DISCORD=1   log every activity sent to Discord, and what is shown ("[discord] shows"; Discord running
+//                        or not)
 //
 // Where it comes from (main v1.4.0, runtime addresses):
 // - sGameControl *0x1a8ca48: +0x4c the town's type (0 Hub, 1-6 villages, 7 Hunters' Pub; 0xff in a quest), +0x30 our
@@ -19,8 +21,16 @@
 //   +0x8 number, +0x10 stage (u8), main objectives at +0x1b and +0x20 (u8 type, u16 target at +1 / +2: 1 hunt or
 //   slay, 2 capture, 3 all large monsters, 4 slay a total, 5 deliver, 6-7 gather, 8+ others with a monster), +0x64
 //   the large monsters (5 of 14 bytes, u16 monster id first).
-// - Monster ids (small << 12 | variant << 8 | em number) -> name: the game's (id, index) table 0x1797ea4 (137 pairs),
-//   then the index's UI number 0x182e7f8, the string number in GUI\06_msg\monsterName_eng.gmd.
+// - Monster ids (small << 12 | variant << 8 | em number) -> name: the game's own 0x75bda4(text manager, id) gives the
+//   monsterName entry (vanilla: the monster's registry index, 0x250b64; Definitive Edition replaces it, its monsters
+//   having entries GU left as 'dummy1'..), the string of GUI\06_msg\monsterName_eng.gmd; an entry without a name
+//   there (a mod names it in the loaded text only) is read from the game's loaded monsterName.
+// - The game's loaded texts: text manager *0x1a99220 +0x5c -> [0] -> [0] -> rGUIMessage per file (2 questMessage,
+//   3 monsterName; 0x75bc4c), its strings +0x98 (count +0x88; 0xd84114).
+// - The stage's name: the game's quest info fill 0x814898(info) stores the stage's questMessage entry at info +0xf8
+//   (from the table 0x1834f74 of entries per stage, 24 -> 116 "Ruined Pinnacle"); a mod that runs its own map on a
+//   GU stage (Definitive Edition: Battlequarters on the Fortress, Sunken Hollow on the Primal Forest...) swaps the
+//   entry there. Any other entry than the table's for the quest's stage is the game's loaded text of that entry.
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,9 +54,14 @@
 #define PD_NAME        0x514u
 #define PD_HR          0x554u
 #define PD_WEAPON      0x14cu
-#define MON_PAIRS      0x1797ea4u
-#define MON_PAIR_COUNT 137
-#define MON_UI         0x182e7f8u
+#define G_TEXTS        0x1a99220u  // the GUI text manager *
+#define TEXT_QUEST     2           // its files: questMessage
+#define TEXT_MONSTER   3           // monsterName
+#define FN_NAME_ENTRY  0x75bda4u   // (text manager, monster id) -> monsterName entry
+#define FN_QUEST_INFO  0x814898u   // (info) the quest info's fields from sQuest; read-only getters only
+#define INFO_SIZE      0x118u
+#define INFO_STAGE     0xf8u       // the stage's questMessage entry
+#define STAGE_NAMES    0x1834f74u  // questMessage entry per stage (64; +0x1c: the night versions of stages 1-4)
 #define TOWN_NONE      0xffu
 #define TICK_NS        1000000000ull
 #define MENU_NS        15000000000ull
@@ -97,16 +112,61 @@ static void gmd_free(Gmd *g) { free(g->data), free(g->str), memset(g, 0, sizeof 
 
 static const char *gmd_str(const Gmd *g, uint32_t i) { return i < (uint32_t)g->n ? g->str[i] : NULL; }
 
-static const char *monster_name(uint16_t id) {
+// A game function, on the game's thread: its registers as they were afterwards.
+static uint32_t call(Cpu *c, uint32_t fn, uint32_t r0, uint32_t r1) {
+    uint32_t saved[16];
+    for (int i = 0; i < 16; i++) saved[i] = c->r[i];
+    c->r[0] = r0, c->r[1] = r1;
+    guest_call(c, fn);
+    uint32_t v = c->r[0];
+    for (int i = 0; i < 16; i++) c->r[i] = saved[i];
+    return v;
+}
+
+// Entry n of the game's loaded text file (in the game's language; with what mods added or renamed), into out.
+static const char *loaded_text(uint32_t file, uint32_t n, char *out, size_t size) {
+    uint32_t mgr = LD32(G_TEXTS), t = sane(mgr) ? LD32(mgr + 0x5c) : 0, files = sane(t) ? LD32(t) : 0;
+    files = sane(files) ? LD32(files) : 0;
+    uint32_t msg = sane(files) ? LD32(files + 4 * file) : 0;
+    if (!sane(msg) || n >= LD32(msg + 0x88)) return NULL;
+    uint32_t strs = LD32(msg + 0x98), s = sane(strs) ? LD32(strs + 4 * n) : 0;
+    if (!s || !kernel_mapped(s, 1)) return NULL;
+    size_t k = 0;  // (up to a page the string doesn't reach into)
+    for (; k + 1 < size && ((s + k) & 0xfff || kernel_mapped(s + k, 1)) && LD8(s + k); k++) out[k] = (char)LD8(s + k);
+    out[k] = 0;
+    return k ? out : NULL;
+}
+
+static bool is_dummy(const char *s) { return !s || !*s || !strncmp(s, "dummy", 5); }
+
+// out: its English name, else the game's loaded one (a mod's monster)
+static const char *monster_name(Cpu *c, uint16_t id, char *out, size_t size) {
     static Gmd names;
     static bool tried;
     if (!tried) tried = true, gmd_load(&names, "nativeNX/eng/GUI/06_msg/monsterName_eng.gmd");
-    for (uint32_t i = 0; i < MON_PAIR_COUNT; i++)
-        if (LD32(MON_PAIRS + 8 * i) == id) {
-            uint32_t index = LD32(MON_PAIRS + 8 * i + 4);
-            return index < MON_PAIR_COUNT ? gmd_str(&names, LD32(MON_UI + 4 * index)) : NULL;
-        }
-    return NULL;
+    uint32_t mgr = LD32(G_TEXTS);
+    if (!sane(mgr)) return NULL;
+    uint32_t entry = call(c, FN_NAME_ENTRY, mgr, id);
+    if (entry >= 0x10000) return NULL;  // (-1: not a monster the game knows)
+    const char *name = gmd_str(&names, entry);
+    if (!is_dummy(name)) return snprintf(out, size, "%s", name), out;
+    name = loaded_text(TEXT_MONSTER, entry, out, size);
+    return is_dummy(name) ? NULL : name;
+}
+
+// The stage's name if the game shows another than GU's for this stage (a mod's map on it), else NULL.
+static const char *mod_stage_name(Cpu *c, uint32_t stage, char *out, size_t size) {
+    uint32_t sp = c->r[13];
+    uint32_t info = (sp - INFO_SIZE - 0x40) & ~7u;  // (below the game's stack)
+    if (!kernel_mapped(info, INFO_SIZE)) return NULL;
+    memset(G2H(info), 0, INFO_SIZE);
+    c->r[13] = info;
+    call(c, FN_QUEST_INFO, info, 0);
+    c->r[13] = sp;
+    uint32_t entry = LD32(info + INFO_STAGE);
+    if (stage >= 0x40 || entry == LD32(STAGE_NAMES + 4 * stage)) return NULL;
+    if (stage + 0x1c < 0x40 && entry == LD32(STAGE_NAMES + 4 * (stage + 0x1c))) return NULL;
+    return loaded_text(TEXT_QUEST, entry, out, size);
 }
 
 // The quest's name (string 0 of its text), kept for the quest being played.
@@ -130,8 +190,9 @@ static void add_name(char *list, size_t size, const char *name) {
 }
 
 // "Khezu, Volvidon": the main objectives' monsters, else (all large monsters) the quest's large monsters.
-static void quest_targets(uint32_t qd, char *out, size_t size) {
+static void quest_targets(Cpu *c, uint32_t qd, char *out, size_t size) {
     *out = 0;
+    char name[64];
     static const uint32_t objectives[] = {0x1b, 0x20};
     bool all = false;
     for (int i = 0; i < 2; i++) {
@@ -139,12 +200,12 @@ static void quest_targets(uint32_t qd, char *out, size_t size) {
         uint16_t id = LD16(qd + ((objectives[i] + 2) & ~1u));
         if (type == 3) all = true;
         if (type == 1 || type == 2 || type >= 8)
-            if (id && id < 0x1000) add_name(out, size, monster_name(id));
+            if (id && id < 0x1000) add_name(out, size, monster_name(c, id, name, sizeof name));
     }
     if (*out || !all) return;
     for (uint32_t i = 0; i < 5; i++) {
         uint16_t id = LD16(qd + 0x64 + 14 * i);
-        if (id && id < 0x1000) add_name(out, size, monster_name(id));
+        if (id && id < 0x1000) add_name(out, size, monster_name(c, id, name, sizeof name));
     }
 }
 
@@ -160,7 +221,7 @@ bool presence_hunter_name(char *out, size_t size) {
 }
 
 // ---- once a second, from the game's input polling
-void presence_tick(void) {
+void presence_tick(Cpu *c) {
     static uint64_t next;
     static int64_t since;
     static int last_place = -2;
@@ -220,12 +281,20 @@ void presence_tick(void) {
 
     if (place == 100) {
         char targets[96];
-        quest_targets(qd, targets, sizeof targets);
+        quest_targets(c, qd, targets, sizeof targets);
         const char *title = quest_name(quest);
         if (*targets) snprintf(a.details, sizeof a.details, "Hunting %s", targets);
         else snprintf(a.details, sizeof a.details, "%s", title ? title : "On a quest");
         uint32_t stage = LD8(qd + 0x10) % 100;
         const char *map = stage < sizeof g_stages / sizeof *g_stages ? g_stages[stage] : NULL;
+        static char mod_map[64];  // (asked once per quest: its stage stays)
+        static uint32_t mod_map_quest;
+        if (quest != mod_map_quest) {
+            mod_map_quest = quest;
+            if (!mod_stage_name(c, stage, mod_map, sizeof mod_map)) mod_map[0] = 0;
+            else LOG("[discord] quest %u: stage %u shown as \"%s\"\n", quest, stage, mod_map);
+        }
+        if (*mod_map) map = mod_map;
         int zone = sane(pl) ? LD8(pl + PL_ZONE) : -1;
         if (map && zone == 0) snprintf(a.state, sizeof a.state, "%s, Camp", map);
         else if (map && zone > 0) snprintf(a.state, sizeof a.state, "%s, Area %d", map, zone);
@@ -256,5 +325,11 @@ void presence_tick(void) {
             ldn_join_secret(a.join_secret, sizeof a.join_secret);
     }
     a.start = since;
+    if (ENV("MHGU_LOG_DISCORD")) {  // (what is shown, with Discord running or not)
+        static char logged[sizeof a.details + sizeof a.state + sizeof a.large_text + 8];
+        char now_shown[sizeof logged];
+        snprintf(now_shown, sizeof now_shown, "%s | %s | %s", a.details, a.state, a.large_text);
+        if (strcmp(now_shown, logged)) memcpy(logged, now_shown, sizeof logged), LOG("[discord] shows %s\n", logged);
+    }
     discord_set_activity(&a);
 }
