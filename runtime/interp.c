@@ -1115,78 +1115,8 @@ static void vdup_core(Cpu *c, uint32_t w, uint32_t src) {
     for (uint32_t i = 0; i < (Q ? 128 : 64) / size; i++) lset(c, d, i, size, src);
 }
 
-static void two_misc(Cpu *c, uint32_t pc, uint32_t w) {
-    uint32_t size = 8u << BITS(w, 18, 2), A = BITS(w, 16, 2), op = BITS(w, 7, 4), Q = BIT(w, 6);
-    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), m = QREG(BITS(w, 0, 4), BIT(w, 5)), nd = Q ? 2 : 1;
-    uint32_t cnt = (Q ? 128 : 64) / size;
-    uint64_t t[16], mk = lmask(size);
-    if (A == 0 && op == 0xB) {  // VMVN
-        for (uint32_t i = 0; i < nd; i++) t[i] = ~c->v.d[m + i];
-        for (uint32_t i = 0; i < nd; i++) c->v.d[d + i] = t[i];
-        return;
-    }
-    if (A == 2 && (op == 2 || op == 3)) {  // VUZP / VZIP
-        uint64_t a[16], b[16], r[32];
-        for (uint32_t i = 0; i < cnt; i++) { a[i] = lget(c, d, i, size); b[i] = lget(c, m, i, size); }
-        for (uint32_t i = 0; i < cnt; i++) {
-            if (op == 3) { r[2 * i] = a[i]; r[2 * i + 1] = b[i]; }
-            else {
-                uint32_t e = 2 * i, o = 2 * i + 1;
-                r[i] = e < cnt ? a[e] : b[e - cnt];
-                r[cnt + i] = o < cnt ? a[o] : b[o - cnt];
-            }
-        }
-        for (uint32_t i = 0; i < cnt; i++) { lset(c, d, i, size, r[i]); lset(c, m, i, size, r[cnt + i]); }
-        return;
-    }
-    if (A == 2 && (op == 4 || op == 5) && !BIT(w, 6)) {  // VMOVN
-        uint32_t k = 64 / size;
-        for (uint32_t i = 0; i < k; i++) t[i] = lget(c, m, i, size * 2) & mk;
-        for (uint32_t i = 0; i < k; i++) lset(c, d, i, size, t[i]);
-        return;
-    }
-    if (A == 2 && op == 1) {  // VTRN
-        for (uint32_t i = 0; i < cnt; i += 2) {
-            uint64_t x = lget(c, d, i + 1, size), y = lget(c, m, i, size);
-            lset(c, d, i + 1, size, y);
-            lset(c, m, i, size, x);
-        }
-        return;
-    }
-    if (A == 3 && BITS(w, 9, 2) == 3 && size == 32) {  // VCVT float <-> integer
-        uint32_t opb = BITS(w, 7, 2), k = Q ? 4 : 2;
-        for (uint32_t i = 0; i < k; i++) {
-            uint32_t s = c->v.s[m * 2 + i];
-            t[i] = opb == 0 ? f2u((float)(int32_t)s) : opb == 1 ? f2u((float)s) : opb == 2 ? vcvt_s32_f32(u2f(s)) : vcvt_u32_f32(u2f(s));
-        }
-        for (uint32_t i = 0; i < k; i++) c->v.s[d * 2 + i] = (uint32_t)t[i];
-        return;
-    }
-    for (uint32_t i = 0; i < cnt; i++) {
-        uint64_t a = lget(c, m, i, size), r;
-        int64_t sa = sx(a, size);
-        if (A == 0 && op == 0xA && size == 8) r = (uint64_t)__builtin_popcount((uint32_t)a);  // VCNT
-        else if (A == 0 && op <= 2) {  // VREV64 / VREV32 / VREV16
-            uint32_t per = (op == 0 ? 64 : op == 1 ? 32 : 16) / size;
-            r = lget(c, m, (i / per) * per + (per - 1 - i % per), size);
-        } else if (A == 1 && (op == 6 || op == 7) && size == 32 && BIT(w, 10)) r = op == 6 ? a & 0x7FFFFFFFu : a ^ 0x80000000u;
-        else if (A == 1 && (op == 6 || op == 7) && !BIT(w, 10)) r = op == 6 ? (uint64_t)(sa < 0 ? -sa : sa) : (uint64_t)-sa;
-        else if (A == 3 && BITS(w, 8, 3) == 5 && size == 32) {  // VRECPE / VRSQRTE float
-            if (!BIT(w, 8)) bad(pc, w, "vrecpe int");
-            r = f2u(BIT(w, 7) ? vrsqrte_f(u2f((uint32_t)a)) : vrecpe_f(u2f((uint32_t)a)));
-        } else if (A == 1 && op <= 4 && BIT(w, 10) && size == 32) {  // VCGT / VCGE / VCEQ / VCLE / VCLT #0 (float)
-            float f = nftz(u2f((uint32_t)a));
-            int x = op == 0 ? f > 0.0f : op == 1 ? f >= 0.0f : op == 2 ? f == 0.0f : op == 3 ? f <= 0.0f : f < 0.0f;
-            r = x ? 0xFFFFFFFFu : 0;
-        } else if (A == 1 && op <= 4 && !BIT(w, 10)) {  // ... #0 (integer)
-            int x = op == 0 ? sa > 0 : op == 1 ? sa >= 0 : op == 2 ? sa == 0 : op == 3 ? sa <= 0 : sa < 0;
-            r = x ? mk : 0;
-        } else {
-            bad(pc, w, "neon 2misc");
-        }
-        t[i] = r & mk;
-    }
-    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
+static void two_misc(Cpu *c, uint32_t pc, uint32_t w) {  // (runtime/neon.c, shared with the recompiled code)
+    if (!neon_2misc(c, w)) bad(pc, w, "neon 2misc");
 }
 
 static void shift_imm(Cpu *c, uint32_t pc, uint32_t w) {  // VSHR / VSRA / VSHL / VSHLL / VSHRN / VMOVL
@@ -1261,7 +1191,7 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
         for (uint32_t i = 0; i < nb; i++) c->v.b[d * 8 + i] = t[i];
         return;
     }
-    if (U && BITS(w, 20, 2) == 3 && BITS(w, 10, 2) != 3 && !BIT(w, 4) && BITS(w, 8, 4) <= 0xB) {
+    if (U && BITS(w, 20, 2) == 3 && !BIT(w, 11) && !BIT(w, 4)) {  // (bits 11:8 10xx: VTBL / VTBX, below)
         two_misc(c, pc, w);
         return;
     }

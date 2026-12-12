@@ -5,6 +5,8 @@ register, flag, VFP register and the scratch memory are compared.
 Usage: test_lift.py <nso> <base> [--tests N] [--vectors K] [--seed S] [--only REGEX] [--interp | --interp-ops]
 --interp runs the same instructions through the interpreter (runtime/interp.c) instead; --interp-ops through the
 pre-decoded ops its runs use (interp_exec_op); --jit as the JIT's x86-64 code (interp_exec_jit: runtime/interp_jit.h).
+--neon-misc tests a fixed battery (neon_misc_words: NEON two-register misc, VTBL / VTBX) instead of the module's words,
+with a known-input state first (SPECIAL_F lanes) and then --vectors random ones; the module only gives the image.
 Needs clang on PATH (MSYS2 UCRT64). Exit status 0 when everything matches.
 """
 import argparse
@@ -91,6 +93,47 @@ def rand_state(rng, mem_insn):
 
 MEM_MN = re.compile(r'^(ldr|str|ldm|stm|push|pop|vldr|vstr|vldm|vstm|vpush|vpop|vld|vst|swp|lda|stl|ldrex|strex|pld)')
 
+# --neon-misc: fixed words instead of the module's, run from CODE. Every encoding of the Advanced SIMD "two registers,
+# miscellaneous" group (ARM ARM A7.4.5: A = bits 17:16, B = bits 10:6, size = bits 19:18) Capstone accepts, in place
+# (q8 <- q8: f3f90460, VCGT.F32 q8, q8, #0, aborted the interpreter in a Forge plugin's vectorized loop) and between
+# registers, then VTBL / VTBX of every length (they share the group's top bits). Not here: the crypto ones and the
+# VRECPE / VRSQRTE estimates (ARM's tables; the port divides exactly).
+CODE = 0x50000000
+MISC_SKIP = re.compile(r'^(aes|sha|vrecpe|vrsqrte)')
+SPECIAL_F = [0.0, -0.0, 1.0, -1.0, 1e-40, -1e-40, float('inf'), float('-inf'), float('nan'), 0.5, -2.5, 3e9, -3e9,
+             65504.0, 1e-5, 2.5, -0.4, 1.5, 2147483520.0, -2147483904.0]
+
+
+def neon_misc_words(cs):
+    out = []
+    for A in range(4):
+        for B in range(32):
+            for sz in range(3):
+                for D, Vd, M, Vm in ((1, 0, 1, 0), (1, 0, 1, 2)):
+                    w = 0xF3B00000 | D << 22 | sz << 18 | A << 16 | Vd << 12 | B << 6 | M << 5 | Vm
+                    dis = next(cs.disasm(struct.pack('<I', w), CODE), None)
+                    if dis is None or MISC_SKIP.match(dis.mnemonic) or w in out:
+                        continue
+                    if 'f16' in dis.mnemonic and dis.mnemonic not in ('vcvt.f16.f32', 'vcvt.f32.f16'):
+                        continue  # (ARMv8.2 half-precision lanes: not on the Switch's A57)
+                    if dis.mnemonic[:4] in ('vtrn', 'vuzp', 'vzip') and Vm == Vd:
+                        continue  # (UNPREDICTABLE in place)
+                    out.append(w)
+    for length in range(4):
+        for tbx in range(2):  # VTBL / VTBX d16, {d18...}, d20
+            out.append(0xF3F20800 | length << 8 | 1 << 7 | tbx << 6 | 1 << 5 | 4)
+    assert 0xF3F90460 in out
+    return out
+
+
+def known_state(rng):
+    """Random registers, the D registers' float lanes from SPECIAL_F in turn (d16 / d17: 0, -0, 1, -1)."""
+    regs, flags, q, ge, fpscr, _ = rand_state(rng, False)
+    n = len(SPECIAL_F)
+    d = [f32bits(SPECIAL_F[(2 * i) % n]) | f32bits(SPECIAL_F[(2 * i + 1) % n]) << 32 for i in range(32)]
+    d = d[16:] + d[:16]
+    return regs, flags, q, ge, fpscr, d
+
 
 class Runner:
     def __init__(self, m):
@@ -104,6 +147,7 @@ class Runner:
         mu.mem_map(m.base, size)
         mu.mem_write(m.base, bytes(m.nso.image))
         mu.mem_map(DATA, DATA_SIZE)
+        mu.mem_map(CODE, 0x10000)
         mu.hook_add(uc.UC_HOOK_MEM_UNMAPPED, self.on_unmapped)
         self.writes_outside = False
         mu.hook_add(uc.UC_HOOK_MEM_WRITE, self.on_write)
@@ -165,6 +209,7 @@ def main():
     ap.add_argument('--interp', action='store_true', help='test runtime/interp.c instead of the lifted C')
     ap.add_argument('--interp-ops', action='store_true', help='test the interpreter\'s pre-decoded ops')
     ap.add_argument('--jit', action='store_true', help='test the interpreter\'s JIT (x86-64 code)')
+    ap.add_argument('--neon-misc', action='store_true', help='the NEON two-register misc battery, not the module\'s words')
     args = ap.parse_args()
     interp_fn = 'interp_exec_jit' if args.jit else 'interp_exec_op' if args.interp_ops else 'interp_exec' if args.interp else None
     rng = random.Random(args.seed)
@@ -194,24 +239,43 @@ def main():
             picked.append((x, w, ins, dis))
     rng.shuffle(picked)
     picked = picked[:args.tests]
+    run = Runner(m)
+    unlifted = []
+    if args.neon_misc:
+        picked = []
+        words = neon_misc_words(cs)
+        run.mu.mem_write(CODE, struct.pack(f'<{len(words)}I', *words))
+        for k, w in enumerate(words):
+            x = CODE + 4 * k
+            dis = next(cs.disasm(struct.pack('<I', w), x))
+            try:
+                ins = m.lifter.lift(w, x)
+            except Exception as e:  # (the lifter's Unsupported: a failure when the lifted C is what is tested)
+                ins = None
+                if not interp_fn:
+                    unlifted.append((x, w, dis, str(e)))
+                    continue
+            picked.append((x, w, ins, dis))
     print(f'{len(picked)} instructions, {args.vectors} vectors each', file=sys.stderr)
 
-    run = Runner(m)
     work = os.path.join(os.environ.get('TEMP', '/tmp'), 'mhgu_test_lift')
     os.makedirs(work, exist_ok=True)
     src = ['#include "cpu.h"\n#include "neon_rt.h"\n#include "interp.h"\n']
     vecs, expect, meta = [], [], []
     for ti, (x, w, ins, dis) in enumerate(picked):
-        body = ins.code if not ins.cond else f'if ({ins.cond}) {{ {ins.code} }}'
         if interp_fn:
             body = f'int l; {interp_fn}(c, 0x{x:x}u, 0x{w:x}u, &l);'
+        else:
+            body = ins.code if not ins.cond else f'if ({ins.cond}) {{ {ins.code} }}'
         src.append(f'static void t{ti}(Cpu *restrict c) {{ {body} }}\n')
         mem_insn = bool(MEM_MN.match(dis.mnemonic))
-        for k in range(args.vectors):
-            st = rand_state(rng, mem_insn)
+        for k in range(args.vectors + args.neon_misc):
+            st = known_state(rng) if args.neon_misc and k == 0 else rand_state(rng, mem_insn)
             try:
                 res = run.run(x, st)
             except uc.UcError as e:
+                if args.neon_misc and k == 0:
+                    print(f'(Unicorn refuses {w:08x} {dis.mnemonic} {dis.op_str}: not checked)', file=sys.stderr)
                 continue
             if run.writes_outside:
                 continue
@@ -235,7 +299,7 @@ def main():
            f'-I{os.path.join(ROOT, "runtime")}', '-o', exe, os.path.join(HERE, 'test_harness.c'),
            os.path.join(work, 'tests.c'), os.path.join(ROOT, 'runtime', 'simd_int.c'),
            os.path.join(ROOT, 'runtime', 'neon.c')] + ([os.path.join(ROOT, 'runtime', f) for f in ('interp.c', 'log.c')] if interp_fn else []) + \
-          ([os.path.join(ROOT, 'runtime', 'jit_mem.c')] if args.jit else [])
+          ([os.path.join(ROOT, 'runtime', 'jit_mem.c')] if interp_fn else [])  # (interp.c holds the JIT)
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
         print(r.stderr[:6000], file=sys.stderr)
@@ -290,9 +354,11 @@ def main():
                 fails[key] = (dis, problems, vecs[i][1])
     for (x, w), (dis, problems, st) in list(fails.items())[:80]:
         print(f'FAIL {x:08x} {w:08x}  {dis.mnemonic} {dis.op_str}: {"; ".join(problems[:4])}')
-    print(f'{len(picked)} instructions, {len(vecs)} vectors: {len(fails)} failing instructions, '
+    for x, w, dis, why in unlifted:
+        print(f'FAIL {x:08x} {w:08x}  {dis.mnemonic} {dis.op_str}: not lifted ({why})')
+    print(f'{len(picked)} instructions, {len(vecs)} vectors: {len(fails) + len(unlifted)} failing instructions, '
           f'{nan_diffs} NaN-payload differences', file=sys.stderr)
-    sys.exit(1 if fails else 0)
+    sys.exit(1 if fails or unlifted else 0)
 
 
 if __name__ == '__main__':

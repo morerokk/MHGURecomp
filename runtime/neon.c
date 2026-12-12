@@ -1,4 +1,5 @@
-// Advanced SIMD (NEON) helpers called by recompiled code (runtime/neon_rt.h): the ARMv8 AES instructions.
+// Advanced SIMD (NEON) helpers called by recompiled code (runtime/neon_rt.h): the ARMv8 AES instructions, and the
+// "two registers, miscellaneous" group (also the interpreter's).
 // The state is the 16 bytes of a q register, column-major as in FIPS-197 (byte i = row i % 4, column i / 4).
 #include "neon_rt.h"
 
@@ -79,4 +80,193 @@ void neon_aesimc(Cpu *c, int d, int m) {
         y[3] = mul(x[0], 11) ^ mul(x[1], 13) ^ mul(x[2], 9) ^ mul(x[3], 14);
     }
     store(c, d, o);
+}
+
+// ---------------------------------------------------------------- two registers, miscellaneous
+// The whole group for the interpreter (runtime/interp.c two_misc, and so the JIT) and for the forms the lifter does not
+// write out inline. Lanes as in interp.c: d registers numbered 0..31, a q register by its first d.
+#define BITS(w, lo, n) (((w) >> (lo)) & ((1u << (n)) - 1u))
+#define BIT(w, i) (((w) >> (i)) & 1u)
+#define QREG(v, x) (((x) << 4) | (v))
+static inline uint64_t lget(Cpu *c, uint32_t d, uint32_t i, uint32_t size) {
+    switch (size) {
+    case 8: return c->v.b[d * 8 + i];
+    case 16: return c->v.h[d * 4 + i];
+    case 32: return c->v.s[d * 2 + i];
+    default: return c->v.d[d + i];
+    }
+}
+static inline void lset(Cpu *c, uint32_t d, uint32_t i, uint32_t size, uint64_t v) {
+    switch (size) {
+    case 8: c->v.b[d * 8 + i] = (uint8_t)v; break;
+    case 16: c->v.h[d * 4 + i] = (uint16_t)v; break;
+    case 32: c->v.s[d * 2 + i] = (uint32_t)v; break;
+    default: c->v.d[d + i] = v; break;
+    }
+}
+static inline int64_t sx(uint64_t v, uint32_t size) { return size == 64 ? (int64_t)v : (int64_t)(v << (64 - size)) >> (64 - size); }
+static inline uint64_t lmask(uint32_t size) { return size == 64 ? ~0ull : (1ull << size) - 1; }
+static uint64_t sat_s(Cpu *c, int64_t v, uint32_t size) {  // saturate to a signed lane (FPSCR.QC when clipped)
+    int64_t hi = (int64_t)((1ull << (size - 1)) - 1), lo = -hi - 1;
+    if (v > hi) { v = hi; c->fpscr |= 1u << 27; }
+    if (v < lo) { v = lo; c->fpscr |= 1u << 27; }
+    return (uint64_t)v & lmask(size);
+}
+static uint64_t sat_u(Cpu *c, int64_t v, uint32_t size) {
+    int64_t hi = (int64_t)lmask(size);
+    if (v > hi) { v = hi; c->fpscr |= 1u << 27; }
+    if (v < 0) { v = 0; c->fpscr |= 1u << 27; }
+    return (uint64_t)v;
+}
+static float neon_fround(float f, uint32_t mode) {  // 0 nearest even, 1 ties away, 2 -inf, 3 +inf, 4 zero
+    f = nftz(f);
+    if (f != f) return u2f(0x7FC00000u);
+    float r = mode == 0 ? nearbyintf(f) : mode == 1 ? roundf(f) : mode == 2 ? floorf(f) : mode == 3 ? ceilf(f) : truncf(f);
+    return copysignf(r, f);  // (-0.4 rounds to -0)
+}
+
+// Two registers, miscellaneous (ARM ARM A7.4.5): A = bits 17:16, B = bits 10:6 (op = bits 10:7, then Q). With A = 1
+// bit 10 is F (float lanes) and bits 9:7 the operation.
+int neon_2misc(Cpu *c, uint32_t w) {
+    uint32_t sz = BITS(w, 18, 2), size = 8u << sz, A = BITS(w, 16, 2), op = BITS(w, 7, 4), Q = BIT(w, 6);
+    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), m = QREG(BITS(w, 0, 4), BIT(w, 5)), nd = Q ? 2 : 1;
+    if (sz == 3) return 0;
+    uint32_t cnt = (Q ? 128 : 64) / size, wide = size * 2;
+    uint64_t t[16], mk = lmask(size);
+    if (A == 0 && (op == 4 || op == 5 || op == 0xC || op == 0xD)) {  // VPADDL / VPADAL (bit 7: unsigned)
+        uint32_t k = cnt / 2;
+        for (uint32_t i = 0; i < k; i++) {
+            uint64_t a = lget(c, m, 2 * i, size), b = lget(c, m, 2 * i + 1, size);
+            uint64_t s = BIT(w, 7) ? a + b : (uint64_t)(sx(a, size) + sx(b, size));
+            t[i] = ((op >= 0xC ? lget(c, d, i, wide) : 0) + s) & lmask(wide);
+        }
+        for (uint32_t i = 0; i < k; i++) lset(c, d, i, wide, t[i]);
+        return 1;
+    }
+    if (A == 2 && op == 0) {  // VSWP
+        for (uint32_t i = 0; i < nd; i++) { uint64_t x = c->v.d[d + i]; c->v.d[d + i] = c->v.d[m + i]; c->v.d[m + i] = x; }
+        return 1;
+    }
+    if (A == 2 && (op == 4 || op == 5)) {  // VMOVN (op 4, Q 0) / VQMOVUN (op 4, Q 1) / VQMOVN (op 5; Q: unsigned)
+        uint32_t k = 64 / size;
+        for (uint32_t i = 0; i < k; i++) {
+            uint64_t a = lget(c, m, i, wide);
+            if (op == 4 && !Q) t[i] = a & mk;
+            else if (op == 5 && Q) {
+                t[i] = a > mk ? mk : a;
+                if (a > mk) c->fpscr |= 1u << 27;
+            }
+            else t[i] = op == 4 ? sat_u(c, sx(a, wide), size) : sat_s(c, sx(a, wide), size);
+        }
+        for (uint32_t i = 0; i < k; i++) lset(c, d, i, size, t[i]);
+        return 1;
+    }
+    if (A == 2 && op == 6 && !Q) {  // VSHLL (shift = the lane size)
+        uint32_t k = 64 / size;
+        for (uint32_t i = 0; i < k; i++) t[i] = (lget(c, m, i, size) << size) & lmask(wide);
+        for (uint32_t i = 0; i < k; i++) lset(c, d, i, wide, t[i]);
+        return 1;
+    }
+    if (A == 2 && (op == 0xC || op == 0xE) && !Q && size == 16) {  // VCVT.F16.F32 Dd, Qm / VCVT.F32.F16 Qd, Dm
+        if (op == 0xC) {
+            for (uint32_t i = 0; i < 4; i++) {
+                float f = nftz(c->v.f[m * 2 + i]);
+                t[i] = f != f ? 0x7E00u : f2h(f);
+            }
+            for (uint32_t i = 0; i < 4; i++) c->v.h[d * 4 + i] = (uint16_t)t[i];
+        } else {
+            for (uint32_t i = 0; i < 4; i++) {
+                float f = h2f(c->v.h[m * 4 + i]);
+                t[i] = f != f ? 0x7FC00000u : f2u(f);
+            }
+            for (uint32_t i = 0; i < 4; i++) c->v.s[d * 2 + i] = (uint32_t)t[i];
+        }
+        return 1;
+    }
+    if (A == 2 && op >= 8 && op != 0xC && op != 0xE && size == 32) {  // VRINTN / X / A / Z / M / P (ARMv8)
+        static const uint8_t mode[8] = {0, 0, 1, 4, 9, 2, 9, 3};  // (X: the standard FPSCR's nearest)
+        uint32_t k = Q ? 4 : 2, md = mode[op & 7];
+        if (md == 9) return 0;
+        for (uint32_t i = 0; i < k; i++) t[i] = f2u(neon_fround(c->v.f[m * 2 + i], md));
+        for (uint32_t i = 0; i < k; i++) c->v.s[d * 2 + i] = (uint32_t)t[i];
+        return 1;
+    }
+    if (A == 3 && op <= 7 && size == 32) {  // VCVTA / VCVTN / VCVTP / VCVTM to integer (ARMv8; bit 7: unsigned)
+        static const uint8_t mode[4] = {1, 0, 3, 2};
+        uint32_t k = Q ? 4 : 2, md = mode[BITS(w, 8, 2)];
+        for (uint32_t i = 0; i < k; i++) {
+            double r = neon_fround(c->v.f[m * 2 + i], md);
+            t[i] = BIT(w, 7) ? vcvt_u32_f64(r) : vcvt_s32_f64(r);
+        }
+        for (uint32_t i = 0; i < k; i++) c->v.s[d * 2 + i] = (uint32_t)t[i];
+        return 1;
+    }
+    if (A == 0 && op == 0xB) {  // VMVN
+        for (uint32_t i = 0; i < nd; i++) t[i] = ~c->v.d[m + i];
+        for (uint32_t i = 0; i < nd; i++) c->v.d[d + i] = t[i];
+        return 1;
+    }
+    if (A == 2 && (op == 2 || op == 3)) {  // VUZP / VZIP
+        uint64_t a[16], b[16], r[32];
+        for (uint32_t i = 0; i < cnt; i++) { a[i] = lget(c, d, i, size); b[i] = lget(c, m, i, size); }
+        for (uint32_t i = 0; i < cnt; i++) {
+            if (op == 3) { r[2 * i] = a[i]; r[2 * i + 1] = b[i]; }
+            else {
+                uint32_t e = 2 * i, o = 2 * i + 1;
+                r[i] = e < cnt ? a[e] : b[e - cnt];
+                r[cnt + i] = o < cnt ? a[o] : b[o - cnt];
+            }
+        }
+        for (uint32_t i = 0; i < cnt; i++) { lset(c, d, i, size, r[i]); lset(c, m, i, size, r[cnt + i]); }
+        return 1;
+    }
+    if (A == 2 && op == 1) {  // VTRN
+        for (uint32_t i = 0; i < cnt; i += 2) {
+            uint64_t x = lget(c, d, i + 1, size), y = lget(c, m, i, size);
+            lset(c, d, i + 1, size, y);
+            lset(c, m, i, size, x);
+        }
+        return 1;
+    }
+    if (A == 3 && BITS(w, 9, 2) == 3 && size == 32) {  // VCVT float <-> integer
+        uint32_t opb = BITS(w, 7, 2), k = Q ? 4 : 2;
+        for (uint32_t i = 0; i < k; i++) {
+            uint32_t s = c->v.s[m * 2 + i];
+            t[i] = opb == 0 ? f2u((float)(int32_t)s) : opb == 1 ? f2u((float)s) : opb == 2 ? vcvt_s32_f32(u2f(s)) : vcvt_u32_f32(u2f(s));
+        }
+        for (uint32_t i = 0; i < k; i++) c->v.s[d * 2 + i] = (uint32_t)t[i];
+        return 1;
+    }
+    uint32_t F = BIT(w, 10), op3 = BITS(w, 7, 3);  // (A = 1)
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint64_t a = lget(c, m, i, size), r;
+        int64_t sa = sx(a, size);
+        if (A == 0 && op == 0xA && size == 8) r = (uint64_t)__builtin_popcount((uint32_t)a);  // VCNT
+        else if (A == 0 && op <= 2) {  // VREV64 / VREV32 / VREV16
+            uint32_t per = (op == 0 ? 64 : op == 1 ? 32 : 16) / size;
+            r = lget(c, m, (i / per) * per + (per - 1 - i % per), size);
+        } else if (A == 0 && (op == 8 || op == 9)) {  // VCLS / VCLZ
+            uint64_t v = op == 8 && sa < 0 ? ~a & mk : a;
+            uint32_t n = 0;
+            while (n < size && !((v >> (size - 1 - n)) & 1)) n++;
+            r = op == 8 ? n - 1 : n;
+        } else if (A == 0 && (op == 0xE || op == 0xF)) r = sat_s(c, op == 0xE ? (sa < 0 ? -sa : sa) : -sa, size);  // VQABS / VQNEG
+        else if (A == 1 && (op3 == 6 || op3 == 7) && F && size == 32) r = op3 == 6 ? a & 0x7FFFFFFFu : a ^ 0x80000000u;  // VABS / VNEG float
+        else if (A == 1 && (op3 == 6 || op3 == 7) && !F) r = op3 == 6 ? (uint64_t)(sa < 0 ? -sa : sa) : (uint64_t)-sa;
+        else if (A == 3 && BITS(w, 8, 3) == 5 && size == 32) {  // VRECPE / VRSQRTE float
+            r = f2u(BIT(w, 7) ? vrsqrte_f(u2f((uint32_t)a)) : vrecpe_f(u2f((uint32_t)a)));
+        } else if (A == 1 && op3 <= 4 && F && size == 32) {  // VCGT / VCGE / VCEQ / VCLE / VCLT #0 (float)
+            float f = nftz(u2f((uint32_t)a));
+            int x = op3 == 0 ? f > 0.0f : op3 == 1 ? f >= 0.0f : op3 == 2 ? f == 0.0f : op3 == 3 ? f <= 0.0f : f < 0.0f;
+            r = x ? 0xFFFFFFFFu : 0;
+        } else if (A == 1 && op3 <= 4 && !F) {  // ... #0 (integer)
+            int x = op3 == 0 ? sa > 0 : op3 == 1 ? sa >= 0 : op3 == 2 ? sa == 0 : op3 == 3 ? sa <= 0 : sa < 0;
+            r = x ? mk : 0;
+        } else {
+            return 0;  // (unsupported: nothing written)
+        }
+        t[i] = r & mk;
+    }
+    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
+    return 1;
 }

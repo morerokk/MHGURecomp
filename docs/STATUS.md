@@ -2143,6 +2143,27 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   Host tests pass. Not checked: a real controller, aiming / walking while aimed, the Prowler, the D-pad camera of the
   Control Types that have one (the same handler), Android.
 
+## NEON two-register misc group: interpreter, JIT and lifter (2026-12-12)
+
+- A Forge plugin built with plain clang `-O2 -mcpu=cortex-a57` stopped the port at a Hunter Art (exit 20: `interp:
+  unsupported neon 2misc (f3f90460 ...)`): clang's auto-vectorizer made `VCGT.F32 q8, q8, #0` out of a loop over 32
+  floats. The decoder (interp.c, and the same in tools/neon.py) read the A = 01 operation from bits 10:7, which hold
+  the F (float) bit too, so every float compare with zero, VABS.F32 and VNEG.F32 fell through to "unsupported". The
+  group's gate also took bits 11:8 = 10xx, which is VTBL / VTBX: a 4-register VTBL failed to lift (the sdk's
+  0x2658778) and a shorter one would have run as a 2misc op; VQMOVN ran as VMOVN (no saturation).
+- The group now lives in runtime/neon.c `neon_2misc` (the interpreter's two_misc calls it, so the JIT does too) with
+  what was missing: VPADDL / VPADAL, VCLS / VCLZ, VQABS / VQNEG, VSWP, VQMOVN / VQMOVUN, VSHLL #size, VCVT f16 <-> f32,
+  and ARMv8 VRINTN / X / A / Z / M / P and VCVTA / N / P / M. The lifter keeps its inline forms and calls neon_2misc for
+  the rest. Still unsupported: SHA1H / SHA1SU1 / SHA256SU0, VRECPE / VRSQRTE on integers, half-precision lanes.
+- make gen changes two sdk functions (0x2658778's VTBL, 0x27225a0's VCGE.F32 #0, both rt_udf before); main is
+  unchanged. A release needs make gen.
+- Checked: tools/test_lift.py `--neon-misc` (new: every 2misc encoding Capstone accepts, in place and between
+  registers, plus VTBL / VTBX of each length, on a fixed state of special floats and 8 random ones, against Unicorn):
+  374 words, 0 failing as lifted C, --interp, --interp-ops and --jit. The usual 6000-instruction runs on main and sdk
+  (lifted, --interp-ops, --jit): 0 failing. test_harness.c had lost two stubs and the interpreter modes jit_mem.c
+  (interp.c holds the JIT now); both fixed. Not checked: the plugin itself rebuilt with vectorization, AArch64 JIT
+  (it calls the same C), a phone.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,
