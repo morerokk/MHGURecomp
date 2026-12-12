@@ -981,8 +981,7 @@ static const char DEFAULT_INI[] =
 
 // The macOS Settings window's and menu's rows (config.h SettingRow): every setting of the file but the per-quest
 // Quest<number> entries, in file order (the Dual Screen rows, in the Display tab, last). Values are written into the
-// file as given here. Left out: [Android] and ShowTemperature (Android only) and Updates (there is no mhgurecomp-updater
-// on the Mac).
+// file as given here. Android-only settings and the standalone updater's Updates setting are omitted.
 #define ONOFF "On|Off"
 #define KEYBIND(key, title) {"Keybinds", "Keybinds", key, title, SETTING_TEXT, NULL, NULL, true, false}
 const SettingRow g_setting_rows[] = {
@@ -1056,6 +1055,7 @@ const SettingRow g_setting_rows[] = {
      false},
     {"Controls", "Controls", "CameraKeySpeed", "Camera Key Speed (degrees/s)", SETTING_VALUE, "90|120|165|240|360", NULL, true,
      false},
+    {"Controls", "Controls", "StickCameraSmoothing", "Stick Camera Smoothing", SETTING_CHOICE, ONOFF, NULL, true, true},
     {"Controls", "Controls", "Controller", "Controller", SETTING_VALUE, "Auto", NULL, true, false},  // (the connected ones: darwin_settings.m)
     {"Controls", "Controls", "MenuConfirm", "Confirm in the F1 Menu", SETTING_CHOICE, "Original|South|East",
      "As in the Game|South (bottom button)|East (right button)", true, false},

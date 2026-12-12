@@ -566,6 +566,7 @@ void discard() {
     s.saved_notice = false;
 }
 #ifdef MHGU_DUAL_SCREEN
+#ifdef __ANDROID__
 // [Dual Screen] SwapScreens changed by Save (applied at once): KeepScreens asks whether to keep it for 15 seconds.
 // (over the tab, whatever dialog the Save came from: Keep or Go back returns to the tab)
 constexpr uint64_t KEEP_SCREENS_MS = 15000;
@@ -577,6 +578,7 @@ void screens_ask(int previous) {
     s.focus = "dual.swap";  // (where Keep or Go back returns to)
     push(View::KeepScreens, "screens.keep");
 }
+#endif
 // Back to the screens as they were: in the ini too (only SwapScreens: nothing else changed since that Save)
 void screens_revert() {
     if (s.screens_prev < 0)
@@ -3277,8 +3279,10 @@ bool save() {
     g_config.bottom_background = s.draft.bottom_background;
     SDL_strlcpy(g_config.bottom_wallpaper, s.draft.bottom_wallpaper, sizeof g_config.bottom_wallpaper);
     g_config.bottom_window = s.draft.bottom_window;
+#ifdef __ANDROID__
     int swapped_before = g_config.swap_screens;
     g_config.swap_screens = s.draft.swap_screens;
+#endif
     config_second_display_request();  // (applied by the UI thread: nvn/vulkan/second_display*.c)
 #ifdef __ANDROID__
     // (the game moved to the other screen, or back: kept only once the player says so, below)
