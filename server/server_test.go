@@ -84,9 +84,9 @@ func host(t *testing.T, s *Server, room byte, players byte) (*net.TCPConn, uint6
 func list(t *testing.T, s *Server, proto uint16, room byte) map[uint64][]byte {
 	c := dial(t, s)
 	send(t, c, tList, header(proto, room))
-	if proto >= protoSessions { // (HUBS4: server_v4_test.go)
+	if proto >= protoSessions { // (HUBS4 / HUBS5: server_v4_test.go)
 		out := map[uint64][]byte{}
-		for _, h := range readHubs4(t, c) {
+		for _, h := range readHubsFor(t, c, proto) {
 			out[h.id] = h.info
 		}
 		return out
@@ -147,8 +147,8 @@ func TestMinProto(t *testing.T) {
 	if l := list(t, s, 4, 0); len(l) != 1 || l[id] == nil { // (4 plays with 3: TestPool34)
 		t.Fatalf("protocol 4 list %v", l)
 	}
-	if l := list(t, s, 5, 0); len(l) != 0 {
-		t.Fatal("protocol 5 sees a protocol 3 hub")
+	if l := list(t, s, 6, 0); len(l) != 0 { // (3 to 5 are the default pool)
+		t.Fatal("protocol 6 sees a protocol 3 hub")
 	}
 }
 

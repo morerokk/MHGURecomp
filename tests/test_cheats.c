@@ -70,6 +70,16 @@ int main(void) {
     cheats_init();
     assert(*word(SHARED) == 0xBBBBBBBBu);
 
+    // The cheats running, for the mod list (runtime/net/modlist.c): both, then B alone while A is off.
+    char names[4][96], err[128];
+    bool master[4], on[2] = {false, true};
+    assert(cheats_running(names, master, 4) == 2 && !strcmp(names[0], "A") && !strcmp(names[1], "B") && !master[0]);
+    assert(cheats_set(on, 2, err, sizeof err));
+    assert(cheats_running(names, master, 4) == 1 && !strcmp(names[0], "B"));
+    assert(cheats_running(names, master, 0) == 1);
+    on[0] = true;
+    assert(cheats_set(on, 2, err, sizeof err) && cheats_running(names, master, 4) == 2);
+
     // The first one's file edited, to another word: the second one keeps the shared word...
     put("a.txt", "[A]\n04000000 00000104 AAAAAAAA\n");
     cheats_rescan();

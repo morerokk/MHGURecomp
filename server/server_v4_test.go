@@ -32,6 +32,7 @@ type hub4 struct {
 	proto uint16
 	code  string
 	info  []byte
+	mods  []byte // (HUBS5)
 }
 
 // closedByServer: the server closed the connection within 2 s (pings may come first).
@@ -46,19 +47,51 @@ func closedByServer(c *net.TCPConn) bool {
 
 func readHubs4(t *testing.T, c net.Conn) []hub4 {
 	t.Helper()
-	p := expect(t, c, tHubs4)
+	return readHubsOf(t, c, tHubs4)
+}
+
+// readHubsOf: a HUBS4 or HUBS5 answer (server_v5_test.go), whichever typ is.
+func readHubsOf(t *testing.T, c net.Conn, typ byte) []hub4 {
+	t.Helper()
+	p := expect(t, c, typ)
 	n := int(binary.LittleEndian.Uint32(p))
 	const entry = 8 + 2 + codeLen + netInfoSize
-	if len(p) != 4+n*entry {
-		t.Fatalf("HUBS4 of %d bytes for %d hubs", len(p), n)
-	}
 	var out []hub4
+	at := 4
 	for i := 0; i < n; i++ {
-		e := p[4+i*entry:]
+		if len(p) < at+entry {
+			t.Fatalf("answer %d of %d bytes cut short at hub %d of %d", typ, len(p), i, n)
+		}
+		e := p[at:]
 		code := string(bytes.TrimRight(e[10:10+codeLen], "\x00"))
-		out = append(out, hub4{binary.LittleEndian.Uint64(e), binary.LittleEndian.Uint16(e[8:]), code, e[10+codeLen : entry]})
+		h := hub4{binary.LittleEndian.Uint64(e), binary.LittleEndian.Uint16(e[8:]), code, e[10+codeLen : entry], nil}
+		at += entry
+		if typ == tHubs5 {
+			if len(p) < at+2 {
+				t.Fatalf("HUBS5 cut short at hub %d's mod list", i)
+			}
+			m := int(binary.LittleEndian.Uint16(p[at:]))
+			if len(p) < at+2+m {
+				t.Fatalf("HUBS5 cut short in hub %d's mod list", i)
+			}
+			h.mods = p[at+2 : at+2+m]
+			at += 2 + m
+		}
+		out = append(out, h)
+	}
+	if at != len(p) {
+		t.Fatalf("answer %d of %d bytes for %d hubs (%d read)", typ, len(p), n, at)
 	}
 	return out
+}
+
+// readHubsFor: the hubs answer a game of this protocol gets (HUBS4 for 4, HUBS5 for 5 and later).
+func readHubsFor(t *testing.T, c net.Conn, proto uint16) []hub4 {
+	t.Helper()
+	if proto >= protoMods {
+		return readHubsOf(t, c, tHubs5)
+	}
+	return readHubs4(t, c)
 }
 
 // hostAs: a hub of this protocol in this room (code "" : none); its host connection and id (0: refused, with the error).
@@ -89,7 +122,7 @@ func ids3(t *testing.T, s *Server, proto uint16, room [16]byte) map[uint64]bool 
 	send(t, c, tList, header4(proto, room))
 	out := map[uint64]bool{}
 	if proto >= protoSessions {
-		for _, h := range readHubs4(t, c) {
+		for _, h := range readHubsFor(t, c, proto) {
 			out[h.id] = true
 		}
 		return out
@@ -101,24 +134,25 @@ func ids3(t *testing.T, s *Server, proto uint16, room [16]byte) map[uint64]bool 
 	return out
 }
 
-// 3 and 4 share one pool: each lists and joins the other's hubs; 2 and 5 stay apart.
+// 3, 4 and 5 share one pool by default: each lists and joins the others' hubs; 2 and 6 stay apart.
 func TestPool34(t *testing.T) {
-	s := start(t, nil)
+	s := start(t, func(c *Config) { c.MaxHubsPerIP = 16 })
 	h3, id3, _ := hostAs(t, s, 3, [16]byte{}, infoWith(1), "")
 	h4, id4, _ := hostAs(t, s, 4, [16]byte{}, infoWith(2), "ABCD2345")
 	_, id2, _ := hostAs(t, s, 2, [16]byte{}, infoWith(3), "")
-	_, id5, _ := hostAs(t, s, 5, [16]byte{}, infoWith(4), "")
-	for _, p := range []uint16{3, 4} {
+	_, id6, _ := hostAs(t, s, 6, [16]byte{}, infoWith(4), "")
+	_, id5, _ := hostAs(t, s, 5, [16]byte{}, infoWith(5), "ABCD5555")
+	for _, p := range []uint16{3, 4, 5} {
 		l := ids3(t, s, p, [16]byte{})
-		if len(l) != 2 || !l[id3] || !l[id4] {
+		if len(l) != 3 || !l[id3] || !l[id4] || !l[id5] {
 			t.Fatalf("protocol %d sees %v", p, l)
 		}
 	}
 	if l := ids3(t, s, 2, [16]byte{}); len(l) != 1 || !l[id2] {
 		t.Fatalf("protocol 2 sees %v", l)
 	}
-	if l := ids3(t, s, 5, [16]byte{}); len(l) != 1 || !l[id5] {
-		t.Fatalf("protocol 5 sees %v", l)
+	if l := ids3(t, s, 6, [16]byte{}); len(l) != 1 || !l[id6] {
+		t.Fatalf("protocol 6 sees %v", l)
 	}
 	// a protocol 3 player joins the protocol 4 hub, and a protocol 4 player the protocol 3 hub
 	for _, j := range []struct {
