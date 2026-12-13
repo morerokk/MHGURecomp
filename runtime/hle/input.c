@@ -126,7 +126,7 @@ HLE_FUNC("_ZN2nn3hid14InitializeNpadEv", hid_init_npad) { (void)c; }
 HLE_FUNC("_ZN2nn3hid18InitializeKeyboardEv", hid_init_keyboard) { (void)c; }
 HLE_FUNC("_ZN2nn3hid16GetKeyboardStateEPNS0_13KeyboardStateE", hid_keyboard_state) {
     int64_t n = __atomic_add_fetch(&sampling, 1, __ATOMIC_RELAXED);
-    memset(ARGP(0), 0, 0x38);
+    memset(ARGP(0), 0, 0x30);
     memcpy(ARGP(0), &n, 8);
 }
 HLE_FUNC("_ZN2nn3hid22SetSupportedNpadIdTypeEPKjj", hid_set_ids) { (void)c; }
