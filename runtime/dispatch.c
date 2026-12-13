@@ -145,7 +145,7 @@ uint32_t dispatch_function_at(uint32_t addr, uint32_t *next) {
 // The entry gets a hook to a stub `ldr pc, [pc, #-4]; .word entry` in interpreted memory, so a call runs the stub
 // and goes on at the entry in the interpreter (its code is an interpreted range); a hook already there stays (its
 // original, fnhook_call_original, is then interpreted).
-#define MAX_INTERP_FNS 512
+#define MAX_INTERP_FNS 1024
 static uint32_t interp_fns[MAX_INTERP_FNS], interp_stubs;
 static volatile int n_interp_fns;
 static pthread_mutex_t interp_fn_lock = PTHREAD_MUTEX_INITIALIZER;
