@@ -90,6 +90,7 @@ static void boot(const char *root) {
     shellstep_init();  // (bowgun Pierce shots held on a hit as at 30 fps: runtime/hle/shellstep.c)
     emjump_init();  // (Plesioth's hop out of the water on the 30 fps arc: runtime/hle/emjump.c)
     atkstep_init();  // (monster attack windows' last hit test where the 30 fps game makes it: runtime/hle/atkstep.c)
+    pushstep_init();  // (hunters and monsters pushed apart on the 30 fps game's updates: runtime/hle/pushstep.c)
     inflate_init();  // (zlib's inflate_fast as host code, for loading: runtime/hle/inflate.c)
     walkcycle_init();  // ([Graphics] FixWalkCycle: the village walk's root motion evened out: runtime/hle/walkcycle.c)
     fastload_init();  // (shorter transitions when not in a network session: runtime/hle/fastload.c)

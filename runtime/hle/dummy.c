@@ -69,6 +69,13 @@ static void hold(Cpu *c) {
     if (g_aim_set && pl == local_player()) STF(pl + 0x14b8, g_aim), STF(pl + 0x14bc, g_aim);
     // After a "dummy" control command our own hunter, when it is the one held for, stays where it was then (combos walk
     // it onto slopes, where blows meet another part) with its HP topped up.
+    // MHGU_DUMMY_FIXED=1: the monster is placed in front of the hunter once (again after each "dummy" command) and then
+    // stays on that spot while the hunter moves freely (not pinned): for rolling or walking into it.
+    static int fixed = -1;
+    static bool fixed_set;
+    static float fixed_pos[3], fixed_f[2];
+    if (fixed < 0) fixed = getenv("MHGU_DUMMY_FIXED") && *getenv("MHGU_DUMMY_FIXED") == '1';
+    if (fixed && g_pin_state == 1) fixed_set = false, g_pin_state = 0;
     if (g_pin_state && pl == local_player()) {
         if (g_pin_state == 1) g_pin[0] = LDF(pl + OBJ_POS), g_pin[1] = LDF(pl + OBJ_POS + 4), g_pin[2] = LDF(pl + OBJ_POS + 8), g_pin_state = 2;
         STF(pl + OBJ_POS, g_pin[0]), STF(pl + OBJ_POS + 4, g_pin[1]), STF(pl + OBJ_POS + 8, g_pin[2]);
@@ -77,14 +84,24 @@ static void hold(Cpu *c) {
     float qx = LDF(pl + OBJ_ROT), qy = LDF(pl + OBJ_ROT + 4), qz = LDF(pl + OBJ_ROT + 8), qw = LDF(pl + OBJ_ROT + 12);
     float fx = 2 * (qx * qz + qw * qy), fz = 1 - 2 * (qx * qx + qy * qy);  // the hunter's forward, in the ground plane
     uint32_t pos = LD32(en + EN_INFO) + 0x40;
-    STF(pos, LDF(pl + OBJ_POS) + fx * g_dist);
-    STF(pos + 4, LDF(pl + OBJ_POS + 4));
-    STF(pos + 8, LDF(pl + OBJ_POS + 8) + fz * g_dist);
+    if (fixed && !fixed_set) {
+        fixed_set = true, fixed_f[0] = fx, fixed_f[1] = fz;
+        fixed_pos[0] = LDF(pl + OBJ_POS) + fx * g_dist, fixed_pos[1] = LDF(pl + OBJ_POS + 4), fixed_pos[2] = LDF(pl + OBJ_POS + 8) + fz * g_dist;
+        LOG("[dummy] fixed at %.1f %.1f %.1f, hunter at %.1f %.1f %.1f\n", (double)fixed_pos[0], (double)fixed_pos[1], (double)fixed_pos[2],
+            (double)LDF(pl + OBJ_POS), (double)LDF(pl + OBJ_POS + 4), (double)LDF(pl + OBJ_POS + 8));
+    }
+    if (fixed) fx = fixed_f[0], fz = fixed_f[1];
+    STF(pos, fixed ? fixed_pos[0] : LDF(pl + OBJ_POS) + fx * g_dist);
+    STF(pos + 4, fixed ? fixed_pos[1] : LDF(pl + OBJ_POS + 4));
+    STF(pos + 8, fixed ? fixed_pos[2] : LDF(pl + OBJ_POS + 8) + fz * g_dist);
+    if (fixed) ST16(pl + 0x13d6, 5000), ST16(pl + 0x13da, 5000);
     ST8(en + OBJ_ZONE, LD8(pl + OBJ_ZONE));
     if (g_face) {  // its heading (status +0x54, 65536 = a full turn, rebuilt into the rotation each update): the hunter's + 180 degrees
         float turn = (atan2f(fx, fz) + g_turn * 0.0174532925f) / 6.28318531f;
         ST32(LD32(en + EN_INFO) + 0x54, (uint32_t)(int32_t)(turn * 65536.0f) & 0xffffu);
     }
+    g_dummy = en;
+    if (fixed && getenv("MHGU_DUMMY_NOSTOP")) return;  // (MHGU_DUMMY_NOSTOP=1 with FIXED: its motion keeps running)
     uint32_t saved[16];
     float s0 = c->v.f[0];
     for (int i = 0; i < 16; i++) saved[i] = c->r[i];
@@ -92,7 +109,6 @@ static void hold(Cpu *c) {
     guest_call(c, FN_EN_SPEED);
     for (int i = 0; i < 16; i++) c->r[i] = saved[i];
     c->v.f[0] = s0;
-    g_dummy = en;
 }
 
 // MHGU_SUMMON=<cm>: the same placing, and the monster stays free: for testing how it fights without looking for it. It is
@@ -235,6 +251,8 @@ static void collision(Cpu *c) {
                 g_walk_t += dt, pin[0] += walk * dt;
             }
             STF(pl + OBJ_POS, pin[0]), STF(pl + OBJ_POS + 4, pin[1]), STF(pl + OBJ_POS + 8, pin[2]);
+        } else if (pl && g_summoned && !g_anchored) {  // (NOPIN: the first spot still kept, for emact's MHGU_EMACT_PLACE to start from)
+            g_anchored = true, g_anchor[0] = LDF(pl + OBJ_POS), g_anchor[1] = LDF(pl + OBJ_POS + 4), g_anchor[2] = LDF(pl + OBJ_POS + 8);
         }
     } else {
         hold(c);
@@ -368,7 +386,33 @@ static void plcoll_hit(Cpu *c) {
     }
 }
 
+// (debug) MHGU_PUSHTRACE=1: the body pushes between two characters (0x37f188, 0x37f36c, 0x37f524, 0x37f750: r1 one,
+// r3 the other, r2 / [sp] the push vectors; who takes it depends on their weights, 0x2aa278) whenever our hunter is one
+// of them: both vectors, the hunter's action and the frame step. The hunter takes a push at +0x1040 (flag +0x1050),
+// added to its position in its own update (0x49c644).
+static void push_trace(Cpu *c, uint32_t fn) {
+    uint32_t pl = local_player(), a = c->r[1], b = c->r[3], v = c->r[2], w = LD32(c->r[13]);
+    if (pl && (a == pl || b == pl)) {
+        uint32_t sys = LD32(0x2326764u);
+        LOG("[push] %08x %llu pl %s act %04x:%u step %.3f v %.2f %.2f %.2f w %.2f %.2f %.2f acc %.2f %.2f %.2f flag %u other %08x\n", fn,
+            (unsigned long long)(plat_now_ns() / 1000000ull), a == pl ? "first" : "second", LD16(pl + 0x2506), LD16(pl + 0x250a),
+            sys ? (double)LDF(sys + 0x68) : 0.0, (double)LDF(v), (double)LDF(v + 4), (double)LDF(v + 8), (double)LDF(w), (double)LDF(w + 4),
+            (double)LDF(w + 8), (double)LDF(pl + 0x1040), (double)LDF(pl + 0x1044), (double)LDF(pl + 0x1048), LD8(pl + 0x1050), a == pl ? b : a);
+    }
+    fnhook_call_original(c, fn);
+}
+static void push_a(Cpu *c) { push_trace(c, 0x37f188u); }
+static void push_b(Cpu *c) { push_trace(c, 0x37f36cu); }
+static void push_c(Cpu *c) { push_trace(c, 0x37f524u); }
+static void push_d(Cpu *c) { push_trace(c, 0x37f750u); }
+
 void dummy_init(void) {
+    if (getenv("MHGU_PUSHTRACE")) {
+        fnhook_set(0x37f188u, hle_register("dummy:push_a", push_a));
+        fnhook_set(0x37f36cu, hle_register("dummy:push_b", push_b));
+        fnhook_set(0x37f524u, hle_register("dummy:push_c", push_c));
+        fnhook_set(0x37f750u, hle_register("dummy:push_d", push_d));
+    }
     if (getenv("MHGU_PLCOLL")) {
         fnhook_set(0x36c0c0u, hle_register("dummy:plcoll", plcoll_test));
         fnhook_set_outer(0x370968u, hle_register("dummy:plhit", plcoll_hit));

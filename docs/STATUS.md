@@ -1079,6 +1079,35 @@ its position and heading), rates.py, seq_cjact.sh (SAVES=saves_glav). MHGU_ATKST
 Not checked: the real counter against a monster's hit after this (plact only), a reporter's own setup; quest 605's
 monster is too large to show the miss (its head sits behind a hunter 300 cm away), so the evidence is the geometry.
 
+Body pushes between hunters and monsters (2026-12-13, runtime/hle/pushstep.c, issue #23: "attacks from many monsters
+displace the hunter a considerable distance", and rolling into a monster changes where the roll ends; GIFs on yuzu at
+60 fps and 0.21.2 at 120 fps, Boltreaver Astalos, move 7:160). The body-push pass 0x37c518 runs once an update: 0x37c540
+clears every character's push (hunter +0x1040 vector, +0x1050 flag; monster status +0x530), then 0x37c9d0 tests each
+hunter's sphere (radius 50) against each large monster's body shapes (0x37cf40, also other objects 0x37d7d8 / 0x37dfb4),
+0x37cbf0 hunters against hunters, 0x37ce14 monsters against monsters. The push is the whole overlap (the sum of the
+shape tests' directions at the deepest one's length), handed by 0x37f188 and its twins to the lighter of the two by
+weight class (0x2aa278; half each when equal), and a hunter's is added to its position in its next update (0x49c644).
+Found by watching hunter +0x40 under the interpreter (writers: root motion 0xb55aa0, velocity 0x739f4c, rotated root
+motion 0x73a794, and 0x49c644 adding +0x1040) and a scan for stores to +0x1040..+0x1048. No step in any of it: the 30 fps
+game samples the overlap 30 times a second, and a body part sweeping through the hunter (Astalos' spin) is caught on
+one or two of its updates; at 240 fps on every update, each pushing the hunter out by the little the part moved, so it
+is carried along with the part. Measured (scratch-push rig, quest 41611, 7:160 forced 400 cm from the hunter,
+MHGU_PUSHTRACE=1): thrown by the hit (0040:25), the hunter took 46-93 units of push at 30 fps (2 updates) and 240-1232
+at 240 fps (up to 45 updates of 5-11 units in the air beside the spinning body); where it landed varied from 674 to
+1098 units away at 240, 811-927 at 30. Fix: below a step of 2, the clearing runs every update and the tests only on the
+updates that end one of the 30 fps game's 2-frame steps (step summed). After: 31-154 units of push at 240 fps, landing
+805-838 away (30 fps: 811). The cost: a hunter pressed into a monster sinks in for up to a 30 fps step before it is
+pushed out (seen: 0.5 units an update, popped out every 8th at 240 fps), as on the Switch between two of its frames.
+MHGU_NO_PUSHSTEP=1: the original; MHGU_LOG_PUSHSTEP=1: passes run / skipped a second. Debug aids added: dummy.c
+MHGU_PUSHTRACE=1 (every push our hunter is part of, with both vectors and its action), MHGU_DUMMY_FIXED=1 (the held
+monster placed once, again at each "dummy" command, the hunter free; MHGU_DUMMY_NOSTOP=1 keeps its motion running: with
+its motion stopped the dummy takes no body pushes at all), emtrace level 2 also logs the hunter's action and height
+("pa", "py"), MHGU_SUMMON_NOPIN keeps the first spot for MHGU_EMACT_PLACE. Rig C:\MHGURecompile\scratch-push: run.sh
+<tag> <fps> [quest] (default 41611, the scratch-glav Pub route, hidden), seq_act.sh (emact $ACT), seq_roll.sh /
+seq_walk.sh (with MHGU_DUMMY_FIXED), seq_watch.sh (interpwatch over $FNS at hunter +$OFF), tot.py (pushes per forced
+move), ana2.py / path.py (hunter paths). Not checked: by the reporter or in real play; the roll itself only against an
+animating held monster (noisy: it still attacks); hunters pushing each other, monsters pushing each other, Palicoes.
+
 Start in an area (2026-11-18, debug, runtime/hle/quickhunt.c): MHGU_START_AREA=<n> starts every hunt in area n of its map, by replacing the area the random start picked (town +0xc9, copied to sGameControl +0x49 by the town's move 0x8bdfd0 when departing) for low rank's camp too. With MHGU_QUICKHUNT=<quest>, straight from start-up into that area, e.g. MHGU_QUICKHUNT=204 MHGU_START_AREA=8 (Harvest Tour: Arctic Ridge). Checked on that: the game's pick was area 0, the hunter arrived on the snowfield of area 8 ("hunter in area 8" in the camera trace). An area number the map doesn't have is not checked. Not a teleport: it only acts when departing.
 
 Training dummy (2026-11-02, debug, runtime/hle/dummy.c): MHGU_DUMMY=1 holds the zone's first large monster in front of the hunter (240 cm, or MHGU_DUMMY=<cm>), in the hunter's area, its motion stopped, outside the camp: nothing can be hit in the camp. Every hit on it takes 1 HP and logs the damage it would have done, so attacks can be tested without chasing a monster; GU has no training area. Tested hidden on the unmodded game, quest 404 (Volvidon), Charge Blade: walk out of camp, hits logged per part. What it rests on: a player's weapon attack is one object at player+0x3020 (+0xc owner, +0x34 u16 its number, +0x38 s16 its motion value: damage is proportional to it, +0x5c / +0x60 frames until its hitbox opens and how long it stays open). A monster remembers the numbers that hit it (status +0x448, a fixed list; 0x36ba4c checks it in the collision update 0x36b15c): one hit per number, so a new number makes a new hit while the hitbox is open.

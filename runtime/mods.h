@@ -43,6 +43,7 @@ void hatestep_init(void);  // monsters' attention scores and noticing meters as 
 void shellstep_init(void);  // bowgun shells held as long on a monster hit as at 30 fps (Pierce's hit spacing) (runtime/hle/shellstep.c)
 void emjump_init(void);  // Plesioth's hop out of the water on the 30 fps arc (runtime/hle/emjump.c)
 void atkstep_init(void);  // monster attack windows tested last where the 30 fps game tests them (runtime/hle/atkstep.c)
+void pushstep_init(void);  // body pushes between hunters and monsters on the 30 fps game's updates (runtime/hle/pushstep.c)
 void inflate_init(void);  // zlib's inflate_fast as host code: archives decompress faster (runtime/hle/inflate.c)
 void walkcycle_init(void);  // [Graphics] FixWalkCycle: the village walk's lurch evened out as it loads (runtime/hle/walkcycle.c)
 void fastload_init(void);  // shorter transitions when not in a network session (runtime/hle/fastload.c)
