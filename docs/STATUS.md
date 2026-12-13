@@ -132,6 +132,11 @@ Fixed on the way (2026-10-20):
 - Frame rate: the settings' FPS or MHGU_FRAMERATE (default 60, 30..240) writes the engine's target fps (float at +0x3c of the object in
   global 0x2326764, the field theboy181's 60fps patch sets) each frame. Above the monitor's refresh rate it needs
   VSync = Off: see "Frame rates above 60". MHGU_VSYNC=0/1 overrides the setting: no vsync / classic vsync.
+- VSync = Off / On / Smooth (2026-12-13, issue #558): On ("Low latency" in the menu) is mailbox, Smooth is FIFO. The
+  report (RTX 4070 SUPER, 60 Hz, FPS 60, CapFrameX): with mailbox the game's ~59.974 fps, timed by its own clock, drifts
+  across the display's latch point every ~35-40 s and for ~10 s lands on either side of it: 102 frames never shown and
+  bursts of 33 ms frames (display 1% low 30 fps); FIFO in the same hunt: no frame dropped, one 33 ms repeat per
+  crossing (1% low 57 fps), ~3 ms more delay. Default left at On: FIFO cost the R9 whole vblanks on late frames.
 - Open: a white flashing bar the user saw in pause menu > Status (not found yet: need a screenshot); lens flare
   blocks when first entering an area (draws skipped while shaders compile: much reduced, see "Fidelity audit").
 
@@ -657,7 +662,7 @@ tested: a real NAS, Linux, Proton.
 
 ## Frame rates above 60 (2026-10-21)
 
-ini [Performance] FPS = 30..240 (default 60), VSync = On / Off (default On). The engine's own limiter (main
+ini [Performance] FPS = 30..240 (default 60), VSync = On / Off (default On; Smooth = FIFO since 2026-12-13). The engine's own limiter (main
 0xda5d00) sleeps to the target in its system object (+0x3c; the 90 / 120 fps cheat codes, `[main+0x18A6210]+0x243C`,
 are this same float) and gives game logic the measured frame time as a step in 60 fps frames (+0x68: 1.0 at 60, 2.0
 at 30, ~0.42 at 144; capped at +0x70 = 16). There is no fixed timestep: one game update per presented frame.

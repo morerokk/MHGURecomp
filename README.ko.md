@@ -295,7 +295,9 @@ Escape, Insert, F1, F7~F12는 리컴프가 사용하므로 지정할 수 없습�
   `UIBrightness`(니트), `ToneMapper` (Vanilla / None / RenoDRT), `GammaCorrection` (Off / 2.2 / BT.1886),
   `Exposure`, `Highlights`, `Shadows`, `Contrast`, `Saturation`, `HighlightSaturation`, `Flare`, `Bloom`,
   `UnclampedScene`, `HDRFormat`(ini 전용). FSR을 끈 상태로 사용하세요. 자세한 내용: [docs/HDR.md](docs/HDR.md)
-- `[Performance]`: `FPS` (30~240), `VSync` (On / Off. 모니터 주사율보다 높게 설정할 때는 VSync를 끄세요), `ShaderPrewarm`
+- `[Performance]`: `FPS` (30~240), `VSync` (Off / On / Smooth. On은 설정 메뉴의 "낮은 지연"으로, 찢어짐이 없고 지연도 적지만 FPS가 모니터 주사율과 같으면
+  가끔 끊길 수 있습니다. Smooth("부드러움")는 모든 프레임을 차례대로 표시해 그 FPS에서 화면이 가장 안정적이지만 지연이 한 프레임
+  늘어납니다. 모니터 주사율보다 높게 설정할 때는 VSync를 끄세요), `ShaderPrewarm`
   (On / Off: 시작할 때 게임의 모든 셰이더를 백그라운드에서 변환해, 처음 나타날 때 검게 그려지는 것을 줄입니다.
   이 때문에 첫 실행 때 로고가 나오는 동안 약 20초가 걸리며, cache 폴더에 약 340MB가 필요합니다). exe 옆의 `pipelines.list`에는
   자주 가는 지역에서 쓰이는 셰이더 조합이 들어 있습니다. 사전 컴파일을 켜면 이것들도 백그라운드에서 준비되므로, 그 지역에 처음

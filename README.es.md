@@ -319,8 +319,10 @@ Detalles: [docs/SETTINGS_UI.md](docs/SETTINGS_UI.md).
   `GameBrightness`, `UIBrightness` (nits), `ToneMapper` (Vanilla / None / RenoDRT), `GammaCorrection` (Off / 2.2 /
   BT.1886), `Exposure`, `Highlights`, `Shadows`, `Contrast`, `Saturation`, `HighlightSaturation`, `Flare`, `Bloom`,
   `UnclampedScene`, `HDRFormat` (solo en el ini). Úsalo con FSR desactivado. Detalles: [docs/HDR.md](docs/HDR.md)
-- `[Performance]`: `FPS` (de 30 a 240), `VSync` (On / Off; por encima de la frecuencia de tu monitor, desactiva
-  VSync), `ShaderPrewarm` (On / Off: traduce todos los shaders del juego en segundo plano al iniciar, para que menos
+- `[Performance]`: `FPS` (de 30 a 240), `VSync` (Off / On / Smooth. On, "Baja latencia" en el menú de ajustes: sin
+  tearing y con poco retraso, pero con los FPS a la frecuencia de tu monitor puede dar tirones de vez en cuando. Smooth,
+  "Fluida": muestra cada fotograma por orden, la imagen más estable a esos FPS, con un fotograma más de retraso. Por
+  encima de la frecuencia de tu monitor, desactiva VSync), `ShaderPrewarm` (On / Off: traduce todos los shaders del juego en segundo plano al iniciar, para que menos
   cosas se vean negras la primera vez que aparecen; el primer inicio tarda unos 20 s en ello, durante los logos, y la
   carpeta de caché necesita unos 340 MB). `pipelines.list`, junto al exe, lista las combinaciones de shaders que usan
   las zonas habituales; con el precalentamiento activado también se preparan en segundo plano, así que al entrar en

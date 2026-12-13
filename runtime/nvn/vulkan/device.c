@@ -2,8 +2,9 @@
 //   MHGU_VK_VALIDATION=1   Khronos validation layer (MSYS2 package vulkan-validation-layers)
 //   MHGU_GPU=<index>       which Vulkan device (default: the first discrete GPU)
 //   MHGU_VSYNC=0|1         0: no vsync (tearing possible, lowest latency), 1: classic vsync (FIFO). Default: the
-//                          settings' VSync - On: mailbox (no tearing; the game paces itself), FIFO where there is
-//                          none (the R9's driver), Off: immediate (mailbox where there is none, as in gamescope). MHGU_VK_PRESENT=fifo|mailbox|immediate picks the present mode directly.
+//                          settings' VSync - On (Low latency): mailbox (no tearing; the game paces itself), FIFO where
+//                          there is none (the R9's driver), Smooth: FIFO, Off: immediate (mailbox where there is none,
+//                          as in gamescope). MHGU_VK_PRESENT=fifo|mailbox|immediate picks the present mode directly.
 //   MHGU_SHOT_AT=<frame>[,<frame>...]   save the window image at those presented frames as shots/frame_N.png
 //   MHGU_FPS=1             frames per second in the log every 2 s
 //   MHGU_NO_BC=1           act as if the GPU had no BC textures, as phone GPUs (they are decoded on the CPU then)
@@ -518,9 +519,12 @@ static VkPresentModeKHR present_mode(void) {
     swapchain_vsync = config_live_vsync();
     // MAILBOX by default: no tearing, and the game paces itself (its own 30 fps vsync waits); with FIFO the game's frames
     // also queued behind the display's, dropping to ~26 fps on the R9. FIFO where there is no mailbox.
+    // VSync = Smooth is FIFO (issue #558): with the FPS cap at the refresh rate, mailbox frames timed by the game's clock
+    // drift across the display's latch point every ~40 s and for some seconds land on either side of it (frames never
+    // shown, others shown twice: 33 ms hitches); FIFO shows each one, so crossing it costs one repeated frame.
     const char *e = getenv("MHGU_VK_PRESENT"), *v = getenv("MHGU_VSYNC");
     if (!e && v) e = atoi(v) ? "fifo" : "immediate";
-    if (!e) e = swapchain_vsync ? "mailbox" : "immediate";  // (mhgurecomp.ini VSync)
+    if (!e) e = swapchain_vsync == VSYNC_SMOOTH ? "fifo" : swapchain_vsync ? "mailbox" : "immediate";  // (mhgurecomp.ini VSync)
     VkPresentModeKHR want = !strcmp(e, "fifo") ? VK_PRESENT_MODE_FIFO_KHR
                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
     uint32_t n = 0;

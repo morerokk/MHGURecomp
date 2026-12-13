@@ -184,6 +184,19 @@ int main(int argc, char **argv) {
     assert(config_defaults().shader_prewarm==1);
     assert(config_defaults().loading_indicator==1);
     assert(config_defaults().draw_distance==1.0f);
+    {  // [Performance] VSync: Off / On (Low latency) / Smooth, old On/Off spellings still read; live
+        assert(config_defaults().vsync==VSYNC_LOW_LATENCY);
+        const ConfigSetting *vs=config_setting("VSync");
+        Config t=config_defaults(); char v[32];
+        assert(vs && !vs->restart);
+        assert(config_parse(vs,"Smooth",&t) && t.vsync==VSYNC_SMOOTH); config_format(vs,&t,v,sizeof v); assert(!strcmp(v,"Smooth"));
+        assert(config_parse(vs,"low latency",&t) && t.vsync==VSYNC_LOW_LATENCY); config_format(vs,&t,v,sizeof v); assert(!strcmp(v,"On"));
+        assert(config_parse(vs,"off",&t) && t.vsync==VSYNC_OFF && config_parse(vs,"1",&t) && t.vsync==VSYNC_LOW_LATENCY);
+        assert(config_parse(vs,"true",&t) && t.vsync==VSYNC_LOW_LATENCY && !config_parse(vs,"maybe",&t));
+        Config live=config_editable(); live.vsync=VSYNC_SMOOTH;
+        assert(config_save(&live,error,sizeof error) && config_live_vsync()==VSYNC_SMOOTH && !config_restart_required(&live));
+        live.vsync=VSYNC_LOW_LATENCY; assert(config_save(&live,error,sizeof error) && config_live_vsync()==VSYNC_LOW_LATENCY);
+    }
     {  // [Graphics] AnisotropicFiltering: Off..16x, other spellings, nothing in between; live, no restart
         assert(config_defaults().aniso==1);
         const ConfigSetting *af=config_setting("AnisotropicFiltering");
