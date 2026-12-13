@@ -1368,7 +1368,9 @@ uint32_t interp_exec(Cpu *c, uint32_t pc, uint32_t w, int *link) {
 }
 
 // ================================================================ running interpreted functions
-#define MAX_RANGES 1024
+// One per interpreted function at most (dispatch.c MAX_INTERP_FNS, 1024) - neighbours merge - plus the stubs, Forge's
+// stubs, plugins' and subsdks' code and cheats' code caves: a full table is FATAL, so it has room to spare.
+#define MAX_RANGES 2048
 static struct { uint32_t lo, hi; } ranges[MAX_RANGES];
 static volatile int nranges;
 static pthread_mutex_t range_lock = PTHREAD_MUTEX_INITIALIZER;

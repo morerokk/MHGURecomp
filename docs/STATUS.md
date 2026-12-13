@@ -2376,7 +2376,7 @@ start zeroed (a plugin with an initialized one would see zeros; none of the inst
 relocation type this port doesn't know, or a damaged NRO, is skipped with a "[loader]" line (the imports nothing
 provides are named there too; MOD0, the dynamic section, DT_STRTAB / DT_STRSZ, symbol names and DT_HASH are bounds
 checked). Hook creation fails cleanly (no original, a log line) when the trampoline region is full, the tables are
-(1024 function hooks, 1024 trampolines, 1024 kept entry words, 512 interpreted functions), the next function starts
+(2048 function hooks, 2048 trampolines, 2048 kept entry words, 1024 interpreted functions), the next function starts
 under two words after an entry hook, or an inside-hook's function cannot run in the interpreter (the two words are
 put back); hooks may target a plugin's own code; Thumb targets are refused (the interpreter is ARM only; Forge hooks
 Thumb code too).

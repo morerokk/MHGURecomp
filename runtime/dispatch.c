@@ -144,7 +144,9 @@ uint32_t dispatch_function_at(uint32_t addr, uint32_t *next) {
 // ---- functions run in the interpreter (rt.h)
 // The entry gets a hook to a stub `ldr pc, [pc, #-4]; .word entry` in interpreted memory, so a call runs the stub
 // and goes on at the entry in the interpreter (its code is an interpreted range); a hook already there stays (its
-// original, fnhook_call_original, is then interpreted).
+// original, fnhook_call_original, is then interpreted). Each one takes a slot of the hook table too (MAX_HOOKS, shared
+// with the port's own hooks and plugins') and a code range (interp.c MAX_RANGES): both are kept larger than this.
+// Definitive Edition 5.0.0 alone runs 491 functions here.
 #define MAX_INTERP_FNS 1024
 static uint32_t interp_fns[MAX_INTERP_FNS], interp_stubs;
 static volatile int n_interp_fns;
@@ -160,7 +162,16 @@ static bool interpreted(uint32_t addr) {
 int dispatch_interpret(uint32_t entry, uint32_t end) {
     pthread_mutex_lock(&interp_fn_lock);
     int ok = interpreted(entry) ? 0 : -1;
-    if (ok < 0 && n_interp_fns < MAX_INTERP_FNS && dispatch_lookup(entry)) {
+    // (a full table fails here, before anything changes: with no room for the stub's hook, calls would still run the
+    // recompiled function while the caller counted it as interpreted, and its patch silently had no effect)
+    bool room = n_interp_fns < MAX_INTERP_FNS && fnhook_room(entry, false);
+    if (ok < 0 && !room) {
+        static bool told;
+        if (!told) LOG("[interp] no room for more interpreted functions (%d of %d, or the hook table is full)\n",
+                       n_interp_fns, MAX_INTERP_FNS);
+        told = true;
+    }
+    if (ok < 0 && room && dispatch_lookup(entry)) {
         if (!interp_stubs) {
             interp_stubs = hle_alloc(MAX_INTERP_FNS * 8);
             interp_add_range(interp_stubs, interp_stubs + MAX_INTERP_FNS * 8);
@@ -171,15 +182,18 @@ int dispatch_interpret(uint32_t entry, uint32_t end) {
         interp_add_range(entry, end);
         interp_fns[n_interp_fns] = entry;
         __atomic_store_n(&n_interp_fns, n_interp_fns + 1, __ATOMIC_RELEASE);
-        if (!fnhook_get(entry)) fnhook_set(entry, stub);
         ok = 1;
+        if (!fnhook_get(entry) && !fnhook_set(entry, stub)) {  // (the last hook slot taken since fnhook_room: not it)
+            __atomic_store_n(&n_interp_fns, n_interp_fns - 1, __ATOMIC_RELEASE);
+            ok = -1;
+        }
     }
     pthread_mutex_unlock(&interp_fn_lock);
     return ok;
 }
 
 // ---- the original first words of hooked entries (rt.h)
-#define MAX_KEPT 1024
+#define MAX_KEPT 2048
 static struct { uint32_t addr, w[2]; } kept[MAX_KEPT];
 static volatile int nkept;
 static pthread_mutex_t kept_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -209,7 +223,7 @@ bool fnhook_entry_word(uint32_t pc, uint32_t *w) {
 
 // ---- function hooks (rt.h)
 uint8_t g_fnhook[HLE_BASE >> 5];
-#define MAX_HOOKS 1024
+#define MAX_HOOKS 2048  // (the port's own ~150, plugins' and every interpreted function's stub: MAX_INTERP_FNS)
 static struct { uint32_t addr, detour, outer; } hooks[MAX_HOOKS];  // outer: a host layer that runs before any other hook (fnhook_set_outer)
 static struct { uint32_t at, addr; bool original; } tramps[MAX_HOOKS];
 static int nhooks, ntramps;
