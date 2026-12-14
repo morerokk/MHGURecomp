@@ -36,8 +36,8 @@ I can *only* absolutely 100% guarantee full compatibility with proper Forge mods
   expect, and skip that hook with a log line if they differ (another game version, or another mod changed it first).
 - **Keep memory small.** Allocate what you need when you need it (`malloc`) and free it afterwards. Don't put big static
   arrays (bss) or assets (rodata) in the plugin. On a Switch, Forge loads plugins into the game's 64 MB malloc heap,
-  which the game and every plugin share; whole expansions fit in about 1 MB. The recomp warns in `log.txt` when one
-  plugin's image is over 5 MB, or when it holds over 10 MB of `malloc` / `new`.
+  which the game and every plugin share. You really should not be able to get anywhere near filling this up, even a fairly large mod would be hard-pressed to need more than a few megabytes at a time.
+  The recomp warns in `log.txt` when one plugin's image is over 5 MB, or when it holds over 10 MB of `malloc` / `new`.
 - **Load data from files** in your mod's romfs (`app:/nativeNX/...`) instead of compiling it into the plugin.
 
 ## Don't

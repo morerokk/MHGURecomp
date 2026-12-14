@@ -512,6 +512,10 @@ juego al iniciarlo.
 - [Wiki MHGU-Modding](https://github.com/RTHKKona/MHGU-Modding/wiki)
 - [Forge de Fexty](https://github.com/Fexty12573/forge)
 
+### Para autores de mods
+
+Consulta la [guía para autores de mods](modmaker-guidance.md) (en inglés) para ver cómo desarrollar tu mod.
+
 ## Módulos del motor
 
 Los módulos del motor (engine modules) son programas nativos que amplían el port, no el juego (por ejemplo, otro escalador).

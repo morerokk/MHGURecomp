@@ -445,6 +445,10 @@ RoomPassword =       ; 선택 사항: 룸 비밀번호
 - [MHGU-Modding 위키](https://github.com/RTHKKona/MHGU-Modding/wiki)
 - [Fexty's Forge](https://github.com/Fexty12573/forge)
 
+### 모드 제작자를 위한 안내
+
+모드를 개발하는 방법에 대한 지침은 [모드 제작 가이드](modmaker-guidance.md)(영어)를 참고하세요.
+
 ## 엔진 모듈
 
 엔진 모듈은 게임이 아니라 포트 자체를 확장하는 네이티브 프로그램입니다(예: 다른 업스케일러). 모드나 Forge 플러그인과는

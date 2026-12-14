@@ -465,6 +465,10 @@ To install a mod, put the mod folder in `mods\`. Remove the folder to uninstall 
 - [MHGU-Modding Wiki](https://github.com/RTHKKona/MHGU-Modding/wiki)
 - [Fexty's Forge](https://github.com/Fexty12573/forge)
 
+### For mod authors
+
+Please refer to the [mod guidance document](modmaker-guidance.md) for guidelines on how to develop your mod.
+
 ## Engine modules
 
 Engine modules are native programs that extend the port itself, not the game (for example a different upscaler). They aren't
