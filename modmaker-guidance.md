@@ -2,7 +2,7 @@
 
 If you want to make a mod for Monster Hunter Generations Ultimate and you're using MHGURecomp to develop/build/test with, you should consider the following guidance.
 
-There has been an increase lately in Forge plugins that could quite easily work on both emulators and MHGURecomp, which ensures cross-platform compatibility. It also ensures your mod won't randomly break if MHGURecomp updates.
+There has been an increase lately in Forge plugins that could quite easily work on both emulators and MHGURecomp, but instead only work on MHGURecomp. This breaks cross-platform compatibility. It also means your mod is probably going to break a lot whenever I update MHGURecomp.
 
 # Claude-written guidance ahead (proofread and edited by a real human)
 
