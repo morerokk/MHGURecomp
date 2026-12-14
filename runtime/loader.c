@@ -223,6 +223,8 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
     const Elf32Sym *s = sym(m, symidx);
     const char *name = symname(m, s);
     if (s->shndx) return m->base + s->value;
+    uint32_t counted = plugin ? forge_alloc_import(name) : 0;  // (malloc, new...: counted per plugin)
+    if (counted) return counted;
     HostFn impl = hle_lookup_impl(name);
     if (impl) return hle_register(name, impl);  // a host implementation wins over the guest SDK's
     uint32_t a = loader_find_symbol(name);

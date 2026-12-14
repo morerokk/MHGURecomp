@@ -166,6 +166,15 @@ static void frame(Cpu *c) {
         uint32_t pl = sp && slot < 4 ? LD32(sp + 0x1c + 4 * slot) : 0;
         if (pl && art)
             for (uint32_t n = 0; n < 3; n++) ST16(pl + 0x2758 + 2 * n, LD16(pl + 0x275e + 2 * n));
+        // (our hunter's area: each change, and its position twice a second, "[ez]")
+        static int zone_last = -1;
+        static uint64_t zone_ns;
+        if (pl && ((int)LD8(pl + 0x1054) != zone_last || now - zone_ns >= 500000000ull)) {
+            if ((int)LD8(pl + 0x1054) != zone_last) LOG("[ez] hunter area %d -> %u\n", zone_last, LD8(pl + 0x1054));
+            zone_last = LD8(pl + 0x1054), zone_ns = now;
+            LOG("[ez] hunter in %u at %.1f %.1f %.1f act %04x:%u step %.3f\n", LD8(pl + 0x1054), (double)LDF(pl + 0x40),
+                (double)LDF(pl + 0x44), (double)LDF(pl + 0x48), LD16(pl + 0x2506), LD16(pl + 0x250a), (double)step);
+        }
         if (pl && g_art_req >= 0 && g_art_req < 3) {
             ST32(pl + 0x143c, LD32(pl + 0x143c) | 1u << g_art_req);
             LOG("[cj] art %d asked for (gauge %u/%u)\n", g_art_req, LD16(pl + 0x2758 + 2 * g_art_req), LD16(pl + 0x275e + 2 * g_art_req));

@@ -396,6 +396,138 @@ static const Module *plugin_code(uint32_t a) {
     return NULL;
 }
 
+// ------------------------------------------------------------------ plugins' allocations
+// A plugin's imports of the game's allocation functions are bound to wrappers that call the game's own and count the
+// bytes each plugin holds. malloc, calloc, memalign, aligned new... are the game's 64 MB malloc heap (nninitStartup, on
+// the Switch too: Forge loads the plugins there as well), plain new main's own heaps. The plugin is the one whose code made the call (lr); a call it makes as a tail call from code the
+// game or Forge called is not counted. A block is counted until it is freed, by whichever code frees it.
+#define ALLOC_WARN_SIZE (10u << 20)
+enum { AK_SIZE0, AK_SIZE1, AK_CALLOC, AK_REALLOC, AK_POSIX, AK_STRDUP, AK_FREE };
+#define ALLOC_FUNCS(X) \
+    X(malloc, AK_SIZE0) X(_Znwj, AK_SIZE0) X(_Znaj, AK_SIZE0) X(_ZnwjRKSt9nothrow_t, AK_SIZE0) \
+    X(_ZnajRKSt9nothrow_t, AK_SIZE0) X(_ZnwjSt11align_val_t, AK_SIZE0) X(_ZnajSt11align_val_t, AK_SIZE0) \
+    X(_ZnwjSt11align_val_tRKSt9nothrow_t, AK_SIZE0) X(_ZnajSt11align_val_tRKSt9nothrow_t, AK_SIZE0) \
+    X(aligned_alloc, AK_SIZE1) X(memalign, AK_SIZE1) X(calloc, AK_CALLOC) X(realloc, AK_REALLOC) \
+    X(posix_memalign, AK_POSIX) X(strdup, AK_STRDUP) X(strndup, AK_STRDUP) \
+    X(free, AK_FREE) X(_ZdlPv, AK_FREE) X(_ZdaPv, AK_FREE) X(_ZdlPvj, AK_FREE) X(_ZdaPvj, AK_FREE) \
+    X(_ZdlPvRKSt9nothrow_t, AK_FREE) X(_ZdaPvRKSt9nothrow_t, AK_FREE) X(_ZdlPvSt11align_val_t, AK_FREE) \
+    X(_ZdaPvSt11align_val_t, AK_FREE) X(_ZdlPvjSt11align_val_t, AK_FREE) X(_ZdaPvjSt11align_val_t, AK_FREE) \
+    X(_ZdlPvSt11align_val_tRKSt9nothrow_t, AK_FREE) X(_ZdaPvSt11align_val_tRKSt9nothrow_t, AK_FREE)
+#define X(n, k) AF_##n,
+enum { ALLOC_FUNCS(X) AF_COUNT };
+#undef X
+static struct { const char *name; int kind; uint32_t real; } afn[AF_COUNT] = {
+#define X(n, k) [AF_##n] = {#n, k, 0},
+    ALLOC_FUNCS(X)
+#undef X
+};
+// the blocks plugins hold: guest address -> size and module (open addressing, deletion by backward shift)
+typedef struct { uint32_t ptr, size; uint8_t mod; } ABlock;
+static ABlock *ablk;
+static uint32_t ablk_cap, ablk_n;  // (cap a power of two)
+static uint64_t alloc_live[MAX_MODULES];
+static bool alloc_warned[MAX_MODULES];
+static pthread_mutex_t alloc_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t ablk_slot(uint32_t p) { return (p >> 3) * 2654435761u & (ablk_cap - 1); }
+static void ablk_put(uint32_t p, uint32_t size, int mod) {
+    if ((ablk_n + 1) * 2 > ablk_cap) {
+        ABlock *old = ablk;
+        uint32_t oc = ablk_cap;
+        ablk_cap = oc ? oc * 2 : 1024;
+        if (!(ablk = calloc(ablk_cap, sizeof *ablk))) { ablk = old, ablk_cap = oc; return; }
+        for (uint32_t i = 0; i < oc; i++)
+            if (old[i].ptr) {
+                uint32_t j = ablk_slot(old[i].ptr);
+                while (ablk[j].ptr) j = (j + 1) & (ablk_cap - 1);
+                ablk[j] = old[i];
+            }
+        free(old);
+    }
+    if (!ablk_cap) return;
+    uint32_t j = ablk_slot(p);
+    while (ablk[j].ptr && ablk[j].ptr != p) j = (j + 1) & (ablk_cap - 1);
+    if (ablk[j].ptr) alloc_live[ablk[j].mod] -= ablk[j].size;  // (the game handed out a block it already had: stale)
+    else ablk_n++;
+    ablk[j] = (ABlock){p, size, (uint8_t)mod};
+    alloc_live[mod] += size;
+}
+static void ablk_drop(uint32_t p) {
+    if (!ablk_n || !p) return;
+    uint32_t j = ablk_slot(p);
+    while (ablk[j].ptr && ablk[j].ptr != p) j = (j + 1) & (ablk_cap - 1);
+    if (!ablk[j].ptr) return;  // (not a plugin's)
+    alloc_live[ablk[j].mod] -= ablk[j].size;
+    ablk_n--;
+    uint32_t hole = j, mask = ablk_cap - 1;
+    for (uint32_t k = (j + 1) & mask; ablk[k].ptr; k = (k + 1) & mask) {
+        uint32_t home = ablk_slot(ablk[k].ptr);  // (an entry moves into the hole unless its home is in (hole, k])
+        bool stays = hole <= k ? home > hole && home <= k : home > hole || home <= k;
+        if (!stays) ablk[hole] = ablk[k], hole = k;
+    }
+    ablk[hole].ptr = 0;
+}
+
+static void alloc_warning(int mod) {
+    const Module *m = &g_modules[mod];
+    LOG("[forge] ##########################################################################################\n");
+    LOG("[forge] WARNING: forge plugin %s is using %.1f MB of the game's memory (malloc / new) by itself (exceeding "
+        "the recommended %u MB budget)! This is potentially very high, it is no longer guaranteed to work on all "
+        "platforms or alongside other mods!\n",
+        plugin_name_of(m), alloc_live[mod] / (1024.0 * 1024.0), ALLOC_WARN_SIZE >> 20);
+    LOG("[forge]   If you are the author of this plugin: please consider optimizing your plugin. Free what is no "
+        "longer needed, and load big data only when it is used.\n");
+    LOG("[forge] ##########################################################################################\n");
+}
+
+static void alloc_call(Cpu *c, int f) {
+    uint32_t a0 = c->r[0], a1 = c->r[1], a2 = c->r[2], lr = c->r[14];
+    guest_call(c, afn[f].real);
+    uint32_t r = c->r[0], p = 0, size = 0;
+    switch (afn[f].kind) {
+    case AK_SIZE0: p = r, size = a0; break;
+    case AK_SIZE1: p = r, size = a1; break;
+    case AK_CALLOC: p = r, size = (uint32_t)((uint64_t)a0 * a1); break;
+    case AK_REALLOC: p = r, size = a1; break;
+    case AK_POSIX: p = r == 0 && a0 ? LD32(a0) : 0, size = a2; break;
+    case AK_STRDUP: p = r, size = r ? (uint32_t)strlen(G2H(r)) + 1 : 0; break;
+    }
+    const Module *m = plugin_code(lr);
+    int mod = m ? (int)(m - g_modules) : -1;
+    if (mod < g_nexefs) mod = -1;  // (a subsdk's code is no plugin's)
+    pthread_mutex_lock(&alloc_lock);
+    if (afn[f].kind == AK_FREE) ablk_drop(a0);
+    else if (afn[f].kind == AK_REALLOC && (r || !a1)) ablk_drop(a0);  // (moved, or freed by a size of 0)
+    if (p && mod >= 0 && afn[f].kind != AK_FREE) {
+        ablk_put(p, size, mod);
+        if (alloc_live[mod] > ALLOC_WARN_SIZE && !alloc_warned[mod]) alloc_warned[mod] = true, alloc_warning(mod);
+    }
+    pthread_mutex_unlock(&alloc_lock);
+}
+#define X(n, k) static void af_##n(Cpu *c) { alloc_call(c, AF_##n); }
+ALLOC_FUNCS(X)
+#undef X
+static const HostFn afn_fn[AF_COUNT] = {
+#define X(n, k) [AF_##n] = af_##n,
+    ALLOC_FUNCS(X)
+#undef X
+};
+
+uint32_t forge_alloc_import(const char *name) {
+    for (int f = 0; f < AF_COUNT; f++) {
+        if (strcmp(afn[f].name, name)) continue;
+        if (!afn[f].real) {
+            HostFn impl = hle_lookup_impl(name);  // (what the plugin would have got: a host implementation, else the game's)
+            afn[f].real = impl ? hle_register(name, impl) : loader_find_symbol(name);
+        }
+        if (!afn[f].real) return 0;
+        char hname[96];
+        snprintf(hname, sizeof hname, "forge:plugin %s", name);
+        return hle_register(hname, afn_fn[f]);
+    }
+    return 0;
+}
+
 // A hook inside a function (not at its entry; Forge writes its jump wherever it is asked to): the jump goes into guest
 // memory as on the console, and the function holding it runs in the interpreter from then on (dispatch_interpret, as
 // for code a cheat changes), which reads that code. The original is a trampoline in interpreted memory.
@@ -1719,20 +1851,22 @@ static void forge_map_regions(void) {
     interp_add_range(FORGE_STUBS, FORGE_END);
 }
 
-// A plugin whose image (code, rodata, data and bss: its malloc is the game's heap) is over 10 MB of the plugin region
-// all by itself. The first region (PLUGIN_BASE..PLUGIN_END) is 12 MB for every plugin together and whole expansions
-// fit in about 1 MB, so it is said loudly, once per plugin (the plugins are loaded once), whatever Forge's log level.
-#define PLUGIN_WARN_SIZE (10u << 20)
+// A plugin whose image (code, rodata, data and bss: its malloc is counted apart, below) is over 5 MB all by itself.
+// On the Switch, Forge loads the plugins into the game's 64 MB malloc heap, shared by the game and every plugin, and
+// whole expansions fit in about 1 MB, so it is said loudly, once per plugin (the plugins are loaded once), whatever
+// Forge's log level.
+#define PLUGIN_WARN_SIZE (5u << 20)
 static void plugin_size_warning(const Module *m, const char *path) {
     const double MB = 1024.0 * 1024.0;
     LOG("[forge] ##########################################################################################\n");
-    LOG("[forge] WARNING: plugin %s takes %.1f MB of Forge plugin memory by itself (over %u MB)\n", m->name,
-        m->size / MB, PLUGIN_WARN_SIZE >> 20);
+    LOG("[forge] WARNING: forge plugin %s is taking up %.1f MB of Forge plugin memory (exceeding the %u MB budget)! "
+        "This is extremely high, it is no longer guaranteed to work on all platforms or alongside other mods!\n",
+        m->name, m->size / MB, PLUGIN_WARN_SIZE >> 20);
     LOG("[forge]   code %.1f MB, rodata %.1f MB, data %.1f MB, bss %.1f MB (%s)\n", m->text_size / MB,
         m->ro_size / MB, (m->data_size - m->bss_size) / MB, m->bss_size / MB, path);
-    LOG("[forge]   Forge's plugin memory was 12 MB for all plugins together; whole expansions fit in about 1 MB.\n");
     LOG("[forge]   Large rodata = tables or assets compiled into the plugin; large bss = big static arrays.\n");
-    LOG("[forge]   Plugin developers: load big data from files when it is needed and free it after.\n");
+    LOG("[forge]   If you are the author of this plugin: please consider optimizing your plugin. Load big data from "
+        "files when it is needed, and free it afterwards.\n");
     LOG("[forge] ##########################################################################################\n");
 }
 
