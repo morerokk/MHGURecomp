@@ -1719,6 +1719,23 @@ static void forge_map_regions(void) {
     interp_add_range(FORGE_STUBS, FORGE_END);
 }
 
+// A plugin whose image (code, rodata, data and bss: its malloc is the game's heap) is over 10 MB of the plugin region
+// all by itself. The first region (PLUGIN_BASE..PLUGIN_END) is 12 MB for every plugin together and whole expansions
+// fit in about 1 MB, so it is said loudly, once per plugin (the plugins are loaded once), whatever Forge's log level.
+#define PLUGIN_WARN_SIZE (10u << 20)
+static void plugin_size_warning(const Module *m, const char *path) {
+    const double MB = 1024.0 * 1024.0;
+    LOG("[forge] ##########################################################################################\n");
+    LOG("[forge] WARNING: plugin %s takes %.1f MB of Forge plugin memory by itself (over %u MB)\n", m->name,
+        m->size / MB, PLUGIN_WARN_SIZE >> 20);
+    LOG("[forge]   code %.1f MB, rodata %.1f MB, data %.1f MB, bss %.1f MB (%s)\n", m->text_size / MB,
+        m->ro_size / MB, (m->data_size - m->bss_size) / MB, m->bss_size / MB, path);
+    LOG("[forge]   Forge's plugin memory was 12 MB for all plugins together; whole expansions fit in about 1 MB.\n");
+    LOG("[forge]   Large rodata = tables or assets compiled into the plugin; large bss = big static arrays.\n");
+    LOG("[forge]   Plugin developers: load big data from files when it is needed and free it after.\n");
+    LOG("[forge] ##########################################################################################\n");
+}
+
 void forge_init(void) {
     const char *lv = getenv("MHGU_FORGE_LOG");  // debug, info, warn, error
     if (lv && log_level_of(lv) >= 0) log_level = log_level_of(lv), env_level = true;
@@ -1795,6 +1812,7 @@ void forge_init(void) {
         kernel_map_region(m->base + m->data_off, m->size - m->data_off, 4, 3);
         flog(0, "Found plugin file: app:/nativeNX/plugins/%s", name);
         LOG("[forge] plugin %s (%s)\n", name, found[i]);
+        if (m->size > PLUGIN_WARN_SIZE) plugin_size_warning(m, found[i]);
         if (high) at2 = (at2 + m->size + 0xFFFF) & ~0xFFFFu;
         else at = (at + m->size + 0xFFFF) & ~0xFFFFu;
         if (high) LOG("[forge] %s is in the second plugin region (%08x)\n", name, m->base);
