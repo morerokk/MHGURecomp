@@ -2171,7 +2171,13 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
 - Checked (RTX 5070 Ti, faked, an empty cache, validation on): title -> Airship with the same picture, prewarm 0
   failed, the shipped pipeline list all met; none of the 5818 cached programs has a 64-bit integer, the 22 vertex
   shaders with the 32-bit forms pass spirv-val. The same run with MHGU_VK_NO_INT64=0 (the old way): 7 validation errors
-  "Capability Int64 was declared". Not checked: an Intel GPU, so whether this stops the crash is not known.
+  "Capability Int64 was declared". Not checked: an Intel GPU.
+- It does not stop that i3-1005G1's crash: their second log (0.22.4, 1280x720) has the whole mode on, 32-bit shaders
+  included, and the device was lost again in Bherna, 6.4 s after it loaded instead of 2.8 s. They say 0.17 was fine (not
+  which 0.17.x, nor tried again since). Ruled out: the translator (the same sources from 0.17.9 to 0.22.0, apart from
+  log timestamps), shader loops that never end (no shader Bherna drew here has a loop; 2 vertex shaders of all the
+  cached ones do), the shader cache (the first crash began with an empty one). Read 0.17.9..0.22.4 of runtime/nvn: no
+  change that runs on a Windows PC looks like a GPU hang. Next: the reporter tries releases in between.
 
 ## Stick camera smoothing: [Controls] StickCameraSmoothing (2026-12-11, issue #443)
 
