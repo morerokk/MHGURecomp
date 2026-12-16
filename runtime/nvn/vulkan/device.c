@@ -226,6 +226,7 @@ static void pick_device(void) {
 //   - 64-bit integers in shaders: the translator does carries, funnel shifts and global memory addresses in 32-bit
 //     words (maxwell_no_int64; issue #535's GPU has no shaderInt64), and shaderInt64 is not enabled. These programs
 //     have cache keys of their own (exec.c prog_content_key): the ones translated with it off stay for later.
+//     A GPU without shaderInt64 gets this part with the mode off too (create_device)
 // Each part has a variable of its own that wins over the setting (1 on, 0 off), to find which one a driver needs:
 // MHGU_VK_NO_ASTC, MHGU_VK_NO_CUSTOM_BORDER, MHGU_VK_FENCES, MHGU_VK_ROBUST2, MHGU_VK_NO_INT64. Device creation only:
 // a restart.
@@ -244,7 +245,6 @@ static void create_device(void) {
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     bool no_astc = vk_compat("MHGU_VK_NO_ASTC"), no_border = vk_compat("MHGU_VK_NO_CUSTOM_BORDER");
     bool fences = vk_compat("MHGU_VK_FENCES"), robust2 = false;
-    maxwell_no_int64 = vk_compat("MHGU_VK_NO_INT64");
 #ifdef VK_EXT_robustness2
     robust2 = vk_compat("MHGU_VK_ROBUST2") && has_ext(ep, ne, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     VkPhysicalDeviceRobustness2FeaturesEXT r2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
@@ -297,6 +297,12 @@ static void create_device(void) {
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                       .pNext = g_vk.api11 ? (void *)&s16_have : (void *)&f11_have};
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    // No shaderInt64 (Intel Gen11, issue #535): a shader with 64-bit integers isn't valid there, so the translator does
+    // without them whatever the setting (MHGU_VK_NO_INT64=0 still wins). MHGU_VK_FAKE_NO_INT64=1: as on such a GPU.
+    if (getenv("MHGU_VK_FAKE_NO_INT64") && atoi(getenv("MHGU_VK_FAKE_NO_INT64"))) have.features.shaderInt64 = VK_FALSE;
+    const char *int64_env = getenv("MHGU_VK_NO_INT64");
+    bool int64_missing = !have.features.shaderInt64 && !(int64_env && *int64_env);
+    maxwell_no_int64 = vk_compat("MHGU_VK_NO_INT64") || int64_missing;
     g_vk.fences = !f12_have.timelineSemaphore || fences;
     // Turnip (Mesa's Adreno driver) on Android's KGSL: a completion check can wait for the GPU there, so none are made
     // (exec.c "No status polls", issue #444). MHGU_VK_NO_POLL=1 / 0 turns that on / off on any device.
@@ -374,7 +380,9 @@ static void create_device(void) {
         bool fp16_off = getenv("MHGU_FSR_FP16") && !atoi(getenv("MHGU_FSR_FP16"));
         f12.shaderFloat16 = b->shaderInt16 = g_vk.fsr_fp16 = f12_have.shaderFloat16 && h->shaderInt16 && !fp16_off;
     }
-    if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
+    if (!h->shaderInt64)
+        LOG(maxwell_no_int64 ? "[vk] no shaderInt64: shaders in 32-bit integers\n"
+                             : "[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
 #ifdef VK_EXT_depth_bias_control
     VkPhysicalDeviceDepthBiasControlFeaturesEXT bias = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT, .depthBiasControl = VK_TRUE,
@@ -389,7 +397,7 @@ static void create_device(void) {
     }
 #endif
     if (maxwell_no_int64) b->shaderInt64 = VK_FALSE;  // (the shaders have no 64-bit integers)
-    if (no_astc || no_border || fences || robust2 || maxwell_no_int64 || g_config.compat_mode) {
+    if (no_astc || no_border || fences || robust2 || (maxwell_no_int64 && !int64_missing) || g_config.compat_mode) {
         bool rb2 = false, ri2 = false;
 #ifdef VK_EXT_robustness2
         rb2 = robust2 && r2.robustBufferAccess2, ri2 = robust2 && r2.robustImageAccess2;

@@ -2162,6 +2162,16 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   hand-written LDG / SHF shader in the emitted form compiles; a town run with MHGU_VK_NO_INT64=1 under validation
   showed nothing new, 0 prewarm failures. Not checked: a scene that draws one of the converted shaders (the town
   draws none of them, with the mode off either), a real LDG / STG shader, an Intel GPU.
+- The 32-bit shaders without the setting (2026-12-16): a GPU without shaderInt64 gets them with Compatibility mode off
+  too, after a second Ice Lake report (i3-1005G1, 0.22.4, no mods, default settings: device lost 2.8 s into Bherna). The
+  64-bit ones aren't valid Vulkan there. The log says `[vk] no shaderInt64: shaders in 32-bit integers`, not the
+  "compatibility mode" line (that one still means the setting, or one of its variables). MHGU_VK_NO_INT64=0 still wins;
+  MHGU_VK_FAKE_NO_INT64=1 acts as if the GPU had no shaderInt64. The translator's sources are unchanged, so only those
+  GPUs translate their programs again (once).
+- Checked (RTX 5070 Ti, faked, an empty cache, validation on): title -> Airship with the same picture, prewarm 0
+  failed, the shipped pipeline list all met; none of the 5818 cached programs has a 64-bit integer, the 22 vertex
+  shaders with the 32-bit forms pass spirv-val. The same run with MHGU_VK_NO_INT64=0 (the old way): 7 validation errors
+  "Capability Int64 was declared". Not checked: an Intel GPU, so whether this stops the crash is not known.
 
 ## Stick camera smoothing: [Controls] StickCameraSmoothing (2026-12-11, issue #443)
 
