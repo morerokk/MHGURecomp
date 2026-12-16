@@ -2178,6 +2178,16 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   log timestamps), shader loops that never end (no shader Bherna drew here has a loop; 2 vertex shaders of all the
   cached ones do), the shader cache (the first crash began with an empty one). Read 0.17.9..0.22.4 of runtime/nvn: no
   change that runs on a Windows PC looks like a GPU hang. Next: the reporter tries releases in between.
+- Where the GPU was (2026-12-16, runtime/nvn/vulkan/gpusteps.c): "device lost" only surfaces at a later vkQueueSubmit,
+  so the log said nothing about what hung. With Compatibility mode on (MHGU_GPU_STEPS=1 / 0 alone) the GPU writes a
+  number into host memory as it gets to each render pass, dispatch, copy and the window picture, and the log then names
+  the step it stopped in, the steps around it and a pass's programs (hashes of the game's shader code: ProgRec.chash in
+  any cache/programs.bin finds the source), or says that the GPU had finished everything it was given (a driver reset
+  from elsewhere, or memory). Also RAM and how much is left, with the mode off too. The writes sit behind the barriers
+  that are there anyway, so they add no waiting between steps that could hide a hang.
+- Checked (RTX 5070 Ti; MHGU_GPU_LOST_TEST=<frame>,<step> makes a loss up, no real one was tried): the report names the
+  step the test stopped in, and "finished everything" for step 0; no new validation messages; GPU time 2.9 ms a frame off,
+  3.1 ms on (as much as runs differ). Not checked: a real device loss, and an Intel GPU.
 
 ## Stick camera smoothing: [Controls] StickCameraSmoothing (2026-12-11, issue #443)
 

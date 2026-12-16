@@ -229,7 +229,8 @@ static void pick_device(void) {
 //     A GPU without shaderInt64 gets this part with the mode off too (create_device)
 // Each part has a variable of its own that wins over the setting (1 on, 0 off), to find which one a driver needs:
 // MHGU_VK_NO_ASTC, MHGU_VK_NO_CUSTOM_BORDER, MHGU_VK_FENCES, MHGU_VK_ROBUST2, MHGU_VK_NO_INT64. Device creation only:
-// a restart.
+// a restart. The mode also turns on the step markers (gpusteps.c, MHGU_GPU_STEPS): no workaround, the log then says
+// where the GPU was when the device was lost.
 static bool vk_compat(const char *env) {
     const char *e = getenv(env);
     return e && *e ? atoi(e) != 0 : g_config.compat_mode != 0;
@@ -451,6 +452,7 @@ static void create_device(void) {
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .vulkanApiVersion = g_vk.api11 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_2};
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
+    vk_steps_init(vk_compat("MHGU_GPU_STEPS"));
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
@@ -994,6 +996,7 @@ static bool frame_begin(bool direct) {
     slot_seq[slot] = vk_pending_seq();
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);  // (the game's image is complete before it is sampled)
+    vk_step(cb, "the window picture, %ux%u", g_vk.sc_extent.width, g_vk.sc_extent.height);
     VkClearValue black = {.color.float32 = {0, 0, 0, 1}};
     cur_frame.direct = direct && g_hdr_out;
     VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = cur_frame.direct ? hdr_clear_pass : sc_pass,

@@ -377,3 +377,10 @@ ssize_t pread(int fd, void *buf, size_t n, off_t off) { return prw(fd, buf, n, o
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) { return prw(fd, (void *)buf, n, off, true); }
 // (GetWriteWatch sees the OS's own writes too: guest memory takes file reads directly)
 int64_t plat_pread_guest(int fd, void *dst, uint64_t n, int64_t off) { return pread(fd, dst, (size_t)n, (off_t)off); }
+
+bool plat_memory_status(uint64_t *ram, uint64_t *ram_free, uint64_t *commit_free) {
+    MEMORYSTATUSEX m = {.dwLength = sizeof m};
+    if (!GlobalMemoryStatusEx(&m)) return false;
+    *ram = m.ullTotalPhys, *ram_free = m.ullAvailPhys, *commit_free = m.ullAvailPageFile;
+    return true;
+}

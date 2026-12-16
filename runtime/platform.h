@@ -41,6 +41,9 @@ uint64_t plat_write_watch_faults(void);
 int64_t plat_pread_guest(int fd, void *dst, uint64_t n, int64_t off);
 
 // ---- time
+// The computer's memory in bytes, how much of it is free and how much more can be allocated (Windows: with the page
+// file). false: not known.
+bool plat_memory_status(uint64_t *ram, uint64_t *ram_free, uint64_t *commit_free);
 uint64_t plat_now_ns(void);                // monotonic
 void plat_sleep_until_ns(uint64_t t);      // precise wait for plat_now_ns() >= t
 

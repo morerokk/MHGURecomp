@@ -1265,3 +1265,18 @@ void plat_crash_handler_install(void) {
     sigaction(SIGFPE, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
 }
+
+bool plat_memory_status(uint64_t *ram, uint64_t *ram_free, uint64_t *commit_free) {
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return false;
+    unsigned long long total = 0, avail = 0, swap = 0, v;
+    char l[128];
+    while (fgets(l, sizeof l, f)) {
+        if (sscanf(l, "MemTotal: %llu", &v) == 1) total = v;
+        else if (sscanf(l, "MemAvailable: %llu", &v) == 1) avail = v;
+        else if (sscanf(l, "SwapFree: %llu", &v) == 1) swap = v;
+    }
+    fclose(f);
+    *ram = total << 10, *ram_free = avail << 10, *commit_free = (avail + swap) << 10;
+    return total != 0;
+}

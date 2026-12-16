@@ -170,7 +170,8 @@ void vk_wait_seq(uint64_t seq) {
         VkResult fr = fence_wait(seq, 10ull * 1000000000ull);
         stat_wait_ns += plat_now_ns() - t0_;
         if (fr == VK_TIMEOUT) LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
-        else if (fr != VK_SUCCESS) FATAL("vkWaitForFences: %d (device lost)\n", fr);
+        if (fr != VK_SUCCESS) vk_lost_report(fr == VK_TIMEOUT ? "GPU not finished" : "device lost");
+        if (fr != VK_SUCCESS && fr != VK_TIMEOUT) FATAL("vkWaitForFences: %d (device lost)\n", fr);
         return;
     }
     VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_vk.timeline,
@@ -178,7 +179,8 @@ void vk_wait_seq(uint64_t seq) {
     VkResult r = g_vk.wait_semaphores(g_vk.dev, &wi, 10ull * 1000000000ull);
     stat_wait_ns += plat_now_ns() - t0_;
     if (r == VK_TIMEOUT) LOG("[vk] GPU did not finish submission %llu within 10 s (device lost?)\n", (unsigned long long)seq);
-    else if (r != VK_SUCCESS) FATAL("vkWaitSemaphores: %d (device lost)\n", r);
+    if (r != VK_SUCCESS) vk_lost_report(r == VK_TIMEOUT ? "GPU not finished" : "device lost");
+    if (r != VK_SUCCESS && r != VK_TIMEOUT) FATAL("vkWaitSemaphores: %d (device lost)\n", r);
 }
 
 uint64_t vk_pending_seq(void) { return submit_seq + 1; }
@@ -215,6 +217,7 @@ VkCommandBuffer vk_cmd(void) {
         begin_cb(&s->main, &s->main_begun);
         ss_forget();
         gp_submission(1);
+        vk_step(s->main, "start of the submission");
     }
     return s->main;
 }
@@ -225,6 +228,7 @@ VkCommandBuffer vk_upload_cmd(void) {
         begin_cb(&s->upload, &s->upload_begun);
         // after everything submitted before it: these copies overwrite what earlier work may still read
         vk_full_barrier(s->upload);
+        if (g_vk_steps) vk_step_upload_(s->upload);
     }
     return s->upload;
 }
@@ -250,6 +254,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal) {
     }
     vk_cmd();  // (an empty main buffer still carries the semaphores)
     gp_submission(signal ? 3 : 2);
+    if (g_vk_steps) vk_steps_end_(s->main);
     VK_CHECK(vkEndCommandBuffer(s->main));
     cbs[n++] = s->main;
     VkSemaphore sig[2] = {g_vk.timeline, signal};
@@ -269,7 +274,12 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal) {
         si.signalSemaphoreCount = signal ? 1 : 0;
         si.pSignalSemaphores = &signal;
     }
+    if (g_vk_steps && vk_steps_lost_test_()) {  // (debug) MHGU_GPU_LOST_TEST
+        vk_lost_report("device lost (a test)");
+        FATAL("device loss made up by MHGU_GPU_LOST_TEST\n");
+    }
     VK_CHECK(vkQueueSubmit(g_vk.queue, 1, &si, fence));
+    if (g_vk_steps) vk_steps_sent_(submit_seq + 1);
     gp_submission(signal ? 5 : 4);
     if (g_vk.fences) {
         pthread_mutex_lock(&fence_lock);
@@ -1598,6 +1608,7 @@ void vk_ms_resolve(TexBackend *b) {
     if (!m) return;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    vk_step(cb, "MSAA resolve %ux%u, format %d", b->width, b->height, (int)b->format);
     bool depth = b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     VkImageLayout att = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     VkImageMemoryBarrier ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_ALL_WRITES,
@@ -2003,6 +2014,8 @@ static void begin_pass(void) {
     gp_pass_note = gp_next_note, gp_next_note = "";
     VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = pass_rp, .framebuffer = fb,
                                 .renderArea = {{0, 0}, {minw, minh}}};
+    vk_step(cb, "pass %ux%u, %u colour (format %d), depth format %d, %ux MSAA", minw, minh, pass_ncolor,
+            pass_ncolor ? (int)pass_color[0] : 0, (int)pass_depth, pass_samples);
     vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     ss_forget();
     in_pass = true;
@@ -4163,6 +4176,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     VkDescriptorSet ds = stage_set(cp->p.nbinds, cp->p.binds, cp->p.set_layout[0], 0, 5, cp->si, gx, gy, gz);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
+    vk_step(cb, "compute %ux%ux%u, code %llx", gx, gy, gz, (unsigned long long)st.program->stages[5].code_addr);
     vkCmdDispatch(cb, gx, gy, gz);
     stat_dispatches++;
 }
@@ -4890,6 +4904,7 @@ static void draw(CmdRec *r, bool indexed) {
     }
     ui_bottom = -1;
 #endif
+    if (g_vk_steps) vk_step_draw_(pr->chash, use_index ? icount : count, inst);
     if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
     else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
     if (k.depth_write) grass_shadow_drawn(r, indexed, prog_fs_hash(pr));  // (tall grass: its main pass, grass_depth_laid)
@@ -4945,6 +4960,7 @@ static void scale_blit(VkCommandBuffer cb, const TexBackend *b, uint32_t nvn_for
                       .dstSubresource = {a, dlv, dly, 1}, .dstOffsets = {{d[0], d[1], 0}, {d[2], d[3], 1}}};
     bool linear = a == VK_IMAGE_ASPECT_COLOR_BIT && !rt_kind(nvn_format);
     vk_full_barrier(cb);
+    vk_step(cb, "blit %dx%d to %dx%d, format %d", s[2] - s[0], s[3] - s[1], d[2] - d[0], d[3] - d[1], (int)b->format);
     vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     vk_full_barrier(cb);
 }
@@ -5057,6 +5073,7 @@ static void copy_texture_to_buffer(const TexRef *src, uint64_t dst) {
     if (!guest_range_ok(dst, total)) return;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    vk_step(cb, "read back %ux%u, format %d", b->width, b->height, (int)b->format);
     VkSpan out = vk_readback(b->wide ? total * 2 : total);  // (wide: RGBA16 read back, narrowed to the guest's RGBA8)
     VkBufferImageCopy c = {.bufferOffset = out.off, .bufferRowLength = (uint32_t)(row / fi->bpb) * fi->bw,
                            .bufferImageHeight = (uint32_t)(img / row) * fi->bh,
@@ -5138,6 +5155,7 @@ static void copy_texture(const TexRef *src, const TexRef *dst, uint64_t flags) {
     }
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    vk_step(cb, "copy %ux%u to %ux%u, format %d", s->width, s->height, d->width, d->height, (int)d->format);
     VkImageAspectFlags sa = s->aspect, da = d->aspect;
     if (s->samples > 1 && d->samples == 1 && sw == dw && sh == dh && s->format == d->format && !(sa & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         VkImageResolve rv = {.srcSubresource = {sa, slv, sly, 1}, .srcOffset = {sx0, sy0, 0}, .dstSubresource = {da, dlv, dly, 1},
