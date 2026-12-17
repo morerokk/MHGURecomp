@@ -50,7 +50,7 @@ _Static_assert(offsetof(Cpu, _pad) == 128 && sizeof(((Cpu *)0)->_pad) >= JO_END 
 #define JF(c, o) (*(uint32_t *)((uint8_t *)(c) + (o)))
 
 #define JIT_ARENA (8u << 20)
-#define JIT_SLOTS 8192
+#define JIT_SLOTS (1u << 15)  // (jit_slot: a power of two, at most half full)
 #define JIT_MAX 48
 #define JIT_GUARD (64u << 10)  // room a block may need (code and its ops), at most
 
@@ -64,7 +64,8 @@ typedef struct JitTls {
     void *rf;                            // the function table entry (Windows)
     uint32_t gen, epoch;
     int in_jit;                          // blocks of this thread running now (calls out of them)
-    struct { uint32_t pc, end; uint8_t *code; } slot[JIT_SLOTS];
+    int nslots;                          // slots in use
+    struct { uint32_t pc, end; uint8_t *code; } slot[JIT_SLOTS];  // (pc 0: empty; code NULL: rebuild)
 } JitTls;
 static __thread JitTls *t_jit;
 static __thread int t_jit_failed;
@@ -105,10 +106,22 @@ typedef struct {
 #endif
 
 // ================================================================ arena
+// pc's slot: its own, or the empty one where it goes. By a hash of pc with linear probing: slots direct-mapped by pc's
+// low bits evicted each other's blocks for every two hot blocks 32 KiB apart, and an evicted block was built again
+// (Definitive Edition's patched functions and subsdk1 in a quest: ~22000 builds a second, the arena full every 2 s).
+// Slots are only emptied all at once (jit_flush), so a probe can stop at the first empty one.
+_Static_assert(JIT_SLOTS == 1u << 15, "jit_slot keeps 15 bits");
+static uint32_t jit_slot(const JitTls *t, uint32_t pc) {
+    uint32_t k = ((pc >> 2) * 2654435761u) >> 17;
+    while (t->slot[k].pc && t->slot[k].pc != pc) k = (k + 1) & (JIT_SLOTS - 1);
+    return k;
+}
+
 static void jit_flush(JitTls *t) {
     t->cur = t->code0;
     t->dcur = t->base + JIT_ARENA;
     memset(t->slot, 0, sizeof t->slot);
+    t->nslots = 0;
     t->epoch++;
 }
 
@@ -147,7 +160,7 @@ static JitTls *jit_tls(void) {
 // block of this thread is running) or a test word that did not fit.
 static uint8_t *jit_build(JitTls *t, uint32_t pc, uint32_t stop, int test, uint32_t tw) {
     for (int tries = 0; tries < 2; tries++) {
-        if ((size_t)(t->dcur - t->cur) < JIT_GUARD) {
+        if ((size_t)(t->dcur - t->cur) < JIT_GUARD || t->nslots >= (int)JIT_SLOTS / 2) {
             if (t->in_jit) return NULL;
             jit_flush(t);
         }
@@ -192,7 +205,8 @@ static uint8_t *jit_build(JitTls *t, uint32_t pc, uint32_t stop, int test, uint3
         t->dcur -= (size_t)j.nops * sizeof(Op);
         t->dcur = (uint8_t *)((uintptr_t)t->dcur & ~(uintptr_t)15);
         if (!test) {
-            uint32_t k = (pc >> 2) & (JIT_SLOTS - 1);
+            uint32_t k = jit_slot(t, pc);
+            t->nslots += !t->slot[k].pc;
             t->slot[k].pc = pc, t->slot[k].end = pc + 4 * n, t->slot[k].code = entry;
         }
         return entry;
@@ -207,8 +221,8 @@ static uint8_t *jit_get(JitTls *t, uint32_t pc, uint32_t ret) {
         jit_flush(t);
         t->gen = g;
     }
-    uint32_t k = (pc >> 2) & (JIT_SLOTS - 1);
-    if (t->slot[k].code && t->slot[k].pc == pc) {
+    uint32_t k = jit_slot(t, pc);
+    if (t->slot[k].code) {
         if (!(ret > pc && ret < t->slot[k].end)) return t->slot[k].code;
         uint8_t *old = t->slot[k].code;
         uint32_t ep = t->epoch;
@@ -261,7 +275,7 @@ static void jit_run(Cpu *c, JitTls *t) {
             n += *(uint64_t *)((uint8_t *)c + JO_INSNS) - i0;
             if (JF(c, JO_EXIT)) {  // the block's code changed: a new one, and the old one's callers sent to it
                 uint8_t *old = t->base + JF(c, JO_SITE);
-                uint32_t k = (next >> 2) & (JIT_SLOTS - 1);
+                uint32_t k = jit_slot(t, next);
                 if (t->slot[k].code == old) t->slot[k].code = NULL;
                 uint8_t *nb = jit_get(t, next, ret);
                 if (nb && t->epoch == ep) jit_redirect(old, nb);
