@@ -1296,7 +1296,8 @@ callers renew it every update they want it; flag-gated ones in the generic monst
 7:68), as at 120; 120 fps still holds (1 cling). MHGU_NO_POSLOCK=1: the original. Rig C:\MHGURecompile\scratch-i571 (run.sh <tag> 831 6
 <fps> with EXTRA="MHGU_EMTRACE=2 MHGU_SUMMON=400 MHGU_SUMMON_KEEPHP=1", fight.sh <tag> <s>: X every 2 s so Khezu leaps at the
 hunter; prof.py / seq.sh). In passive runs (the hunter still) Khezu only clung to ceilings (3:24 -> 3:86, the same at 30 and
-240): the wall cling needs the leap at a hunter near a wall. Not done: the emulator plugin, other monsters that use 0x2c0644
+240): the wall cling needs the leap at a hunter near a wall. Ported to the emulator plugin the same day (hook on 0x2c0644;
+recomp test with MHGU_NO_POSLOCK=1: 3 clings at 144 fps, none dropped; not run on an emulator). Not done: other monsters that use 0x2c0644
 (53 call sites) checked one by one, the user in game.
 
 The frame-rate fixes for emulators, as a Forge plugin (2026-11-11, branch feat/highfps-plugin-skip): emjump.c, emstall.c,
