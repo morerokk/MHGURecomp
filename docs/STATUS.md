@@ -1279,6 +1279,26 @@ MHGU_LOG_MOVES also logs every act change ("is", with the time) and the stun's r
 (also from a knockback) save the player's memory every update; "interpread" now also sees register-offset loads and
 VLDR (interp.c). Not tested yet: by the user at a high frame rate; the other holds.
 
+Khezu drops off walls (2026-12-17, runtime/hle/poslock.c, issue #571, 0.22.2, Steam Deck at 90 fps: "when Khezu jumps to a
+wall and sticks to it, he immediately falls", ceilings fine). Khezu is em003; quest 831 (Village, Frozen Seaway, area 6) has
+the walls. The wall cling comes from its leap (7:17): when the leap meets a wall it turns into 3:36, which turns Khezu to the
+wall and slides it there by root motion (68 a frame, motion frames ~3 to ~8.5). Then the cling state (status +0x1ba = 5) tests
+the wall every update (0x2a62d4: moved 50 into the wall, 0x2a71ac's contact in status +0x7a4); each update without one adds the
+step to status +0x924, and at 8 the request 41 (status +0x3ae) drops it (10:178). 3:36 holds Khezu in place while its motion is
+before frame 3 (0xf164bc: 0x2c0644 every update, monster +0x13a0 = 1 frame; the motion update 0x271d6c holds the root motion
+while that is above 0 and counts it down by the monster's step). 1 frame ends inside the update at 30 and 60 fps; above 60
+it lasts 1 - step more (0.5 at 120 fps, 0.83 at 144, 0.75 at 240), so the slide started late and was short: 344 at 60 and 120
+fps (ends ~9 from the wall), 288 at 144, more than the test's 50 short. At 144 fps 19 of 19 clings dropped after 62 ms; none
+of 14 at 120, 3 at 90, 2 at 60, 2 at 30 (90 fps here is a steady 0.667 step, 0.33 late; the reporter's Deck with VSync on
+may not hold one). Fix: above 60 fps the hold is the monster's step, so it ends with its update as at 30 and 60 fps (its
+callers renew it every update they want it; flag-gated ones in the generic monster code do the same). With it, 144 fps 5 and
+240 fps 3 clings, none dropped, 5.5-48 s on the wall with its wall moves (7:50, 3:55 / 3:54, 1:32) and the leap off (3:85 ->
+7:68), as at 120; 120 fps still holds (1 cling). MHGU_NO_POSLOCK=1: the original. Rig C:\MHGURecompile\scratch-i571 (run.sh <tag> 831 6
+<fps> with EXTRA="MHGU_EMTRACE=2 MHGU_SUMMON=400 MHGU_SUMMON_KEEPHP=1", fight.sh <tag> <s>: X every 2 s so Khezu leaps at the
+hunter; prof.py / seq.sh). In passive runs (the hunter still) Khezu only clung to ceilings (3:24 -> 3:86, the same at 30 and
+240): the wall cling needs the leap at a hunter near a wall. Not done: the emulator plugin, other monsters that use 0x2c0644
+(53 call sites) checked one by one, the user in game.
+
 The frame-rate fixes for emulators, as a Forge plugin (2026-11-11, branch feat/highfps-plugin-skip): emjump.c, emstall.c,
 hatestep.c, combowin.c (Lenient), mashrate.c and buffcycle.c ported to "High Frame Rate Fixes" (highfps.nro, kept outside this
 repo in C:\MHGURecompile\highfps-forge with its NOTES.md), for emulator players on a 60 / 240 fps mod or cheat. The PATCHES sites

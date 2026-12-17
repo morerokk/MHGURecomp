@@ -89,6 +89,7 @@ static void boot(const char *root) {
     hatestep_init();  // (monsters' attention scores and noticing meters at high frame rates: runtime/hle/hatestep.c)
     shellstep_init();  // (bowgun Pierce shots held on a hit as at 30 fps: runtime/hle/shellstep.c)
     emjump_init();  // (Plesioth's hop out of the water on the 30 fps arc: runtime/hle/emjump.c)
+    poslock_init();  // (a monster's hold in place ends with its update above 60 fps: runtime/hle/poslock.c)
     atkstep_init();  // (monster attack windows' last hit test where the 30 fps game makes it: runtime/hle/atkstep.c)
     pushstep_init();  // (hunters and monsters pushed apart on the 30 fps game's updates: runtime/hle/pushstep.c)
     inflate_init();  // (zlib's inflate_fast as host code, for loading: runtime/hle/inflate.c)
