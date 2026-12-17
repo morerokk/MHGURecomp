@@ -22,6 +22,7 @@ struct Module;
 
 void mods_make_dir(void);  // creates an empty mods/ (standalone: shows players where mods go)
 int mods_romfs_layers(const char **out, int max);  // host folders to layer over the RomFS, in order
+int mods_loaded(const char **out, int max);  // the mods running (folder names, load order): how many, up to max given
 void mods_patch_module(struct Module *m, const uint8_t build_id[32]);  // exefs patches for a loaded module
 void mods_patch_code(void);  // then the patches of main's and sdk's code: once the dispatch tables are set up
 // pc is where a mod's patch jumps to no code (logged by mods_patch_code): a line naming the mod in buf

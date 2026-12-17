@@ -2224,6 +2224,37 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   (interp.c holds the JIT now); both fixed. Not checked: the plugin itself rebuilt with vectorization, AArch64 JIT
   (it calls the same C), a phone.
 
+## Mod lists: link protocol 5 (2026-12-13, uncommitted)
+
+Each game tells the others which mods and cheat codes it runs, so a later change can show them (nothing shows them
+yet). Not anti-cheat: a game can send what it likes. PROTO_VERSION 5, PROTO_MIN still 3: the link frames are
+unchanged, so 5 plays with 4 and 3 as 4 did with 3 (a station says the host's version, hosts take any hello).
+- The list (runtime/net/modlist.c, modlist.h has the bytes): format 1; the mods running (mods_loaded: folder names
+  in load order as UTF-8, plat_utf8_path, since Windows gives them in its code page) and the cheats running
+  (cheats_running: names, master codes flagged; takes cheats_mu, a rescan rebuilds the list). Counts listed and
+  running, so a list cut to fit says so; cut to size, the cheats get up to half the room first. A newer game may add
+  bytes after it.
+- In the hub (ldn.c "mod lists in the hub"): F_AUX 0xEC, u8 1, 0, 0, u32 the sender's address in the network, the
+  list (up to 16 KB). Sent from the friends thread's 1 s tick when the hub's players or the list change (a cheat
+  turned on or off, which takes effect at the settings menu's rescan). The host drops a station's list that names
+  another address, so nobody speaks for another hunter. Kept per address until the hunter leaves:
+  ldn_mod_list_ips / ldn_mod_list_of. Older games pass 0xEC over (every handler checks its magic) and relay it.
+- With the listing (server/README.md "Link protocol 5"): HOST carries the host's list after the code (u16 n, cut
+  to 1024 bytes); a server that keeps lists ends HOSTED with flags byte 1, and only then does the host send MODS
+  (frame 9) when its list changes. LIST / FIND answer HUBS5 to 5 (HUBS4 + each host's list; 24 full entries stay
+  under the 64 KB frame). Kept from the last answers per hub (session id + BSSID): ldn_listed_mod_list(netinfo).
+- Server default link-pool 3-5. The live server has min-proto 4 and link-pool off: it needs link-pool 4-5 when the
+  new server is deployed, before a protocol 5 game is released.
+- Tested: server go tests (HUBS5, MODS, sizes, pool), tests/test_modlist.c (make test-modlist), test-cheats
+  (cheats_running). In game, two instances with a local server (scratch-modlist: rig.sh / hubflow.sh / list5.py;
+  build-modlist holds this runtime, with build/'s game library and data): v5 host with two mods (one named
+  "Mod B é") and two cheats + v5 joiner: the hub listed with the list, each game got the other's; a cheat file
+  added and the host's F1 menu opened: the joiner got "a new one" and the server's copy changed. v5 host + 0.21
+  (protocol 4) joiner and 0.21 host + v5 joiner: listed and joined both ways. Against the live server's build
+  (private 3a37c96, link-pool off): the v5 hub listed without a list, no MODS after a cheat change, the listing
+  kept, in-hub lists as above; a protocol 4 search saw 0 hubs (the split link-pool 4-5 avoids). Not tested: 3-4
+  players, crossplay (no F_AUX there: no lists), Android / Linux builds.
+
 ## Next steps
 1. Modding tools: decode resident.arc tables (weapon00..14 Base/Level data: record layouts derivable from the game
    code that reads them), monster files per `arc/enemy/emXXX_YY.arc` (`attackdata`, `bodydata`, `dtbase`,

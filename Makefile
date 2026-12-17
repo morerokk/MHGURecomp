@@ -360,6 +360,13 @@ test-cheats: $(LIB_STAMPS)
 	$(CC) $(RTFLAGS) tests/test_cheats.c runtime/cheats.c runtime/log.c -lpthread -o $(O)/settings-test/test-cheats$(if $(filter windows,$(PLATFORM)),.exe)
 	cd $(O)/settings-test && ./test-cheats$(if $(filter windows,$(PLATFORM)),.exe)
 
+# Host-only test of the mod list's bytes (runtime/net/modlist.c: what the games tell each other in a hub)
+.PHONY: test-modlist
+test-modlist:
+	@mkdir -p $(O)/settings-test
+	$(CC) $(RTFLAGS) tests/test_modlist.c runtime/net/modlist.c -o $(O)/settings-test/test-modlist$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/settings-test/test-modlist$(if $(filter windows,$(PLATFORM)),.exe)
+
 $(O)/gen/%.o: $(GEN)/%.c runtime/cpu.h runtime/vfp.h runtime/neon_rt.h $(O)/genflags.id
 	@mkdir -p $(dir $@)
 	@$(CC) $(GENFLAGS) -c $< -o $@
