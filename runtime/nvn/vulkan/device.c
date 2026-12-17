@@ -693,7 +693,11 @@ static VkRenderPass window_pass(VkFormat fmt, bool clear, VkImageLayout final) {
     return rp;
 }
 
+// A retained handle is not usable when creation was deferred for a zero-sized surface.
+static bool swapchain_ready;
+
 static void create_swapchain(void) {
+    swapchain_ready = false;
     VkSurfaceCapabilitiesKHR caps;
     SURFACE_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps));
     int w, h;
@@ -801,6 +805,7 @@ static void create_swapchain(void) {
         VK_CHECK(vkCreateFramebuffer(g_vk.dev, &fi, NULL, g_hdr_out ? &hdr_fb[i] : &sc_fb[i]));
     }
     if (g_hdr_out) hdr_send_metadata(true);
+    swapchain_ready = true;
     LOG("[vk] swapchain %ux%u, %u images (asked for %u), format %d%s, %s\n", ext.width, ext.height, g_vk.sc_count, count,
         sf.format, g_hdr_out == HDR_OUT_PQ ? " (HDR10)" : g_hdr_out == HDR_OUT_SCRGB ? " (scRGB)" : "", present_name);
 }
@@ -958,7 +963,10 @@ static bool frame_begin(bool direct) {
     cur_frame.ok = cur_frame.direct = false;
     int w, h;
     SDL_GetWindowSizeInPixels(ui_window(), &w, &h);
-    if (!w || !h || ui_window_away()) return false;  // minimised (or the window going away: ui.c)
+    if (!w || !h || ui_window_away() || (SDL_GetWindowFlags(ui_window()) & SDL_WINDOW_MINIMIZED)) {
+        swapchain_ready = false;
+        return false;
+    }
 #ifdef __ANDROID__
     if (!surface_ready()) return false;
 #endif
@@ -967,13 +975,13 @@ static bool frame_begin(bool direct) {
     int msaa = config_live_msaa();
     if (configured_msaa < 0) configured_msaa = g_config.msaa;
     if (msaa != configured_msaa) { vk_set_msaa((uint32_t)msaa); configured_msaa = msaa; }
-    if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height ||
+    if (!swapchain_ready || !g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height ||
         config_live_vsync() != swapchain_vsync || hdr_wanted() != swapchain_hdr) {
         step_begin(STEP_SWAPCHAIN);
         recreate_swapchain();
         step_end();
     }
-    if (!g_vk.swapchain) return false;
+    if (!swapchain_ready || !g_vk.swapchain) return false;
     slot = (slot + 1) % FRAMES;
     if (!acquire_sem[slot]) acquire_sem[slot] = binary_semaphore();
     vk_wait_seq(slot_seq[slot]);
@@ -984,6 +992,7 @@ static bool frame_begin(bool direct) {
         step_begin(STEP_SWAPCHAIN);
         recreate_swapchain();
         step_end();
+        if (!swapchain_ready) return false;
         step_begin(STEP_ACQUIRE);
         r =vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
         step_end();
