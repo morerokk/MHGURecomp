@@ -152,7 +152,7 @@ static void summon_once(void) {
 
 // MHGU_SUMMON_KEEPHP=1 (with MHGU_SUMMON): the large monster's HP goes back to its maximum whenever it falls under half (on
 // the game that runs it), so a long run doesn't end in a kill and the monster never reaches its low-HP behaviour; and
-// every 2 s its HP and its attention scores for the 4 hunters (status +0x254) are logged.
+// twice a second its HP and its attention scores for the 4 hunters (status +0x254) and 4 Palicoes (+0x264) are logged.
 static bool g_keephp;
 static float g_stick;
 
@@ -169,10 +169,11 @@ static void keep_hp(void) {
         }
         static uint64_t last;
         uint64_t now = plat_now_ns();
-        if (now - last >= 2000000000ull) {
+        if (now - last >= 500000000ull) {
             last = now;
-            LOG("[dummy] keephp: HP %d/%d, runs it %u, hate %d %d %d %d\n", hp, max, LD8(e + 0x7420), (int)LD32(info + 0x254),
-                (int)LD32(info + 0x258), (int)LD32(info + 0x25c), (int)LD32(info + 0x260));
+            LOG("[dummy] keephp: HP %d/%d, runs it %u, hate %d %d %d %d pal %d %d %d %d\n", hp, max, LD8(e + 0x7420), (int)LD32(info + 0x254),
+                (int)LD32(info + 0x258), (int)LD32(info + 0x25c), (int)LD32(info + 0x260), (int)LD32(info + 0x264),
+                (int)LD32(info + 0x268), (int)LD32(info + 0x26c), (int)LD32(info + 0x270));
         }
         return;
     }
@@ -406,7 +407,56 @@ static void push_b(Cpu *c) { push_trace(c, 0x37f36cu); }
 static void push_c(Cpu *c) { push_trace(c, 0x37f524u); }
 static void push_d(Cpu *c) { push_trace(c, 0x37f750u); }
 
+// MHGU_AGGROTRACE=1: counts the aggro adds (0x29dd40: monster, kind (0 a hunter), slot, amount) by kind and slot, logged
+// every 30 s while adds keep coming (no hits, no log)
+static uint32_t g_ag_n[4][4];
+static int64_t g_ag_sum[4][4];
+static void aggro_add(Cpu *c) {
+    uint32_t k = c->r[1], s = c->r[2];
+    if (k < 4 && s < 4) g_ag_n[k][s]++, g_ag_sum[k][s] += (int32_t)c->r[3];
+    static uint64_t last;
+    uint64_t now = plat_now_ns();
+    if (!last) last = now;
+    if (now - last >= 30000000000ull) {
+        last = now;
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                if (g_ag_n[i][j]) LOG("[aggro] kind %d slot %d: %u adds, base sum %lld\n", i, j, g_ag_n[i][j], (long long)g_ag_sum[i][j]);
+    }
+    fnhook_call_original(c, 0x29dd40u);
+}
+
+// MHGU_RATETRACE=1: the attention score's rate for our hunter (0x2bb828: monster, -, table, target; returns the rate that
+// 0x2bbf98 adds x step each update, runtime/hle/hatestep.c), counted by rate, the hunter's action (player +0x2506 :
+// +0x250a) and the caller, logged every 60 s (totals so far). Measured 2026-12-17 (Deviljho, issue #562): +5 near,
+// -15 / -16 otherwise, the same mix at 30 and 240 fps within run-to-run noise.
+#define RT_N 512
+static struct { int rate; uint32_t act, lr; uint32_t n; } g_rt[RT_N];
+static void rate_fn(Cpu *c) {
+    uint32_t target = c->r[3], lr = c->r[14];
+    fnhook_call_original(c, 0x2bb828u);
+    uint32_t spl = LD32(0x1a85b58u), pl = spl ? LD32(spl + 0x1c) : 0;
+    if (!pl || target != pl) return;
+    int rate = (int)c->r[0];
+    uint32_t act = (uint32_t)LD16(pl + 0x2506) << 16 | LD16(pl + 0x250a);
+    for (int i = 0; i < RT_N; i++) {
+        if (g_rt[i].n && (g_rt[i].rate != rate || g_rt[i].act != act || g_rt[i].lr != lr)) continue;
+        g_rt[i].rate = rate, g_rt[i].act = act, g_rt[i].lr = lr, g_rt[i].n++;
+        break;
+    }
+    static uint64_t last;
+    uint64_t now = plat_now_ns();
+    if (!last) last = now;
+    if (now - last >= 60000000000ull) {
+        last = now;
+        for (int i = 0; i < RT_N && g_rt[i].n; i++)
+            LOG("[rate] %d act %04x:%u lr %08x n %u\n", g_rt[i].rate, g_rt[i].act >> 16, g_rt[i].act & 0xffff, g_rt[i].lr, g_rt[i].n);
+    }
+}
+
 void dummy_init(void) {
+    if (getenv("MHGU_RATETRACE")) fnhook_set(0x2bb828u, hle_register("dummy:rate", rate_fn));
+    if (getenv("MHGU_AGGROTRACE")) fnhook_set(0x29dd40u, hle_register("dummy:aggro", aggro_add));
     if (getenv("MHGU_PUSHTRACE")) {
         fnhook_set(0x37f188u, hle_register("dummy:push_a", push_a));
         fnhook_set(0x37f36cu, hle_register("dummy:push_b", push_b));

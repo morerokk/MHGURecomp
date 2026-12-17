@@ -211,7 +211,11 @@ static void frame(Cpu *c) {
                 (unsigned long long)(now / 1000000), en, LD16(info + 0x1b6), LD32(en + 0xb5f0), LD32(en + EN_ACTION), LDF(info + 0x40), LDF(info + 0x44),
                 LDF(info + 0x48), LDF(info + 0x10), LDF(info + 0x14), LDF(info + 0x18), step);
         }
-    static bool pos_log, pos_read;  // MHGU_EMTRACE_POS=1: 10 times a second, each large monster and the hunter
+    // MHGU_EMTRACE_POS=1: 10 times a second, each large monster and the hunter. "at" / "t": the monster's target point
+    // (status +0x1d0 / +0x1d8) and target kind (+0x230 / +0x232 / +0x234: 1 a hunter, 2 a Palico, 5 a patrol or area
+    // change route point (an area's exit among them), 7 meat bait); "fl" ... "c": the stall timers' flags (+0x1408) and
+    // fields (+0x140c, +0x1414, +0x1418, +0x141c, runtime/hle/emstall.c)
+    static bool pos_log, pos_read;
     static uint64_t pos_last;
     if (!pos_read) pos_read = true, pos_log = getenv("MHGU_EMTRACE_POS") != NULL;
     if (pos_log && now - pos_last >= 100000000ull) {
@@ -221,10 +225,12 @@ static void frame(Cpu *c) {
             uint32_t en = LD32(sen + 0x1c + 4u * (uint32_t)k);
             if (!en || !large(en)) continue;
             uint32_t info = LD32(en + EN_INFO);
-            LOG("[emp] %llu %08x z %u act %08x pos %.0f %.0f yaw %d hunter %.0f %.0f hz %u at %.0f %.0f t %u/%u/%u mask %02x step %.3f\n",
+            LOG("[emp] %llu %08x z %u act %08x pos %.0f %.0f yaw %d hunter %.0f %.0f hz %u at %.0f %.0f t %u/%u/%u mask %02x step %.3f"
+                " fl %x mv %.2f stall %.0f %.0f c %.1f\n",
                 (unsigned long long)(now / 1000000), en, LD8(en + 0x1054), LD32(en + EN_ACTION), LDF(info + 0x40), LDF(info + 0x48),
                 (int)LD32(info + 0x54), LDF(p + 0x40), LDF(p + 0x48), LD8(p + 0x1054), LDF(info + 0x1d0), LDF(info + 0x1d8),
-                LD8(info + 0x230), LD8(info + 0x232), LD8(info + 0x234), LD8(info + 0x24d), LDF(en + 0x1c));
+                LD8(info + 0x230), LD8(info + 0x232), LD8(info + 0x234), LD8(info + 0x24d), LDF(en + 0x1c),
+                LD32(en + 0x1408), LDF(en + 0x140c), LDF(en + 0x1414), LDF(en + 0x1418), LDF(en + 0x141c));
         }
     }
     for (int k = 0; k < MAX_EN; k++) {
@@ -244,6 +250,26 @@ static void frame(Cpu *c) {
                 g_seen[s].act, act, (double)(now - g_seen[s].start_ns) / 1e6, g_seen[s].updates, step, g_seen[s].rise,
                 g_seen[s].dist);
             restart = true;
+        }
+        // (debug) MHGU_EMDUMP=1: 10 s after the first large monster shows up, its object (0xd000 bytes) and status block
+        // (0x6000) to <MHGU_HOME>/emdump_obj.bin and emdump_st.bin, once: two runs' dumps diffed find a field
+        static int dump_on = -1;
+        static uint64_t dump_first;
+        if (dump_on < 0) dump_on = getenv("MHGU_EMDUMP") != NULL;
+        if (dump_on && dump_first != ~0ull) {
+            if (!dump_first) dump_first = now;
+            else if (now - dump_first > 10000000000ull) {
+                dump_first = ~0ull;
+                const char *home = getenv("MHGU_HOME");
+                char path[512];
+                snprintf(path, sizeof path, "%s/emdump_obj.bin", home ? home : ".");
+                FILE *f = fopen(path, "wb");
+                if (f) fwrite(G2H(en), 1, 0xd000, f), fclose(f);
+                snprintf(path, sizeof path, "%s/emdump_st.bin", home ? home : ".");
+                f = fopen(path, "wb");
+                if (f) fwrite(G2H(info), 1, 0x6000, f), fclose(f);
+                LOG("[em] dumped %08x (status %08x)\n", en, info);
+            }
         }
         if (restart) {
             g_seen[s].act = act, g_seen[s].start_ns = now, g_seen[s].updates = 0;

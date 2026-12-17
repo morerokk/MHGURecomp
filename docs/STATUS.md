@@ -787,6 +787,20 @@ too few to mean much. The timers are shared monster code (not for two monster nu
 0x2c457c), but each species' script decides what repositioning looks like. Not measured: other species, 60 and 144 fps.
 "Monsters change areas too often at high frame rates": not reproduced. In all these runs (standing hunter, about 2 h) a monster
 changed zones only to follow the test's summon. The hunter did no damage, though, and hits may well be what makes monsters leave.
+(That "only to follow the summon" was the summon hiding the monster's own leaves: see the next paragraph.)
+"Monster loses aggro and walks to the edge of the area" (issue #562, 0.22.2, Hyper Deviljho on Ruined Pinnacle, 2026-12-17): not
+a port bug, not the frame rate. It is the monster's area change: after about 6.5 minutes in an area, fighting or not, its AI
+script (0x282f80, Deviljho's enemy\cmd_tbl\em043_00_cmdtbl) sets target kind 5 (status +0x230; +0x232 = 19): route points,
+the first one an exit of the area (Ruined Pinnacle area 1: (4410, 729), to area 2); it walks there (actions 2:6 / 2:37) and
+on through to the next area. Measured with a test Forge plugin that runs unchanged in Ryujinx 1.2.82 (the original code) and
+here (C:\MHGURecompile\i562-forge, outside this repo: quest 1031 ordered from the town hook, start area 1, the hunter held
+and pinned, every large monster logged 10 times a second): Deviljho stayed 385 / 379 s in the hunter's area on Ryujinx, 383
+/ 403 s here at 30 fps and 385 / 394 s at 240 fps, then left for area 2 each time; the fights differ after ~34 actions but
+the leave lands within 2 s. Running its update (0x2adb3c) and the script in the interpreter (`interpwatch`) gave the same
+walks at the same times as the recompiled code. With MHGU_SUMMON the monster is put back in front of the hunter 15 s after
+it left, which looks like it walked to the exit and turned back; a hunter hitting it on its way out is the likely reason a
+player sees it turn back (not tested). Also original: an idle hunter lying knocked down at an exit goes to the next area
+(Ryujinx: twice in 30 minutes).
 Tools: MHGU_SUMMON=<cm> (hle/dummy.c: the zone's large monster placed in front of the hunter outside the camp, again after 15 s apart;
 hunter's HP +0x13d6, red part +0x13da held high, position pinned, or a knockback out of the area puts it back in the camp),
 MHGU_EMTRACE_POS=1 (10 times a second: position, yaw, target), MHGU_EMTRACE_CMD=1 (each step of the AI script: interpreter 0x282f80,
@@ -2715,7 +2729,10 @@ attach an SDL virtual controller; `vpad <n> <button> <0|1>` presses its button),
 changes, runtime/hle/movelog.c), `MHGU_EMTRACE=1/2/3` (large monster actions with their real-time length, height and
 distance; 2: the position every update; 3: the monster object saved on 4 updates once a forced action is 200 up;
 MHGU_CONTROL's `emact <group> <index>` starts an action, `emsweep <group> <first> <last>` each in turn;
-`MHGU_EMTRACE_ZAKO=1`: small monsters' actions, targets, attention scores and rates: runtime/hle/emtrace.c), MHGU_CONTROL's `fntrace lo hi n r0lo r0hi` (only calls with r0 in that range: one object's
+`MHGU_EMTRACE_ZAKO=1`: small monsters' actions, targets, attention scores and rates; `MHGU_EMTRACE_POS=1`: large monsters' target
+kinds and stall timers too; `MHGU_EMDUMP=1`: a large monster's object and status block to files once: runtime/hle/emtrace.c),
+`MHGU_RATETRACE=1` (the attention score's rate for our hunter by the hunter's action, 0x2bb828) and `MHGU_AGGROTRACE=1` (aggro
+adds by kind and slot, 0x29dd40), both runtime/hle/dummy.c, MHGU_CONTROL's `fntrace lo hi n r0lo r0hi` (only calls with r0 in that range: one object's
 methods) and `interpwatch <addr> <file of function entries>` (runs those functions and all game code they call in the
 interpreter, logging every instruction that changes the word at addr),
 `MHGU_SHOT_AT=<frames>`, `MHGU_FPS=1`, `MHGU_VK_STATS=1`, `MHGU_VK_VALIDATION=1`, `MHGU_SYNC_SHADERS=1`, `MHGU_PIPE_WAIT_MS=n`, `MHGU_SKIP_LOG=1`, `MHGU_NO_PREWARM=1`,
