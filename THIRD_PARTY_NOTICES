@@ -5,6 +5,11 @@ below.
   (runtime/kernel.c, ipc.c, loader.c, dispatch.c, runtime/nvn/objects.c, cmdbuf.c, maxwell/translate.c and others)
   were ported from it and adapted to 32-bit ARM. MIT License.
 - Forge (the MHGU plugin loader): the ImGui overlay's style (runtime/overlay.cpp) follows Forge's own. MIT License.
+- dslease (third_party/drm-lease/dslease): the drm-lease-v1 client, KMS set-up, display surface and touch reader of the
+  DUAL_SCREEN=1 build. MIT License, Copyright (c) 2026 cerroverb, see its LICENSE. Parts are ported from Monado
+  (BSL-1.0), kmscube, Mesa, wlroots and libevdev (MIT), SDL and SDL_gfx (zlib), vkcube (Apache-2.0) and David
+  Rheinsberg's DRM how-to (public domain); their notices are in third_party/drm-lease/dslease/LICENSES and each file
+  names its source. Its drm-lease-v1.xml is the wayland-protocols file, with its own notice (MIT style) kept at its top.
 - cimgui (third_party/cimgui): MIT License.
 - Dear ImGui (third_party/cimgui/imgui): MIT License.
 - AMD FidelityFX SDK 1.1.4 (third_party/fsr-vulkan/upstream/ffx-1.1.4): the FSR 3.1 upscaler's host code, Vulkan

@@ -282,6 +282,25 @@ ifeq ($(PLATFORM),android)
 # opening a custom driver in a linker namespace (runtime/nvn/vulkan/ns_dlopen.cpp; arm64 only, a stub elsewhere)
 RT_CXX   += $(O)/rt/nvn/vulkan/ns_dlopen.o $(if $(filter arm64-v8a,$(ABI)),$(O)/linkernsbypass/android_linker_ns.o $(O)/linkernsbypass/elf_soname_patcher.o $(O)/adrenotools/driver.o)
 endif
+# DUAL_SCREEN=1: the bottom screen ([Dual Screen] SecondDisplay) also on a panel the compositor leases (drm-lease-v1, a
+# dual-screen handheld's second panel in gamescope): runtime/nvn/vulkan/second_display_drmlease.c and
+# third_party/drm-lease (drm_lease.c on dslease, MIT). Without a leasable panel second_display_desktop.c runs, its
+# second_display_tick called from second_display_drmlease.c's. Links wayland-client and libdrm.
+ifeq ($(DUAL_SCREEN),1)
+LEASE     := third_party/drm-lease
+DSLEASE   := $(LEASE)/dslease
+LEASE_GEN := $(O)/lease
+LEASE_SRC := $(LEASE)/drm_lease.c $(wildcard $(DSLEASE)/src/*.c) $(DSLEASE)/protocol/drm-lease-v1-protocol.c
+LEASE_OBJ := $(patsubst %.c,$(LEASE_GEN)/%.o,$(LEASE_SRC))
+LEASE_INC := -I$(LEASE) -I$(DSLEASE)/include -I$(DSLEASE)/protocol $(shell pkg-config --cflags libdrm wayland-client)
+RT_CXX    += $(LEASE_OBJ)
+RTFLAGS   += -DMHGU_DRM_LEASE -I$(LEASE)
+LDFLAGS   += $(shell pkg-config --libs libdrm wayland-client)
+$(O)/rt/nvn/vulkan/second_display_desktop.o: RTFLAGS += -Dsecond_display_tick=second_display_desktop_tick
+$(LEASE_GEN)/%.o: %.c $(wildcard $(LEASE)/*.h $(DSLEASE)/include/*.h)
+	@mkdir -p $(dir $@)
+	$(CC) -std=gnu11 -O2 -g -Wall $(LEASE_INC) -c $< -o $@
+endif
 endif
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB)) $(UPDATER) $(if $(filter windows,$(PLATFORM)),bundle) \
