@@ -82,6 +82,23 @@ static void hset_timeout(hsock s, int ms) {
 }
 #endif
 
+// A link's sends (the game thread's packets, the host's relaying): a send that can't go on for LINK_SEND_MS ends the
+// link, so the other end can't hold our game still by not reading (its receive window shut). The big buffer keeps a
+// real player's short stall (Wi-Fi, a hitch) from ever blocking a send: at game rates it holds well over 10 s.
+#define LINK_SEND_MS 2000
+#define LINK_SNDBUF  (1 << 20)
+static void hset_link_send(hsock s) {
+#ifdef _WIN32
+    DWORD v = LINK_SEND_MS;
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&v, sizeof v);
+#else
+    struct timeval tv = {LINK_SEND_MS / 1000, (LINK_SEND_MS % 1000) * 1000};
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
+    int b = LINK_SNDBUF;
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char *)&b, sizeof b);
+}
+
 // ---- SDK structures (bytes)
 #define NETINFO_SIZE 0x480
 enum {
@@ -216,8 +233,10 @@ typedef struct {
     int p_good;                   // station: direct hello answers in a row (DIRECT_REUP after a fall)
     bool p_ever, p_noanswer_said, p_nopunch_said;  // (for the log)
     uint64_t born_ns, q_since, p_since, next_query, next_punch;  // (the UDP thread's timers)
+    bool send_failed;             // a send failed or timed out (LINK_SEND_MS): shut down, its reader closes it
     // host side: who the station is, for an autokick (see "Autokick")
-    uint8_t game_slot;            // the game's player slot its messages say it has, + 1 (0: not known)
+    uint8_t game_slot;            // the game's player slot its messages say it has, + 1 (0: not known; see aux_from)
+    bool aux_dropped;             // (for the log: one of its messages was dropped)
     uint8_t account[8], mac[6];   // from its hello (account all zeros: an older build)
 } Link;
 
@@ -267,7 +286,7 @@ static void link_reset(Link *l) {  // every field back to zero for a new network
 
 // Autokick (below, at Reject)
 #define AK_REFUSE_TAG 0x4B43494Bu  // "KICK": after F_REFUSE's result, an autokick's ban (then u32 its seconds left)
-static void ak_heard(Link *l, const uint8_t *m, int n);
+static bool aux_from(Link *l, int self, const uint8_t *m, int n);
 static bool ak_relayed(const uint8_t *m, int n);
 static void ak_received(const uint8_t *m, int n);
 static uint32_t ak_banned(const uint8_t *account, const uint8_t *mac);
@@ -423,6 +442,11 @@ static bool frame_send(hsock s, uint8_t type, const void *a, uint32_t alen, cons
 static bool link_send(Link *l, uint8_t type, const void *a, uint32_t alen, const void *b, uint32_t blen) {
     pthread_mutex_lock(&l->wmu);
     bool ok = l->alive && frame_send(l->s, type, a, alen, b, blen);
+    if (!ok && l->alive && !l->send_failed) {  // (a frame cut short, or none: the link is done; its reader ends it)
+        l->send_failed = true;
+        shutdown(l->s, 2);
+        LOG("[ldn] can't send to %s (%s): connection closed\n", ipstr(l->ip), io_fail);
+    }
     pthread_mutex_unlock(&l->wmu);
     return ok;
 }
@@ -899,6 +923,7 @@ static void *station_thread(void *arg) {
     static __thread uint8_t buf[MAX_FRAME];
     uint8_t type;
     hset_timeout(acc.s, 5000);
+    hset_link_send(acc.s);
     int n = frame_recv(acc.s, &type, buf);
     Hello h = {0};
     if (n < (int)HELLO_OLD_SIZE || type != F_HELLO) { hclose(acc.s); return NULL; }
@@ -945,7 +970,7 @@ static void *station_thread(void *arg) {
     l->token = arc4random() | 1, l->udp_up = false, l->udp_rx_ns = 0;
     l->relay_pair = acc.relay_pair, l->relay_secret = acc.relay_secret;
     l->uaddr = acc.from;  // (relayed: the server, whose UDP port is its TCP port)
-    l->game_slot = 0;
+    l->game_slot = 0, l->aux_dropped = false, l->send_failed = false;
     memcpy(l->account, h.account, 8), memcpy(l->mac, h.mac, 6);
     direct_reset(l, config_live_ldn_direct());
     if (l->relay_pair && L.disc_s != BADSOCK) relay_register(L.disc_s, l);
@@ -977,8 +1002,7 @@ static void *station_thread(void *arg) {
             pkt_count(pkt_rx, PATH_TCP);
             link_received(slot, &p, buf + sizeof p, (uint32_t)n - sizeof p);
         } else if (type == F_AUX && n > 0) {  // to the host's own game and on to the other stations
-            ak_heard(l, buf, n);
-            if (!ak_relayed(buf, n) || !mods_from(l, buf, n)) continue;
+            if (!aux_from(l, slot, buf, n) || !ak_relayed(buf, n)) continue;
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
             hitsync_aux_received(buf, (uint32_t)n);
@@ -3817,10 +3841,63 @@ static bool all_zero(const uint8_t *a, size_t n) {
     return true;
 }
 
-// Host: an F_AUX message from that station (before it's relayed): the player slot it says it has.
-static void ak_heard(Link *l, const uint8_t *m, int n) {
-    if (n >= 3 && m[2] < 4 && ((m[0] == AK_MAGIC && m[1] == AK_MEMBER) || (m[0] == HITSYNC_HELLO && m[1] == 0 && n >= 4)))
-        l->game_slot = (uint8_t)(m[2] + 1);
+static volatile int ak_own_slot = -1;  // the host's own game's player slot (ldn_autokick_tick; -1: not known)
+
+// The player slot an F_AUX message speaks for (-1: none): emsync.c's claims, latches and flood caps (a friend hello is
+// 0xE9 too, and longer than a cap), hitsync.c's hellos and reports, partsync.c's parts, our AK_MEMBER.
+static int aux_slot(const uint8_t *m, int n) {
+    if (n < 3) return -1;
+    switch (m[0]) {
+    case 0xE5: case 0xEA: return m[1];
+    case 0xE9: return n == 6 ? m[1] : -1;
+    case HITSYNC_HELLO: case 0xE8: return m[2];
+    case AK_MAGIC: return m[1] == AK_MEMBER ? m[2] : -1;
+    }
+    return -1;
+}
+
+// Host: may that station's F_AUX message go to our game and on to the others? The host passes every station's
+// messages on, and each game takes them as from the slot or address they name, so a station speaks for its own hunter
+// only: messages for a slot other than its link's are dropped (a forged lag compensation report would hit another
+// hunter's monster, in any quest of the hub). A link gets its slot from the messages that say who it is (AK_MEMBER
+// every AK_MEMBER_NS, the lag compensation Hello), or, before one of those, from the first message with a slot (an
+// older build may send neither); only a slot no other link has and that isn't our own. A slot can move to another
+// free one on a who-it-is message: a game that has just joined can still say its offline slot (0, ours) for a moment.
+// Friend hellos and mod lists must carry the station's own address, and the Monster HP settings (hpscale.c 0xE6) are
+// the host's alone.
+static bool aux_from(Link *l, int self, const uint8_t *m, int n) {
+    bool ok = true, moved = false;
+    int s = aux_slot(m, n), was = l->game_slot - 1;
+    if (m[0] == 0xE6) ok = false;
+    else if (m[0] == FRIEND_MAGIC && n > 6) ok = n >= 8 && rd32(m + 4) == l->ip;
+    else if (!mods_from(l, m, n)) ok = false;
+    else if (s > 3) ok = false;
+    else if (s >= 0) {
+        bool who = (m[0] == AK_MAGIC && m[1] == AK_MEMBER) || (m[0] == HITSYNC_HELLO && m[1] == 0 && n >= 4);
+        pthread_mutex_lock(&L.mu);
+        ok = l->game_slot == s + 1;
+        if (!ok && (who || !l->game_slot)) {
+            bool free = s != ak_own_slot;
+            for (int i = 1; i < MAX_NODES; i++)
+                if (i != self && L.nodes[i].alive && L.nodes[i].game_slot == s + 1) free = false;
+            if (free) l->game_slot = (uint8_t)(s + 1), ok = moved = true;
+        }
+        pthread_mutex_unlock(&L.mu);
+    }
+    if (moved) {
+        if (was >= 0) LOG("[ldn] %s now says it is slot %d (was %d)\n", ipstr(l->ip), s, was);
+        else LOG("[ldn] %s is slot %d\n", ipstr(l->ip), s);
+    }
+    if (!ok && !l->aux_dropped) {  // (once a link: a lost race at the start is normal, a forger would fill the log)
+        l->aux_dropped = true;
+        if (s >= 0)
+            LOG("[ldn] %s sent a message (type 0x%02X) for slot %d, not its own (%d; ours %d): dropped (logged once)\n",
+                ipstr(l->ip), m[0], s, l->game_slot - 1, ak_own_slot);
+        else
+            LOG("[ldn] %s sent a message (type 0x%02X) for the host or another address: dropped (logged once)\n",
+                ipstr(l->ip), m[0]);
+    }
+    return ok;
 }
 static bool ak_relayed(const uint8_t *m, int n) { return !(n >= 1 && m[0] == AK_MAGIC); }  // (only for the host)
 
@@ -3934,6 +4011,7 @@ bool ldn_autokick(int slot, int why, const char *name) {
 void ldn_autokick_tick(int my_slot) {
     static uint64_t next_member, next_check;
     uint64_t now = plat_now_ns();
+    ak_own_slot = my_slot;
     if (L.state == ST_STATION_CONNECTED && !L.ryu && !L.room && my_slot >= 0 && my_slot < 4 && now >= next_member) {
         next_member = now + AK_MEMBER_NS;
         uint8_t m[3] = {AK_MAGIC, AK_MEMBER, (uint8_t)my_slot};
@@ -4172,11 +4250,12 @@ static uint32_t connect_network(const uint8_t *info, const uint8_t *user, uint16
         return R_CONNECT_FAILURE;
     }
     hset_timeout(s, 0);
+    hset_link_send(s);
     pthread_mutex_lock(&L.mu);
     memcpy(L.info, buf + 8, NETINFO_SIZE);
     L.own_ip = rd32(node_at(L.info, node) + NODE_IP);
     L.subnet = L.own_ip & 0xFFFFFF00u;
-    L.up.s = s, L.up.alive = true, L.up.ip = L.subnet | 1;
+    L.up.s = s, L.up.alive = true, L.up.send_failed = false, L.up.ip = L.subnet | 1;
     L.up.token = rd32(buf + 4), L.up.udp_up = false, L.up.udp_rx_ns = 0;
     L.up.relay_pair = pair, L.up.relay_secret = secret;
     L.up.uaddr = found[i].addr;
