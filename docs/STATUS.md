@@ -800,7 +800,12 @@ the leave lands within 2 s. Running its update (0x2adb3c) and the script in the 
 walks at the same times as the recompiled code. With MHGU_SUMMON the monster is put back in front of the hunter 15 s after
 it left, which looks like it walked to the exit and turned back; a hunter hitting it on its way out is the likely reason a
 player sees it turn back (not tested). Also original: an idle hunter lying knocked down at an exit goes to the next area
-(Ryujinx: twice in 30 minutes).
+(Ryujinx: twice in 30 minutes). Later the same day the reporter confirmed it happens on Switch too, and in all three of their
+clips the monster stands against an (invisible) wall: the likelier trigger there is the anti-stall reposition of "Monsters'
+stall timers" above. With a forward wall-contact bit set (status +0x7a4, the 9 sectors around its yaw: the 0x2c40a4 block),
++0x1418 grows 60x as fast and reaches 1800 in about half a second at 30 fps, so a monster rubbing a wall near its target
+runs off to the 2000-3000 cm point 60 degrees off it (0x2c46c8), red eye still on. Original game behaviour (emstall.c keeps
+it at 30 fps timing); our runs stood in open ground and never set it (MHGU_EMTRACE_POS "fl" stayed 0).
 Tools: MHGU_SUMMON=<cm> (hle/dummy.c: the zone's large monster placed in front of the hunter outside the camp, again after 15 s apart;
 hunter's HP +0x13d6, red part +0x13da held high, position pinned, or a knockback out of the area puts it back in the camp),
 MHGU_EMTRACE_POS=1 (10 times a second: position, yaw, target), MHGU_EMTRACE_CMD=1 (each step of the AI script: interpreter 0x282f80,
