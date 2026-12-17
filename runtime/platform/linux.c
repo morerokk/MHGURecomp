@@ -1030,6 +1030,11 @@ static int count_files(const char *dir, int depth) {
 }
 int plat_count_files(const char *dir) { return count_files(dir, 0); }
 
+// (st_ctim: set to now by every write, rename or change of the file's times, and by nothing that keeps an old value)
+static int64_t stat_change(const struct stat *st) {
+    return (int64_t)st->st_ctim.tv_sec * 1000000000 + st->st_ctim.tv_nsec;
+}
+
 bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     DIR *dd = fd >= 0 ? fdopendir(fd) : NULL;
@@ -1041,15 +1046,22 @@ bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     while ((e = readdir(dd))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (e->d_type == DT_DIR) {  // (a folder: nothing else wanted of it)
-            fn(e->d_name, PLAT_ENT_DIR, 0, 0, arg);
+            fn(e->d_name, PLAT_ENT_DIR, 0, 0, 0, arg);
             continue;
         }
         struct stat st;  // (a file, a link, a file system without types: stat says, following a link)
         if (fstatat(dirfd(dd), e->d_name, &st, 0) != 0) continue;
         fn(e->d_name, S_ISDIR(st.st_mode) ? PLAT_ENT_DIR : S_ISREG(st.st_mode) ? PLAT_ENT_FILE : PLAT_ENT_OTHER,
-           (uint64_t)st.st_size, (int64_t)st.st_mtime, arg);
+           (uint64_t)st.st_size, (int64_t)st.st_mtime, stat_change(&st), arg);
     }
     closedir(dd);
+    return true;
+}
+
+bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime, int64_t *change) {
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    *size = (uint64_t)st.st_size, *mtime = (int64_t)st.st_mtime, *change = stat_change(&st);
     return true;
 }
 

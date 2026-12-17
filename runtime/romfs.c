@@ -25,7 +25,7 @@ typedef struct {
     char *name, *path;  // path: the host file
     char *orig;         // the game's own file, once a mod has replaced it
     uint64_t size, data_off;
-    int64_t mtime;      // (the scan's: with the size and path, what arc_partial_cached remembers a check by)
+    int64_t mtime, change;  // (the scan's: with the size and path, what arc_partial_cached remembers a check by)
     uint32_t off;
     Dir *parent;
     char *rpath;        // path inside the RomFS
@@ -113,7 +113,7 @@ static char *join(const char *dir, const char *name) {
     return p;
 }
 
-static void scan_entry(const char *name, int kind, uint64_t size, int64_t mtime, void *arg) {
+static void scan_entry(const char *name, int kind, uint64_t size, int64_t mtime, int64_t change, void *arg) {
     ScanAt *at = arg;
     if (name[0] == '.') return;
     if (kind == PLAT_ENT_DIR) {
@@ -125,6 +125,7 @@ static void scan_entry(const char *name, int kind, uint64_t size, int64_t mtime,
     } else if (kind == PLAT_ENT_FILE) {
         File *f = calloc(1, sizeof *f);
         f->name = strdup(name), f->path = join(at->j->path, name), f->size = size, f->mtime = mtime;
+        f->change = change;
         add_file(at->j->dir, f);
         if (atomic_load(&g_mods_phase) == MODS_READING) atomic_fetch_add(&g_mods_done, 1);
     }
@@ -252,7 +253,7 @@ static void *check_thread(void *arg) {
     Checks *cs = arg;
     for (int i; (i = atomic_fetch_add(&cs->next, 1)) < cs->n;) {
         const File *o = cs->c[i].orig, *m = cs->c[i].f;
-        ArcFile ao = {o->path, o->size, o->mtime}, am = {m->path, m->size, m->mtime};
+        ArcFile ao = {o->path, o->size, o->mtime, o->change}, am = {m->path, m->size, m->mtime, m->change};
         cs->c[i].f->partial = arc_partial_cached(&ao, &am) ? 1 : 2;
         atomic_fetch_add(&g_mods_done, 1);  // (its file's count: merge() doesn't add it again)
     }
@@ -288,7 +289,7 @@ static int merge(Dir *dst, Dir *src) {
             if (arc && !d->orig) g_arcs_compared++;
             // (merged on an earlier start: its cache file, found with one stat - not arc_merge's five)
             uint64_t msize;
-            ArcFile ao = {d->path, d->size, d->mtime}, am = {f->path, f->size, f->mtime};
+            ArcFile ao = {d->path, d->size, d->mtime, d->change}, am = {f->path, f->size, f->mtime, f->change};
             bool part = f->partial == 1 || f->partial == 3;
             if (arc && !d->orig && part && arc_merge_cached(&ao, &am, merged, sizeof merged, &msize)) {
                 g_arcs_merged++;
@@ -323,6 +324,7 @@ static int merge(Dir *dst, Dir *src) {
         } else {
             File *n = calloc(1, sizeof *n);
             n->name = strdup(f->name), n->path = strdup(f->path), n->size = f->size, n->mtime = f->mtime;
+            n->change = f->change;
             add_file(dst, n);
         }
         changed++;
