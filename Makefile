@@ -648,6 +648,10 @@ $(GAMELIB): $(GEN_OBJ) | $(EXE)
 	mv -f $(O)/gamelib.tmp $@
 
 PY := $(firstword $(wildcard tools/venv/Scripts/python.exe) $(wildcard tools/venv/bin/python) python3)
+# (the same from tools/, where gen and test-lift run it: the venv one level up, python3 from the PATH as it is)
+PY_TOOLS := $(if $(filter python3,$(PY)),$(PY),../$(PY))
+# A path given from the repository's root as seen from tools/: an absolute one (/..., or C:/... on Windows) as it is
+from_tools = $(if $(filter /%,$(1))$(findstring :,$(1)),$(1),../$(1))
 
 # The build folder is the game folder: mhgurecomp.exe starts from it on its own (runtime/main.c), with
 # - bundle (Windows): the MSYS2 DLLs it needs beside it (tools/bundle_dlls.py; not the GPU driver's vulkan-1.dll), with
@@ -677,14 +681,14 @@ $(B)/data/.complete:
 	fi
 
 gen:
-	cd tools && ../$(PY) gen.py sdk ../$(GAME)/exefs/sdk 0x02400000 ../$(GEN)/sdk --hle ../runtime/hle/hle_symbols.txt
-	cd tools && ../$(PY) gen.py main ../$(GAME)/exefs/main 0x00200000 ../$(GEN)/main
+	cd tools && $(PY_TOOLS) gen.py sdk $(call from_tools,$(GAME))/exefs/sdk 0x02400000 $(call from_tools,$(GEN))/sdk --hle ../runtime/hle/hle_symbols.txt
+	cd tools && $(PY_TOOLS) gen.py main $(call from_tools,$(GAME))/exefs/main 0x00200000 $(call from_tools,$(GEN))/main
 	echo '$(GEN_ID)' > $(GEN)/gen.id
 
 # differential test of the recompiler against Unicorn (tools/test_lift.py)
 test-lift:
-	cd tools && ../$(PY) test_lift.py ../$(GAME)/exefs/main 0x00200000 --tests 6000
-	cd tools && ../$(PY) test_lift.py ../$(GAME)/exefs/sdk 0x02400000 --tests 6000
+	cd tools && $(PY_TOOLS) test_lift.py $(call from_tools,$(GAME))/exefs/main 0x00200000 --tests 6000
+	cd tools && $(PY_TOOLS) test_lift.py $(call from_tools,$(GAME))/exefs/sdk 0x02400000 --tests 6000
 
 runtime-objs: $(RT_OBJ)
 

@@ -1375,12 +1375,27 @@ static struct { uint32_t lo, hi; } ranges[MAX_RANGES];
 static volatile int nranges;
 static pthread_mutex_t range_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// interp_owns' quick answer, a bit per 256-byte chunk of the address space: wholly inside a range (own_all), or partly
+// (own_some: the ranges decide). Every exit of interpreted code to the game's own asks, and that scanned all the
+// ranges (hundreds with a code mod's patched functions). Bits are only ever set, as ranges only grow; 2 x 2 MiB of
+// zeroed memory, mostly never touched.
+#define OWN_SHIFT 8
+static uint8_t own_all[1u << (32 - OWN_SHIFT - 3)], own_some[1u << (32 - OWN_SHIFT - 3)];
+static void own_mark(uint32_t lo, uint32_t hi) {
+    for (uint64_t k = lo >> OWN_SHIFT; lo < hi && k <= (uint64_t)(hi - 1) >> OWN_SHIFT; k++) {
+        uint64_t a = k << OWN_SHIFT;
+        uint8_t *m = a >= lo && a + (1u << OWN_SHIFT) <= hi ? own_all : own_some;
+        __atomic_fetch_or(&m[k >> 3], (uint8_t)(1u << (k & 7)), __ATOMIC_RELEASE);
+    }
+}
+
 void interp_add_range(uint32_t lo, uint32_t hi) {
     pthread_mutex_lock(&range_lock);
     for (int i = 0; i < nranges; i++) {  // (one touching or overlapping it grows: ranges only ever grow)
         if (lo <= ranges[i].hi && hi >= ranges[i].lo) {
             if (lo < ranges[i].lo) __atomic_store_n(&ranges[i].lo, lo, __ATOMIC_RELEASE);
             if (hi > ranges[i].hi) __atomic_store_n(&ranges[i].hi, hi, __ATOMIC_RELEASE);
+            own_mark(lo, hi);
             pthread_mutex_unlock(&range_lock);
             return;
         }
@@ -1389,6 +1404,7 @@ void interp_add_range(uint32_t lo, uint32_t hi) {
     ranges[nranges].lo = lo;
     ranges[nranges].hi = hi;
     __atomic_store_n(&nranges, nranges + 1, __ATOMIC_RELEASE);
+    own_mark(lo, hi);
     pthread_mutex_unlock(&range_lock);
 }
 
@@ -1396,6 +1412,9 @@ void interp_add_range(uint32_t lo, uint32_t hi) {
 // in the same function). With a code mod's patched functions there are a couple of hundred ranges to scan otherwise.
 static volatile int owns_last;
 int interp_owns(uint32_t pc) {
+    uint32_t k = pc >> OWN_SHIFT;
+    if ((__atomic_load_n(&own_all[k >> 3], __ATOMIC_RELAXED) >> (k & 7)) & 1) return 1;
+    if (!((__atomic_load_n(&own_some[k >> 3], __ATOMIC_RELAXED) >> (k & 7)) & 1)) return 0;
     int n = __atomic_load_n(&nranges, __ATOMIC_ACQUIRE), last = owns_last;
     if (last < n && pc >= ranges[last].lo && pc < ranges[last].hi) return 1;
     for (int i = 0; i < n; i++)

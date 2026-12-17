@@ -152,11 +152,23 @@ static uint32_t interp_fns[MAX_INTERP_FNS], interp_stubs;
 static volatile int n_interp_fns;
 static pthread_mutex_t interp_fn_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// The tables below are looked up by address on hot paths (a hooked function's every call), through open-addressed
+// indexes of 4096 slots: this hash of the address, then the next slots until an empty one.
+#define ADDR_INDEX 4096
+static unsigned addr_hash(uint32_t addr) { return ((addr >> 2) * 2654435761u) >> 20; }
+_Static_assert(ADDR_INDEX == 1 << 12, "addr_hash keeps 12 bits");
+
+// interp_fns by address (fnhook_call_original asks on every call of a hooked function's original). An entry taken back
+// (dispatch_interpret: no hook slot after all) leaves its slot, which then names an index past n_interp_fns or another
+// function's address: a lookup passes over it.
+static uint16_t interp_fn_index[ADDR_INDEX];  // interp_fns index + 1 (0: empty)
 static bool interpreted(uint32_t addr) {
     int n = __atomic_load_n(&n_interp_fns, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++)
-        if (interp_fns[i] == addr) return true;
-    return false;
+    for (unsigned h = addr_hash(addr);; h = (h + 1) & (ADDR_INDEX - 1)) {
+        int i = __atomic_load_n(&interp_fn_index[h], __ATOMIC_ACQUIRE);
+        if (!i) return false;
+        if (i <= n && interp_fns[i - 1] == addr) return true;
+    }
 }
 
 int dispatch_interpret(uint32_t entry, uint32_t end) {
@@ -181,6 +193,9 @@ int dispatch_interpret(uint32_t entry, uint32_t end) {
         ST32(stub + 4, entry);
         interp_add_range(entry, end);
         interp_fns[n_interp_fns] = entry;
+        unsigned h = addr_hash(entry);
+        while (interp_fn_index[h]) h = (h + 1) & (ADDR_INDEX - 1);
+        __atomic_store_n(&interp_fn_index[h], (uint16_t)(n_interp_fns + 1), __ATOMIC_RELEASE);
         __atomic_store_n(&n_interp_fns, n_interp_fns + 1, __ATOMIC_RELEASE);
         ok = 1;
         if (!fnhook_get(entry) && !fnhook_set(entry, stub)) {  // (the last hook slot taken since fnhook_room: not it)
@@ -230,22 +245,42 @@ static int nhooks, ntramps;
 static pthread_mutex_t hook_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread uint32_t t_hook_bypass;  // the next entry of this function runs it (the hook's original)
 
+// hooks[] by address: every call of a hooked function looks its entry up (fnhook_enter: twice), and a scan of the table
+// cost that call the port's own ~150 hooks without mods, ~750 with a code mod's interpreted functions. At most half
+// full (MAX_HOOKS); entries are only ever added, so readers need no lock.
+static uint16_t hook_index[ADDR_INDEX];  // hooks[] index + 1 (0: empty)
+_Static_assert(ADDR_INDEX >= 2 * MAX_HOOKS, "hook_index at most half full");
+static int hook_find(uint32_t addr) {  // (-1: none)
+    for (unsigned h = addr_hash(addr);; h = (h + 1) & (ADDR_INDEX - 1)) {
+        int i = __atomic_load_n(&hook_index[h], __ATOMIC_ACQUIRE);
+        if (!i) return -1;
+        if (hooks[i - 1].addr == addr) return i - 1;
+    }
+}
+// (hook_lock held) addr's entry, a new one if it has none; -1: the table is full
+static int hook_slot(uint32_t addr) {
+    int i = hook_find(addr);
+    if (i >= 0 || nhooks == MAX_HOOKS) return i;
+    i = nhooks;
+    hooks[i].addr = addr;
+    __atomic_store_n(&nhooks, nhooks + 1, __ATOMIC_RELEASE);
+    unsigned h = addr_hash(addr);
+    while (hook_index[h]) h = (h + 1) & (ADDR_INDEX - 1);
+    __atomic_store_n(&hook_index[h], (uint16_t)(i + 1), __ATOMIC_RELEASE);
+    return i;
+}
+
 bool fnhook_set(uint32_t addr, uint32_t detour) {
     if (addr >= HLE_BASE || !dispatch_lookup(addr)) {
         LOG("[hook] %08x is not the start of a recompiled function: not hooked\n", addr);
         return false;
     }
     pthread_mutex_lock(&hook_lock);
-    int i = 0;
-    while (i < nhooks && hooks[i].addr != addr) i++;
-    if (i == nhooks) {
-        if (nhooks == MAX_HOOKS) {
-            pthread_mutex_unlock(&hook_lock);
-            LOG("[hook] too many function hooks (%d): %08x is not hooked\n", MAX_HOOKS, addr);
-            return false;
-        }
-        hooks[i].addr = addr;
-        __atomic_store_n(&nhooks, nhooks + 1, __ATOMIC_RELEASE);
+    int i = hook_slot(addr);
+    if (i < 0) {
+        pthread_mutex_unlock(&hook_lock);
+        LOG("[hook] too many function hooks (%d): %08x is not hooked\n", MAX_HOOKS, addr);
+        return false;
     }
     __atomic_store_n(&hooks[i].detour, detour, __ATOMIC_RELEASE);
     uint8_t bit = (uint8_t)(1u << ((addr >> 2) & 7));
@@ -265,16 +300,11 @@ bool fnhook_set_outer(uint32_t addr, uint32_t detour) {
         return false;
     }
     pthread_mutex_lock(&hook_lock);
-    int i = 0;
-    while (i < nhooks && hooks[i].addr != addr) i++;
-    if (i == nhooks) {
-        if (nhooks == MAX_HOOKS) {
-            pthread_mutex_unlock(&hook_lock);
-            LOG("[hook] too many function hooks (%d): %08x is not hooked\n", MAX_HOOKS, addr);
-            return false;
-        }
-        hooks[i].addr = addr;
-        __atomic_store_n(&nhooks, nhooks + 1, __ATOMIC_RELEASE);
+    int i = hook_slot(addr);
+    if (i < 0) {
+        pthread_mutex_unlock(&hook_lock);
+        LOG("[hook] too many function hooks (%d): %08x is not hooked\n", MAX_HOOKS, addr);
+        return false;
     }
     __atomic_store_n(&hooks[i].outer, detour, __ATOMIC_RELEASE);
     uint8_t bit = (uint8_t)(1u << ((addr >> 2) & 7));
@@ -286,17 +316,13 @@ bool fnhook_set_outer(uint32_t addr, uint32_t detour) {
 }
 
 uint32_t fnhook_get(uint32_t addr) {
-    int n = __atomic_load_n(&nhooks, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++)
-        if (hooks[i].addr == addr) return __atomic_load_n(&hooks[i].detour, __ATOMIC_ACQUIRE);
-    return 0;
+    int i = hook_find(addr);
+    return i < 0 ? 0 : __atomic_load_n(&hooks[i].detour, __ATOMIC_ACQUIRE);
 }
 
 static uint32_t fnhook_outer(uint32_t addr) {
-    int n = __atomic_load_n(&nhooks, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++)
-        if (hooks[i].addr == addr) return __atomic_load_n(&hooks[i].outer, __ATOMIC_ACQUIRE);
-    return 0;
+    int i = hook_find(addr);
+    return i < 0 ? 0 : __atomic_load_n(&hooks[i].outer, __ATOMIC_ACQUIRE);
 }
 
 // Interpreted code calling or jumping to addr, a hooked entry inside interpreted code (interp.c): the call must go
@@ -369,9 +395,7 @@ bool fnhook_add_trampoline(uint32_t at, uint32_t addr, bool original) {
 bool fnhook_room(uint32_t addr, bool tramp) {
     bool ok = true;
     pthread_mutex_lock(&hook_lock);
-    int i = 0;
-    while (i < nhooks && hooks[i].addr != addr) i++;
-    if (i == nhooks && nhooks == MAX_HOOKS) ok = false;
+    if (hook_find(addr) < 0 && nhooks == MAX_HOOKS) ok = false;
     if (tramp && ntramps == MAX_HOOKS) ok = false;
     pthread_mutex_unlock(&hook_lock);
     pthread_mutex_lock(&kept_lock);
