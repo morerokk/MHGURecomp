@@ -162,6 +162,9 @@ _Static_assert(ADDR_INDEX == 1 << 12, "addr_hash keeps 12 bits");
 // (dispatch_interpret: no hook slot after all) leaves its slot, which then names an index past n_interp_fns or another
 // function's address: a lookup passes over it.
 static uint16_t interp_fn_index[ADDR_INDEX];  // interp_fns index + 1 (0: empty)
+// (at most half full, so a probe always meets an empty slot: the taken-back slots are a few at most, as one is left
+// only when the hook table filled up in the meantime, and after that only functions with a hook already get added)
+_Static_assert(ADDR_INDEX >= 2 * MAX_INTERP_FNS, "interp_fn_index at most half full");
 static bool interpreted(uint32_t addr) {
     int n = __atomic_load_n(&n_interp_fns, __ATOMIC_ACQUIRE);
     for (unsigned h = addr_hash(addr);; h = (h + 1) & (ADDR_INDEX - 1)) {
