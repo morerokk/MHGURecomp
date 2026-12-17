@@ -1079,6 +1079,23 @@ its position and heading), rates.py, seq_cjact.sh (SAVES=saves_glav). MHGU_ATKST
 Not checked: the real counter against a monster's hit after this (plact only), a reporter's own setup; quest 605's
 monster is too large to show the miss (its head sits behind a hunter 300 cm away), so the evidence is the geometry.
 
+Great Sword charged slashes (2026-12-17, runtime/hle/atkstep.c, issue #23, 0.22.2 report with screenshots: "at 240 fps
+the Great Sword loses its damage hitbox above the head when performing charged slashes", fine at 30 and 60). The
+charged slash (0010:027 after the charge 0010:019 or the draw charge 026) makes its attack (+0x38 00010041 at full
+charge, 00010030 from the draw) as its motion begins, with delay 38 and window 10. That put it under the start rule
+(whole steps at speed 1: nothing changed) and not under the 12-06 pose rule, which only took attacks made along the
+way. Both rates first test it at motion frame 34, but the shapes come from the update before: pose 32 at 30 fps (blade
+at 128 degrees, tip 324 up and 134 behind the hunter), 33.75 at 240 (112 degrees, tip 74 behind), so 240 fps never
+tested the start of the arc over and behind the head. Same for every attack made as its motion begins with a delay
+(the wide slash, delay 54: 30 fps tested poses 46-62, 240 fps 47.75-63.75). Fix: such an attack whose delay is over one
+step has its first and last tests put on the 30 fps game's (whole steps from the update that makes it), each
+(2 - step) x speed sooner. Checked (rig C:\MHGURecompile\scratch-gscharge: run.sh <tag> with BIN, MODS, EXTRA env;
+go2.sh to area 1 of quest 404 with the dummy; charge.sh <tag> <fps> <out>; blade.py <seg> [+38]: each test's blade in
+the hunter's frame; testsave/gs/save_a, Alchemy): charged slash poses 32-42 at 30, 60 and 240 fps, tip within a unit;
+wide slash 46-62 at 30 and 46.03-62.05 at 240. Attacks with no delay or one step of it (Critical Juncture's counter)
+keep the start rule; attacks made along the way keep the 12-06 rule. Not checked: real hits on a monster above the
+hunter (the dummy stands in front; MHGU_PLCOLL=2 drops hits so whole windows are traced), other weapons' moves.
+
 Body pushes between hunters and monsters (2026-12-13, runtime/hle/pushstep.c, issue #23: "attacks from many monsters
 displace the hunter a considerable distance", and rolling into a monster changes where the roll ends; GIFs on yuzu at
 60 fps and 0.21.2 at 120 fps, Boltreaver Astalos, move 7:160). The body-push pass 0x37c518 runs once an update: 0x37c540
