@@ -136,6 +136,7 @@ extern PFN_vkInvalidateMappedMemoryRanges vkInvalidateMappedMemoryRanges;
 extern PFN_vkMapMemory vkMapMemory;
 extern PFN_vkQueuePresentKHR vkQueuePresentKHR;
 extern PFN_vkQueueSubmit vkQueueSubmit;
+extern PFN_vkQueueWaitIdle vkQueueWaitIdle;
 extern PFN_vkResetDescriptorPool vkResetDescriptorPool;
 extern PFN_vkResetFences vkResetFences;
 extern PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT;
