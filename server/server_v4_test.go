@@ -298,6 +298,42 @@ func TestSessionCodes(t *testing.T) {
 	}
 }
 
+// A hub's session id, BSSID and code are in every listing: a copy of them from another address must not take the
+// code over, and an UPDATE must not turn a listing into another network (to keep the code from its real host).
+func TestCodeTakeover(t *testing.T) {
+	s := start(t, nil)
+	real, id, _ := hostAs(t, s, 4, [16]byte{}, infoWith(1), "TTTT2222")
+	if id == 0 {
+		t.Fatal("refused")
+	}
+	other, err := net.DialTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}, s.Addr())
+	if err != nil {
+		t.Skip("no second loopback address:", err)
+	}
+	defer other.Close()
+	other.SetDeadline(time.Now().Add(5 * time.Second))
+	send(t, other, tHost, header4(4, [16]byte{}), infoWith(1), []byte("TTTT2222"))
+	if typ, p, _ := readFrame(other, 1<<20); typ != tError || binary.LittleEndian.Uint32(p) != errCodeTaken {
+		t.Fatalf("a copy from another address took the code: frame %d", typ)
+	}
+	if closedByServer(real) {
+		t.Fatal("the real host's listing was closed")
+	}
+	// an UPDATE to another network ends the listing (and frees the code); one of the same network does not
+	real.SetDeadline(time.Now().Add(5 * time.Second))
+	same := infoWith(1)
+	same[niNodeCount] = 2
+	send(t, real, tUpdate, same)
+	if closedByServer(real) {
+		t.Fatal("an UPDATE of the same network closed the listing")
+	}
+	real.SetDeadline(time.Now().Add(5 * time.Second))
+	send(t, real, tUpdate, infoWith(9))
+	if !closedByServer(real) {
+		t.Fatal("an UPDATE to another network was taken")
+	}
+}
+
 // FIND and JOIN with a code: any room; without the code a room must match; protocol 3 can't FIND.
 func TestFindAndInvite(t *testing.T) {
 	s := start(t, nil)

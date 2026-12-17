@@ -846,8 +846,10 @@ func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, in
 	}
 	var stale *net.TCPConn // the same hub's listing it left: its host's connection here, to close
 	if hasCode {
+		// (only from the same address: a hub's session id, BSSID and code are in every listing, so anyone could
+		// copy them and take the code over. A host whose address changed gets errCodeTaken and picks a new code.)
 		if o := s.codes[h.code]; o != nil {
-			if !sameHub(o.info[:], h.info[:]) {
+			if o.ip != ip || !sameHub(o.info[:], h.info[:]) {
 				s.mu.Unlock()
 				sendError(c, errCodeTaken)
 				return
@@ -916,7 +918,7 @@ func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, in
 		}
 		switch t {
 		case tUpdate:
-			if !infoOK(p) {
+			if !infoOK(p) || !sameHub(h.info[:], p) { // (another network: a new HOST, never an update of this one)
 				return
 			}
 			s.mu.Lock()

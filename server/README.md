@@ -146,7 +146,9 @@ A game asking under 4 also gets:
 - **Session codes**: a protocol 4 host may send its hub's code (8 characters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`)
   after the NetworkInfo. The host picks it for its network and keeps it when it lists again, so a code someone
   shared keeps working. A code held by another hub is refused (error 6, the host picks another); the same hub
-  (session id and BSSID) listing again takes it back from its old listing.
+  (session id and BSSID) listing again from the same address takes it back from its old listing; from another
+  address it is refused too (a hub's session id, BSSID and code are in every listing). An UPDATE must keep the
+  session id and BSSID: one that changes them ends the listing.
 - **FIND** (request 7): header + code. The hub holding that code, whatever its room, as a HUBS4 of 0 or 1 hubs.
 - **JOIN with a code**: the hub id followed by its code. With the right code the matchmaking key doesn't have to
   match: a code is an invitation.
