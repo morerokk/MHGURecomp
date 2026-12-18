@@ -1255,6 +1255,26 @@ the poke (the Lance's key function 0x137731c). With the plugin 6 of 6, without 0
 input of two or more doesn't repeat until it goes up: 0 of 6. Not fixed, the original game's: with R held, A a whole
 update before X sets X's tap bit with X+A and pokes, with or without the plugin. That save copy's Lance starts no charge
 from R+X+A or guard + X+A even without mods (its style not checked), so the charge itself wasn't seen.
+R+X and R+A at high frame rates (2026-12-18, issue #557, 0.22.2, 120 fps, no mods, Lenient): the Charge Blade's R+X,
+sword to axe, often gave a guard; R+A and axe R+X fine. The guard (and every other R-hold: f_47e774's timer, the weapon
+mappers' "R held + X new" = R+X) reads R in the held word, so it starts in the update R goes down; the window doesn't
+cover it. Measured (scratch-i557: Guild Charge Blade from testsave/ninja/save_guild, quest 101, R / X tapped 80 ms from
+the control file, MHGU_LOG_MOVES, three tries each): 240 fps, R 8, 17, 25 or 33 ms before X gave the guard, then the
+guard's morph 0010:011 (R and X in one update gives the Morph Slash 0010:006), X 8 or 17 ms before R a guard with no
+morph at all; 30 fps, R one update (33 ms) before X the guard morph, X one or two updates before R the Morph Slash. The
+second was the 11-08 fix: its wait for A kept R's press from the window while R was already held. Fix (combowin_pad,
+tools/gen.py PATCH at 0x4a7b68, where f_4a79cc has copied cur / prev / trig into the player; Lenient, local player,
+step < 2.0): a new R / ZR (and the split WeaponR bit) is held back from all three words for one 30 fps update at most,
+X or A pressed meanwhile with it; shown when X and A are both held, a held-back button goes up (a tap: shown for that
+update), another button goes down, or the time is up; a running window is stopped meanwhile. The wait for a third
+button in combowin_begin now applies only to X+A. Measured the same way: 240 fps, all of R 0-33 ms before X and X 8-33
+ms before R gave the Morph Slash (27 of 27); a lone R (held 1 s, or a 20 ms tap) the guard, R held then X 0.5 s later
+the guard morph, R+A either order the phial load 0010:036, axe R+X back to sword; 30 fps unchanged (layer off). Rolled
+R/X/A at 240 fps, 8 ms apart, every order and together: R+X+A resolved every time (MHGU_LOG_COMBOWIN=1 logs held-back
+R and each input resolved); X first then R+A one update later also sets R's and A's tap bits, as the game does for that
+timing (at 30 fps those come in one update). Cost: a lone R comes 33 ms late (guard, HBG aim, R dash), within what the
+Switch's update gave. Not checked: a Lance charge seen in game (save edits and the `weapon` command left the hunter on
+the Charge Blade), ZR as the R role (second Control Type), Better Inputs, online, a physical controller.
 
 Mashing out of a stun and the frame rate (2026-10-30): fixed. Reported: at high frame rates mashing buttons and
 turning the stick ends a stun far sooner than at 30 fps. The stun (dizzy) is act 0x40:026 (update 0x4bcfd0, motion

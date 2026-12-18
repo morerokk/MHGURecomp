@@ -90,6 +90,9 @@ PATCHES = {
     # (`mov r6, r4` at the start, `ldrh r1, [sb]` where all its paths have met)
     ('main', 0x47ca38): (0xE1A06004, '{ extern void combowin_begin(uint32_t); c->r[6] = c->r[4]; combowin_begin(c->r[4]); }'),
     ('main', 0x47cc58): (0xE1D910B0, '{ extern void combowin_end(uint32_t); combowin_end(c->r[4]); c->r[1] = LD16(c->r[9]); }'),
+    # ... and R held back for X or A to join it (#557): the hunter's update has just copied the gameplay word's held,
+    # held-before and new-press words into the player (`strh r7, [r6]`, the last of them, before f_47e774 reads R)
+    ('main', 0x4a7b68): (0xE1C670B0, '{ extern void combowin_pad(uint32_t); ST16(c->r[6], (uint16_t)c->r[7]); combowin_pad(c->r[4]); }'),
     # ... the press that opens the window is kept in 12 bits (`and r0, r1, r0, lsl #13`: bits 13..24 of +0x1444): the
     # Game actions' virtual WeaponR bit (0x8000, runtime/hle/input_view.c) is kept as the real R-role bit instead
     ('main', 0x47d574): (0xE0010680, '{ extern uint32_t input_view_window_press(uint32_t); c->r[0] = c->r[1] & (input_view_window_press(c->r[0]) << 13); }'),
