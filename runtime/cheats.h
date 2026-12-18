@@ -18,6 +18,8 @@ bool cheats_on(int i);
 bool cheats_set(const bool *on, int n, char *err, size_t errsz);
 bool cheats_add(const char *text, char *err, size_t errsz);
 void cheats_rescan(void);  // the cheats folder read again: new, changed and removed cheat files (the menu, as it opens)
+// The cheats running now (names, and whether each is a master code), up to max of them; returns how many run (any thread)
+int cheats_running(char (*names)[96], bool *master, int max);
 #ifdef __cplusplus
 }
 #endif

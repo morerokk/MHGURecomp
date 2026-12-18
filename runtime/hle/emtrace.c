@@ -166,6 +166,15 @@ static void frame(Cpu *c) {
         uint32_t pl = sp && slot < 4 ? LD32(sp + 0x1c + 4 * slot) : 0;
         if (pl && art)
             for (uint32_t n = 0; n < 3; n++) ST16(pl + 0x2758 + 2 * n, LD16(pl + 0x275e + 2 * n));
+        // (our hunter's area: each change, and its position twice a second, "[ez]")
+        static int zone_last = -1;
+        static uint64_t zone_ns;
+        if (pl && ((int)LD8(pl + 0x1054) != zone_last || now - zone_ns >= 500000000ull)) {
+            if ((int)LD8(pl + 0x1054) != zone_last) LOG("[ez] hunter area %d -> %u\n", zone_last, LD8(pl + 0x1054));
+            zone_last = LD8(pl + 0x1054), zone_ns = now;
+            LOG("[ez] hunter in %u at %.1f %.1f %.1f act %04x:%u step %.3f\n", LD8(pl + 0x1054), (double)LDF(pl + 0x40),
+                (double)LDF(pl + 0x44), (double)LDF(pl + 0x48), LD16(pl + 0x2506), LD16(pl + 0x250a), (double)step);
+        }
         if (pl && g_art_req >= 0 && g_art_req < 3) {
             ST32(pl + 0x143c, LD32(pl + 0x143c) | 1u << g_art_req);
             LOG("[cj] art %d asked for (gauge %u/%u)\n", g_art_req, LD16(pl + 0x2758 + 2 * g_art_req), LD16(pl + 0x275e + 2 * g_art_req));
@@ -202,7 +211,11 @@ static void frame(Cpu *c) {
                 (unsigned long long)(now / 1000000), en, LD16(info + 0x1b6), LD32(en + 0xb5f0), LD32(en + EN_ACTION), LDF(info + 0x40), LDF(info + 0x44),
                 LDF(info + 0x48), LDF(info + 0x10), LDF(info + 0x14), LDF(info + 0x18), step);
         }
-    static bool pos_log, pos_read;  // MHGU_EMTRACE_POS=1: 10 times a second, each large monster and the hunter
+    // MHGU_EMTRACE_POS=1: 10 times a second, each large monster and the hunter. "at" / "t": the monster's target point
+    // (status +0x1d0 / +0x1d8) and target kind (+0x230 / +0x232 / +0x234: 1 a hunter, 2 a Palico, 5 a patrol or area
+    // change route point (an area's exit among them), 7 meat bait); "fl" ... "c": the stall timers' flags (+0x1408) and
+    // fields (+0x140c, +0x1414, +0x1418, +0x141c, runtime/hle/emstall.c)
+    static bool pos_log, pos_read;
     static uint64_t pos_last;
     if (!pos_read) pos_read = true, pos_log = getenv("MHGU_EMTRACE_POS") != NULL;
     if (pos_log && now - pos_last >= 100000000ull) {
@@ -212,10 +225,12 @@ static void frame(Cpu *c) {
             uint32_t en = LD32(sen + 0x1c + 4u * (uint32_t)k);
             if (!en || !large(en)) continue;
             uint32_t info = LD32(en + EN_INFO);
-            LOG("[emp] %llu %08x z %u act %08x pos %.0f %.0f yaw %d hunter %.0f %.0f hz %u at %.0f %.0f t %u/%u/%u mask %02x step %.3f\n",
+            LOG("[emp] %llu %08x z %u act %08x pos %.0f %.0f yaw %d hunter %.0f %.0f hz %u at %.0f %.0f t %u/%u/%u mask %02x step %.3f"
+                " fl %x mv %.2f stall %.0f %.0f c %.1f\n",
                 (unsigned long long)(now / 1000000), en, LD8(en + 0x1054), LD32(en + EN_ACTION), LDF(info + 0x40), LDF(info + 0x48),
                 (int)LD32(info + 0x54), LDF(p + 0x40), LDF(p + 0x48), LD8(p + 0x1054), LDF(info + 0x1d0), LDF(info + 0x1d8),
-                LD8(info + 0x230), LD8(info + 0x232), LD8(info + 0x234), LD8(info + 0x24d), LDF(en + 0x1c));
+                LD8(info + 0x230), LD8(info + 0x232), LD8(info + 0x234), LD8(info + 0x24d), LDF(en + 0x1c),
+                LD32(en + 0x1408), LDF(en + 0x140c), LDF(en + 0x1414), LDF(en + 0x1418), LDF(en + 0x141c));
         }
     }
     for (int k = 0; k < MAX_EN; k++) {
@@ -235,6 +250,26 @@ static void frame(Cpu *c) {
                 g_seen[s].act, act, (double)(now - g_seen[s].start_ns) / 1e6, g_seen[s].updates, step, g_seen[s].rise,
                 g_seen[s].dist);
             restart = true;
+        }
+        // (debug) MHGU_EMDUMP=1: 10 s after the first large monster shows up, its object (0xd000 bytes) and status block
+        // (0x6000) to <MHGU_HOME>/emdump_obj.bin and emdump_st.bin, once: two runs' dumps diffed find a field
+        static int dump_on = -1;
+        static uint64_t dump_first;
+        if (dump_on < 0) dump_on = getenv("MHGU_EMDUMP") != NULL;
+        if (dump_on && dump_first != ~0ull) {
+            if (!dump_first) dump_first = now;
+            else if (now - dump_first > 10000000000ull) {
+                dump_first = ~0ull;
+                const char *home = getenv("MHGU_HOME");
+                char path[512];
+                snprintf(path, sizeof path, "%s/emdump_obj.bin", home ? home : ".");
+                FILE *f = fopen(path, "wb");
+                if (f) fwrite(G2H(en), 1, 0xd000, f), fclose(f);
+                snprintf(path, sizeof path, "%s/emdump_st.bin", home ? home : ".");
+                f = fopen(path, "wb");
+                if (f) fwrite(G2H(info), 1, 0x6000, f), fclose(f);
+                LOG("[em] dumped %08x (status %08x)\n", en, info);
+            }
         }
         if (restart) {
             g_seen[s].act = act, g_seen[s].start_ns = now, g_seen[s].updates = 0;
@@ -257,11 +292,12 @@ static void frame(Cpu *c) {
             // (and our hunter's position, x z: for how an action aims at the hunter)
             uint32_t gc = LD32(0x1a8ca48u), sp = LD32(0x1a85b58u), slot = gc ? LD32(gc + 0x30) : 4;
             uint32_t pl = sp && slot < 4 ? LD32(sp + 0x1c + 4 * slot) : 0;
-            // (then the ground height under it, status +0x5b4; the action's sub-state +0x1a1; vertical speed +0x14)
-            LOG("[em] %08x %.1f ms act %08x pos %.1f %.1f %.1f yaw %d spd %.3f step %.3f pl %.1f %.1f gnd %.1f sub %u vy %.2f\n", en,
+            // (then the ground height under it, status +0x5b4; the action's sub-state +0x1a1; vertical speed +0x14; our hunter's
+            // action and height)
+            LOG("[em] %08x %.1f ms act %08x pos %.1f %.1f %.1f yaw %d spd %.3f step %.3f pl %.1f %.1f gnd %.1f sub %u vy %.2f pa %04x:%u py %.1f\n", en,
                 (double)(now - g_seen[s].start_ns) / 1e6, act, x, y, z, (int)(LD32(info + 0x54) & 0xffff), LDF(info + 0x398), step,
                 pl ? (double)LDF(pl + 0x40) : 0.0, pl ? (double)LDF(pl + 0x48) : 0.0, (double)LDF(info + 0x5b4), LD8(info + 0x1a1),
-                (double)LDF(info + 0x14));
+                (double)LDF(info + 0x14), pl ? LD16(pl + 0x2506) : 0u, pl ? LD16(pl + 0x250a) : 0u, pl ? (double)LDF(pl + 0x44) : 0.0);
         }
     }
     if (__atomic_load_n(&g_sweep, __ATOMIC_ACQUIRE) && !g_req) {

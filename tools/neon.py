@@ -61,8 +61,8 @@ class Neon:
             return self.aes(w)
         if bits(w, 20, 2) == 3 and not Ubit and bit(w, 4) == 0:
             return self.vext(w)
-        if Ubit and bits(w, 20, 2) == 3 and bits(w, 10, 2) != 3 and bit(w, 4) == 0 and bits(w, 8, 4) <= 0xB:
-            return self.two_misc(w)
+        if Ubit and bits(w, 20, 2) == 3 and bit(w, 11) == 0 and bit(w, 4) == 0:  # (bits 11:8 10xx: VTBL / VTBX)
+            return self.two_misc(w, pc)
         if Ubit and bits(w, 20, 2) == 3 and bits(w, 10, 2) == 2:
             return self.vtbl(w)
         if Ubit and bits(w, 20, 2) == 3 and bits(w, 7, 5) == 0b11000:
@@ -424,13 +424,17 @@ class Neon:
         out += [f'{lane(d, i, size)} = t;' for i in range(cnt)]
         return '{ ' + ' '.join(out) + ' }'
 
-    def two_misc(self, w):
+    def two_misc(self, w, pc):
+        """The common forms inline; the rest of the group calls runtime/neon.c (the interpreter's own)."""
         size = 8 << bits(w, 18, 2)
         A, B = bits(w, 16, 2), bits(w, 6, 5)
         Q = bit(w, 6)
         d, m = reg(bits(w, 12, 4), bit(w, 22)), reg(bits(w, 0, 4), bit(w, 5))
         op = B >> 1  # bits 10:7
+        op3 = op & 7  # (A = 1: bit 10 is F, float lanes)
         nd = 2 if Q else 1
+        if size == 64:
+            raise U()(f'neon 2misc {w:08x}')
         if A == 0 and op == 0b1010 and size == 8:  # VCNT
             return self.map_lanes(d, m, Q, 8, lambda a, ut: f'({ut})__builtin_popcount({a})')
         if A == 0 and op == 0b1011:  # VMVN
@@ -444,13 +448,13 @@ class Neon:
             out = [f'{LANE_T[size][0]} t{i} = {src[(i // per) * per + (per - 1 - i % per)]};' for i in range(cnt)]
             out += [f'{lane(d, i, size)} = t{i};' for i in range(cnt)]
             return '{ ' + ' '.join(out) + ' }'
-        if A == 1 and op in (0b0110, 0b0111) and size == 32 and bit(w, 10):  # VABS / VNEG float
-            if op == 0b0110:
+        if A == 1 and op3 in (0b110, 0b111) and size == 32 and bit(w, 10):  # VABS / VNEG float
+            if op3 == 0b110:
                 return self.map_lanes(d, m, Q, 32, lambda a, ut: f'{a} & 0x7FFFFFFFu')
             return self.map_lanes(d, m, Q, 32, lambda a, ut: f'{a} ^ 0x80000000u')
-        if A == 1 and op in (0b0110, 0b0111) and not bit(w, 10):  # VABS / VNEG integer
+        if A == 1 and op3 in (0b110, 0b111) and not bit(w, 10):  # VABS / VNEG integer
             st = LANE_T[size][1]
-            if op == 0b0110:
+            if op3 == 0b110:
                 return self.map_lanes(d, m, Q, size, lambda a, ut: f'({ut})(({st}){a} < 0 ? -({st}){a} : ({st}){a})')
             return self.map_lanes(d, m, Q, size, lambda a, ut: f'({ut})(-({st}){a})')
         if A == 3 and bits(w, 9, 2) == 3 and size == 32:  # VCVT float <-> integer
@@ -475,20 +479,23 @@ class Neon:
             if not bit(w, 8):
                 raise U()('vrecpe int')
             return self.map_lanes(d, m, Q, 32, lambda a, ut: f'f2u({fn}(u2f({a})))')
-        if A == 1 and op in (0, 1, 2, 3, 4) and bit(w, 10) and size == 32:  # VCGT / VCGE / VCEQ / VCLE / VCLT #0 (float)
-            cmp = ['>', '>=', '==', '<=', '<'][op]
+        if A == 1 and op3 <= 4 and bit(w, 10) and size == 32:  # VCGT / VCGE / VCEQ / VCLE / VCLT #0 (float)
+            cmp = ['>', '>=', '==', '<=', '<'][op3]
             return self.map_lanes(d, m, Q, 32, lambda a, ut: f'(nftz(u2f({a})) {cmp} 0.0f) ? 0xFFFFFFFFu : 0u')
-        if A == 1 and op in (0, 1, 2, 3, 4) and not bit(w, 10):  # ... #0 (integer)
-            cmp = ['>', '>=', '==', '<=', '<'][op]
+        if A == 1 and op3 <= 4 and not bit(w, 10):  # ... #0 (integer)
+            cmp = ['>', '>=', '==', '<=', '<'][op3]
             st = LANE_T[size][1]
             return self.map_lanes(d, m, Q, size, lambda a, ut: f'(({st}){a} {cmp} 0) ? ({ut})~0u : 0')
         if A == 2 and op in (0b0010, 0b0011):  # VUZP (op 0010) / VZIP (op 0011)
             return self.vuzp_zip(d, m, Q, size, op == 0b0011)
-        if A == 2 and op in (0b0100, 0b0101) and not bit(w, 6):  # VMOVN
+        if A == 2 and op == 0b0100 and not Q:  # VMOVN (op 0101: VQMOVN, saturating)
             return self.vmovn(d, m, size)
         if A == 2 and op == 0b0001:  # VTRN
             return self.vtrn(d, m, Q, size)
-        raise U()(f'neon 2misc {w:08x}')
+        if (A == 1 and op3 == 0b101) or (A == 2 and op == 0b0111) or (A == 3 and op in (0b1000, 0b1001)):
+            raise U()(f'neon 2misc {w:08x}')  # (SHA1H / SHA1SU1 / SHA256SU0, VRECPE / VRSQRTE on integers)
+        # VPADDL / VPADAL / VCLS / VCLZ / VQABS / VQNEG / VSWP / VQMOVN / VQMOVUN / VSHLL / VCVT f16 / VRINT* / VCVT{A,N,P,M}
+        return f'if (!neon_2misc(c, 0x{w:08x}u)) rt_udf(c, 0x{pc:x}u);'
 
     def map_lanes(self, d, m, Q, size, f):
         ut = LANE_T[size][0]

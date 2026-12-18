@@ -132,6 +132,7 @@ PFN_vkInvalidateMappedMemoryRanges vkInvalidateMappedMemoryRanges;
 PFN_vkMapMemory vkMapMemory;
 PFN_vkQueuePresentKHR vkQueuePresentKHR;
 PFN_vkQueueSubmit vkQueueSubmit;
+PFN_vkQueueWaitIdle vkQueueWaitIdle;
 PFN_vkResetDescriptorPool vkResetDescriptorPool;
 PFN_vkResetFences vkResetFences;
 PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT;
@@ -280,6 +281,7 @@ static void resolve_all(VkInstance instance, VkDevice device) {
     R(vkMapMemory);
     R(vkQueuePresentKHR);
     R(vkQueueSubmit);
+    R(vkQueueWaitIdle);
     R(vkResetDescriptorPool);
     R(vkResetFences);
     R(vkSetDebugUtilsObjectNameEXT);

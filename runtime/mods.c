@@ -37,6 +37,14 @@ static void list_mods(void) {
     if (!stat(path, &st)) LOG("[mods] %d mod(s) loading, in the order of %s\n", g_nmods, path);
 }
 
+// The mods this game runs (on in the Mods tab when it started), in load order; any thread once the game runs (the
+// list is made at start and never changes: a change in the Mods tab waits for a restart).
+int mods_loaded(const char **out, int max) {
+    int n = __atomic_load_n(&g_nmods, __ATOMIC_ACQUIRE), k = 0;
+    for (int i = 0; i < n && k < max; i++) out[k++] = g_names[i];
+    return n < 0 ? 0 : n;
+}
+
 int mods_romfs_layers(const char **out, int max) {
     list_mods();
     int k = 0;

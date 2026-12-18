@@ -770,6 +770,24 @@ void cheats_rescan(void) {
     pthread_mutex_unlock(&cheats_mu);
 }
 
+// The cheats running now (master codes too, which always run), in list order, for the mod list other players see
+// (runtime/net/modlist.c): their names into names, and whether each is a master code. Any thread (a rescan waits).
+// Returns how many there are, which may be more than max (only max are given).
+int cheats_running(char (*names)[96], bool *master, int max) {
+    pthread_mutex_lock(&cheats_mu);
+    int total = 0, n = count();
+    for (int i = 0; i < n; i++) {
+        if (!cheats_on(i)) continue;
+        if (total < max) {
+            snprintf(names[total], 96, "%s", cheats[i]->name);
+            master[total] = cheats[i]->master;
+        }
+        total++;
+    }
+    pthread_mutex_unlock(&cheats_mu);
+    return total;
+}
+
 void cheats_frame(void) {
     static uint64_t last;
     if (!count() || g_present_count == last) return;

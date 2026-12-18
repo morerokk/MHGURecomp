@@ -739,8 +739,10 @@ static void dec_get_output_buffer(Cpu *c) {
     RET(0);
 }
 static void dec_get_output_buffer_md(Cpu *c) {
+    Decoder *d = self_state(c);
+    uint32_t md_arg = ARG(3);
     dec_get_output_buffer(c);
-    if (ARG(3)) dec_output_format(self_state(c), md(ARG(3)));
+    if (md_arg) dec_output_format(d, md(md_arg));
 }
 
 static void dec_get_output_buffer_size(Cpu *c) {  // slot 14 (int *size, int *count)
@@ -765,7 +767,8 @@ static void dec_release_output(Cpu *c) {  // slot 15 (int)
 static void dec_last_error(Cpu *c) { RET(0); }  // slot 16
 
 static void dec_dtor(Cpu *c) {  // slots 0 / 1
-    uint32_t h = LD32(ARG(0) + 4);
+    uint32_t self = ARG(0);
+    uint32_t h = LD32(self + 4);
     Decoder *d = handle_get_ptr(h);
     if (!d) return;
     dec_stop(c);
@@ -780,7 +783,8 @@ static void dec_dtor(Cpu *c) {  // slots 0 / 1
     pthread_mutex_destroy(&d->lock);
     free(d);
     handle_free(h);
-    ST32(ARG(0) + 4, 0);
+    ST32(self + 4, 0);
+    RET(self);
 }
 
 // Decoder(DecoderType, DecoderOutputFormat, DecoderMode)

@@ -406,6 +406,13 @@ public class ImportActivity extends Activity {
         return n.length() > 100 ? n.substring(0, 100).trim() : n;
     }
 
+    // A mod's folder name: never empty (a zip whose folder is named "___" or "..." would otherwise be the mods folder
+    // itself, replaced as a whole without the Replace? question).
+    private static String modName(String n) {
+        String s = safeName(n);
+        return s.isEmpty() ? "mod" : s;
+    }
+
     static List<Group> plan(List<String> files, String source) {
         Set<String> tops = new LinkedHashSet<>();
         boolean rootFiles = false;
@@ -584,7 +591,7 @@ public class ImportActivity extends Activity {
             if (!fix) { g.fix = ""; g.root = g.orig; }
         }
         StringBuilder have = new StringBuilder();
-        for (Group g : groups) if (new File(dest, safeName(g.name)).exists()) have.append(have.length() > 0 ? ", " : "").append(safeName(g.name));
+        for (Group g : groups) if (new File(dest, modName(g.name)).exists()) have.append(have.length() > 0 ? ", " : "").append(modName(g.name));
         if (have.length() == 0) { installMods(groups); return; }
         dialog().setTitle(title()).setMessage(have + " is already in the mods folder. Replace it? (Its settings files go too.)")
             .setPositiveButton("Replace", new DialogInterface.OnClickListener() {
@@ -628,7 +635,7 @@ public class ImportActivity extends Activity {
                                 for (Group g : groups) {
                                     String t = target(g, path);
                                     if (t == null) continue;
-                                    copy(z, new File(new File(part, safeName(g.name)), t), buf);
+                                    copy(z, new File(new File(part, modName(g.name)), t), buf);
                                     if (++n % 50 == 0) show("Copying: " + n + " of " + total + " files");
                                     break;
                                 }
@@ -641,7 +648,7 @@ public class ImportActivity extends Activity {
                                 String t = target(g, path);
                                 if (t == null) continue;
                                 try (InputStream in = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(modSource, modDocs.get(path)))) {
-                                    copy(in, new File(new File(part, safeName(g.name)), t), buf);
+                                    copy(in, new File(new File(part, modName(g.name)), t), buf);
                                 }
                                 if (++n % 50 == 0) show("Copying: " + n + " of " + total + " files");
                                 break;
@@ -649,7 +656,7 @@ public class ImportActivity extends Activity {
                         }
                     }
                     for (Group g : groups) {
-                        File from = new File(part, safeName(g.name)), to = new File(mods, safeName(g.name));
+                        File from = new File(part, modName(g.name)), to = new File(mods, modName(g.name));
                         if (!from.isDirectory()) continue;
                         delete(to);
                         if (!from.renameTo(to)) throw new IOException("can't move the mod into " + mods);

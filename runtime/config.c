@@ -463,7 +463,10 @@ static const char DEFAULT_INI[] =
     "; Default: 60\n"
     "FPS = 60\n"
     "\n"
-    "; VSync\n"
+    "; Off: least delay, but the picture can tear. For FPS above your refresh rate.\n"
+    "; On (Low latency): no tearing; may stutter when FPS equals your refresh rate.\n"
+    "; Smooth: steadiest when FPS equals your refresh rate; one frame more delay.\n"
+    "; Default: On (Low latency)\n"
     "VSync = On\n"
     "\n"
     "; Translate all of the game's shaders in the background at startup, so fewer things are drawn black the first time\n"
@@ -1275,6 +1278,7 @@ static bool parse_aspect(const char *v, float *out) {
 #define ERR_VIEW "FOV must be 0.5-2.0 and mouse sensitivity 0.1-10."
 #define ERR_MISC "Invalid frame cap, anti-aliasing, controller, HUD or volume setting."
 #define ERR_TOGGLE "Invalid On/Off value."
+#define ERR_VSYNC "VSync must be Off, On or Smooth."
 #define ERR_FSR "Invalid FSR quality, sharpness or reactive mask."
 #define ERR_UPSCALER "Invalid upscaler method."
 #define ERR_NET "Invalid port or Join address list (no newlines, ';' or '#')."
@@ -1352,7 +1356,8 @@ const ConfigSetting g_settings[] = {
     {"Performance", "ShowBattery", SET_CHOICE, F(show_battery), 0, 0, 0, "Off,WithFPS,ByItself", NULL, false, ERR_MISC},
     {"Performance", "ShowTemperature", SET_CHOICE, F(show_temperature), 0, 0, 0, "Off,Celsius|C,Fahrenheit|F", NULL, false, ERR_MISC},
     {"Performance", "FPS|FrameRate", SET_INT, F(fps), 0, 30, 240, NULL, NULL, false, ERR_MISC},
-    ON_OFF("Performance", "VSync", vsync, false),
+    {"Performance", "VSync", SET_CHOICE, F(vsync), 0, 0, 0, "Off|0|false|no,On|lowlatency|1|true|yes,Smooth|fifo|2", NULL, false,
+     ERR_VSYNC},
     ON_OFF("Performance", "ShaderPrewarm", shader_prewarm, true),
     ON_OFF("Performance", "LoadingIndicator", loading_indicator, true),  // (ini only: not in the settings menu)
     ON_OFF("Performance", "JIT", jit, true),
@@ -2092,7 +2097,7 @@ void config_load(void) {
     LOG("[config] %s: %s %dx%d, 3D %dx%d (shape %.3f, FOV x%.2f, HUD %.3f wide), %d fps, vsync %s, MSAA %dx, FXAA %s, AF %dx, "
         "face buttons by %s, controller %s in the background\n", path, modes[g_config.display_mode], g_config.width,
         g_config.height, g_config.render_w, g_config.render_h, g_render_aspect, g_fov_scale, g_ui_anchor_aspect,
-        g_config.fps, g_config.vsync ? "on" : "off",
+        g_config.fps, g_config.vsync == VSYNC_SMOOTH ? "smooth" : g_config.vsync ? "low latency" : "off",
         g_config.msaa, g_config.fxaa ? "on" : "off", g_config.aniso, g_config.face_buttons == FACE_LABEL ? "label" : "position",
         g_config.background_input ? "on" : "off");
     const HpScale *hp = &g_config.hp;

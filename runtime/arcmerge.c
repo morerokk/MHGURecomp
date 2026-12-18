@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "platform.h"
 #include "rt.h"
 
 #define HEAD 12u
@@ -84,10 +85,13 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     for (const uint8_t *q = p; n--; q++) h = (h ^ *q) * 1099511628211ull;
     return h;
 }
+// (a file's part of a cache key: its path, size, time and change stamp, so an archive a mod's update rewrote is a new
+// one even when the update kept its size and time - a zip's files keep the zip's times)
 static uint64_t fnv_file(uint64_t h, const char *path) {
-    struct stat st;
-    if (stat(path, &st)) return h;
-    long long v[2] = {(long long)st.st_size, (long long)st.st_mtime};
+    uint64_t size;
+    int64_t mtime, change;
+    if (!plat_file_stamp(path, &size, &mtime, &change)) return h;
+    long long v[3] = {(long long)size, (long long)mtime, (long long)change};
     return fnv(fnv(h, path, strlen(path)), v, sizeof v);
 }
 
@@ -109,7 +113,7 @@ bool arc_partial(const char *orig, const char *mod) {
 // call), 13.4 s for an HD texture mod's 7644 archives, at every start - where gu-native, with no partial archives, takes
 // none. Now:
 // - the answers are kept in cache/arccheck.bin (8-byte magic, then a 64-bit key and a byte each), the key made of both
-//   files' paths, sizes and modification times: a start with the same mods opens none of their archives;
+//   files' paths, sizes, modification times and change stamps: a start with the same mods opens none of their archives;
 // - the game's archives' entry tables are kept in cache/arctables.bin (magic, then records: 64-bit key of the file,
 //   u16 version, u16 count, per entry u32 type, u8 name length, the name): a mod's first start opens only its own files;
 // - a file is read with one fopen and one read of the size the scan found (most tables fit in the first 64 KB).
@@ -130,6 +134,8 @@ static size_t ck_hits, ck_tab_hits, ck_misses;  // (under ck_lock)
 static pthread_mutex_t ck_lock = PTHREAD_MUTEX_INITIALIZER;
 #define CK_FILE "cache/arccheck.bin"
 #define TAB_FILE "cache/arctables.bin"
+#define CK_MAGIC "ARCCHK02"   // (01: keys without the change stamp, not to be used)
+#define TAB_MAGIC "ARCTAB02"
 #define CK_MAX 500000u        // answers kept at most (this start's first, then the older ones)
 #define TAB_MAX (64u << 20)   // bytes of tables kept at most (this start's first)
 
@@ -137,7 +143,7 @@ static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 
 static uint64_t file_key(uint64_t h, const ArcFile *f) {
-    int64_t v[2] = {(int64_t)f->size, f->mtime};
+    int64_t v[3] = {(int64_t)f->size, f->mtime, f->change};
     return fnv(fnv(h, f->path, strlen(f->path) + 1), v, sizeof v);
 }
 static int by_known(const void *a, const void *b) {
@@ -165,7 +171,7 @@ static uint8_t *read_whole(const char *path, size_t *len) {
 void arc_check_load(void) {
     size_t len;
     uint8_t *b = read_whole(CK_FILE, &len);
-    if (b && len >= 8 && !memcmp(b, "ARCCHK01", 8)) {
+    if (b && len >= 8 && !memcmp(b, CK_MAGIC, 8)) {
         size_t n = (len - 8) / 9;
         if ((k_old = malloc((n ? n : 1) * sizeof *k_old))) {
             for (size_t i = 0; i < n; i++) k_old[i].key = rd64(b + 8 + i * 9), k_old[i].partial = b[8 + i * 9 + 8];
@@ -175,7 +181,7 @@ void arc_check_load(void) {
     }
     free(b);
     b = read_whole(TAB_FILE, &len);
-    if (b && len >= 8 && !memcmp(b, "ARCTAB01", 8)) {
+    if (b && len >= 8 && !memcmp(b, TAB_MAGIC, 8)) {
         size_t p = 8, cap = 0;
         while (p + 12 <= len) {  // (up to the first record that doesn't fit: a file cut short)
             uint16_t n = rd16(b + p + 10);
@@ -357,14 +363,14 @@ void arc_check_save(void) {
             size_t p = 0;
             for (size_t i = 0; i < k_nnew; i++) memcpy(buf + p, &k_new[i].key, 8), buf[p + 8] = k_new[i].partial, p += 9;
             for (size_t i = 0; i < n; i++) memcpy(buf + p, &k_old[i].key, 8), buf[p + 8] = k_old[i].partial, p += 9;
-            write_atomic(CK_FILE, "ARCCHK01", 8, buf, p, NULL, 0);
+            write_atomic(CK_FILE, CK_MAGIC, 8, buf, p, NULL, 0);
             free(buf);
         }
     }
     if (t_new_len) {  // (this start's tables first, then the older ones while they fit TAB_MAX)
         size_t old = t_old_len > 8 ? t_old_len - 8 : 0;
         if (t_new_len + old > TAB_MAX) old = 0;
-        write_atomic(TAB_FILE, "ARCTAB01", 8, t_new, t_new_len, old ? t_old + 8 : NULL, old);
+        write_atomic(TAB_FILE, TAB_MAGIC, 8, t_new, t_new_len, old ? t_old + 8 : NULL, old);
     }
     free(k_old), free(k_new), free(t_old), free(t_at), free(t_new);
     k_old = k_new = NULL, t_old = t_new = NULL, t_at = NULL;
@@ -373,15 +379,18 @@ void arc_check_save(void) {
     pthread_mutex_unlock(&ck_lock);
 }
 
+// The cache names' version: earlier ones are not to be reused (none: 0.10.8's merges matched entries by name alone;
+// 2: keys without the change stamp, which gave a mod's update that kept an archive's size and time the old merge).
+#define MERGE_VERSION "3"
 // arc_merge's cache name for orig = prev, from the sizes and times the scan found (fnv_file's key, without its stats):
 // one stat of the merged file instead of five, which on Android's FUSE storage are a round trip each. Its size in
 // *size. False: not merged on an earlier start (arc_merge makes it).
 static uint64_t fnv_known(uint64_t h, const ArcFile *f) {
-    long long v[2] = {(long long)f->size, (long long)f->mtime};  // (fnv_file's layout: the same key)
+    long long v[3] = {(long long)f->size, (long long)f->mtime, (long long)f->change};  // (fnv_file's: the same key)
     return fnv(fnv(h, f->path, strlen(f->path)), v, sizeof v);
 }
 bool arc_merge_cached(const ArcFile *orig, const ArcFile *mod, char *out, size_t outsz, uint64_t *size) {
-    uint64_t h = fnv(14695981039346656037ull, "2", 1);
+    uint64_t h = fnv(14695981039346656037ull, MERGE_VERSION, 1);
     h = fnv_known(fnv_known(fnv_known(h, orig), orig), mod);
     snprintf(out, outsz, "cache/arcmerge/%016llx.arc", (unsigned long long)h);
     struct stat st;
@@ -392,7 +401,7 @@ bool arc_merge_cached(const ArcFile *orig, const ArcFile *mod, char *out, size_t
 
 bool arc_merge(const char *orig, const char *prev, const char *mod, char *out, size_t outsz) {
     uint64_t h = 14695981039346656037ull;
-    h = fnv(h, "2", 1);  // (merge version: 0.10.8's matched entries by name alone, its merges aren't to be reused)
+    h = fnv(h, MERGE_VERSION, 1);
     h = fnv_file(fnv_file(fnv_file(h, orig), prev), mod);
     snprintf(out, outsz, "cache/arcmerge/%016llx.arc", (unsigned long long)h);
     struct stat st;

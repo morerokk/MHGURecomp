@@ -300,7 +300,9 @@ Every setting is also in `mhgurecomp.ini`, with a comment above each one that ex
   `UIBrightness` (nits), `ToneMapper` (Vanilla / None / RenoDRT), `GammaCorrection` (Off / 2.2 / BT.1886),
   `Exposure`, `Highlights`, `Shadows`, `Contrast`, `Saturation`, `HighlightSaturation`, `Flare`, `Bloom`,
   `UnclampedScene`, `HDRFormat` (ini only). Use it with FSR off. Details: [docs/HDR.md](docs/HDR.md)
-- `[Performance]`: `FPS` (30 to 240), `VSync` (On / Off; above your monitor's refresh rate, turn VSync off), `ShaderPrewarm`
+- `[Performance]`: `FPS` (30 to 240), `VSync` (Off / On / Smooth. On, "Low latency" in the settings menu: no tearing and little delay, but with FPS at your
+  monitor's refresh rate it can stutter now and then. Smooth: every frame is shown in turn, the steadiest picture at
+  that FPS, with a frame more delay. Above your monitor's refresh rate, turn VSync off), `ShaderPrewarm`
   (On / Off: translate all of the game's shaders in the background at startup, so fewer things are drawn black the
   first time they appear; the first start takes about 20 s for it, during the logos, and the cache folder needs about
   340 MB). `pipelines.list` next to the exe lists the shader combinations the common areas use; with the prewarm on,
@@ -462,6 +464,10 @@ To install a mod, put the mod folder in `mods\`. Remove the folder to uninstall 
 **Modding resources:**
 - [MHGU-Modding Wiki](https://github.com/RTHKKona/MHGU-Modding/wiki)
 - [Fexty's Forge](https://github.com/Fexty12573/forge)
+
+### For mod authors
+
+Please refer to the [mod guidance document](modmaker-guidance.md) for guidelines on how to develop your mod.
 
 ## Engine modules
 

@@ -1030,6 +1030,11 @@ static int count_files(const char *dir, int depth) {
 }
 int plat_count_files(const char *dir) { return count_files(dir, 0); }
 
+// (st_ctim: set to now by every write, rename or change of the file's times, and by nothing that keeps an old value)
+static int64_t stat_change(const struct stat *st) {
+    return (int64_t)st->st_ctim.tv_sec * 1000000000 + st->st_ctim.tv_nsec;
+}
+
 bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     DIR *dd = fd >= 0 ? fdopendir(fd) : NULL;
@@ -1041,15 +1046,22 @@ bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     while ((e = readdir(dd))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (e->d_type == DT_DIR) {  // (a folder: nothing else wanted of it)
-            fn(e->d_name, PLAT_ENT_DIR, 0, 0, arg);
+            fn(e->d_name, PLAT_ENT_DIR, 0, 0, 0, arg);
             continue;
         }
         struct stat st;  // (a file, a link, a file system without types: stat says, following a link)
         if (fstatat(dirfd(dd), e->d_name, &st, 0) != 0) continue;
         fn(e->d_name, S_ISDIR(st.st_mode) ? PLAT_ENT_DIR : S_ISREG(st.st_mode) ? PLAT_ENT_FILE : PLAT_ENT_OTHER,
-           (uint64_t)st.st_size, (int64_t)st.st_mtime, arg);
+           (uint64_t)st.st_size, (int64_t)st.st_mtime, stat_change(&st), arg);
     }
     closedir(dd);
+    return true;
+}
+
+bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime, int64_t *change) {
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    *size = (uint64_t)st.st_size, *mtime = (int64_t)st.st_mtime, *change = stat_change(&st);
     return true;
 }
 
@@ -1264,4 +1276,19 @@ void plat_crash_handler_install(void) {
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGFPE, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
+}
+
+bool plat_memory_status(uint64_t *ram, uint64_t *ram_free, uint64_t *commit_free) {
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return false;
+    unsigned long long total = 0, avail = 0, swap = 0, v;
+    char l[128];
+    while (fgets(l, sizeof l, f)) {
+        if (sscanf(l, "MemTotal: %llu", &v) == 1) total = v;
+        else if (sscanf(l, "MemAvailable: %llu", &v) == 1) avail = v;
+        else if (sscanf(l, "SwapFree: %llu", &v) == 1) swap = v;
+    }
+    fclose(f);
+    *ram = total << 10, *ram_free = avail << 10, *commit_free = (avail + swap) << 10;
+    return total != 0;
 }

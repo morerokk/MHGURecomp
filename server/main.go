@@ -39,7 +39,7 @@ func main() {
 	cfg.MinProto, cfg.MaxProto = uint16(*minProto), uint16(*maxProto)
 	var ok bool
 	if cfg.LinkPoolLow, cfg.LinkPoolHigh, ok = parsePool(*pool); !ok {
-		log.Fatalf("-link-pool %q: low-high (for example 3-4), or off", *pool)
+		log.Fatalf("-link-pool %q: low-high (for example 3-5), or off", *pool)
 	}
 	flags := Settings{MinProto: cfg.MinProto, MaxProto: cfg.MaxProto, LinkPoolLow: cfg.LinkPoolLow,
 		LinkPoolHigh: cfg.LinkPoolHigh, SeparatePhones: cfg.SeparatePhones}

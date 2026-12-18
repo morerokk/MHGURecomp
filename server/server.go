@@ -30,6 +30,18 @@
 //     was online in the last presenceTTL, with their friend codes and what they were doing. A player's state is told
 //     only to the players it lists that list it back, and not at all while it appears offline (stateHidden).
 //
+// Link protocol 5 (MHGURecomp after 0.21.8) plays with 4 and 3 the same way (its games tell each other in the hub which mods
+// and cheat codes they run, a link message older games pass over), and adds the host's own such list to its listing:
+//   - HOST may carry, after the code, u16 n and n bytes (at most modsMax): the host's mod list (see modsOf). HOSTED
+//     then ends with a flags byte, hostedMods: the server keeps the list, and the host sends MODS (u16 n, list) on
+//     its hub's connection whenever the list changes (cheats turned on or off). A server without the flag (older
+//     than 5) would close the hub's connection on a MODS, so the game sends none to it.
+//   - LIST and FIND answer HUBS5: HUBS4's fields and NetworkInfo, then each hub's list (u16 n, list; n 0 for a hub
+//     of an older game, or one whose list was too big).
+//
+// The server doesn't read the lists: the games make and check them (runtime/net/modlist.c). Like everything else a
+// game sends they are whatever the game chose to send, a player's word and no proof.
+//
 // Requests may carry more than this server reads: bytes after the fields it knows are ignored, so a newer game can
 // add some without a new server (and loses nothing with this one but what it added).
 //
@@ -66,7 +78,7 @@ const (
 
 	// requests (the first frame)
 	tList   = 1 // header -> HUBS
-	tHost   = 2 // header, NetworkInfo -> HOSTED; then UPDATE / PING from the host, INCOMING / PING to it
+	tHost   = 2 // header, NetworkInfo [, code[8] [, u16 n, mods[n]]] -> HOSTED; then UPDATE / PING (/ MODS) from the host, INCOMING / PING to it
 	tAttach = 3 // header, u64 ticket -> SPLICED (the host's side of a join)
 	tJoin   = 4 // header, u64 hub id [, code[8] (protocol 4)] -> SPLICED (the player's side) or ERROR
 	// on a hub's connection
@@ -75,9 +87,11 @@ const (
 	// protocol 4 requests
 	tFind     = 7 // header, code[8] -> HUBS4 (0 or 1 hub)
 	tPresence = 8 // header, secret[32], u8 state, code[8], u8 n, n x friend[10] [, u8 len, name [, u8 m, m x friend[10]]] -> FRIENDS
+	// protocol 5, on a hub's connection
+	tMods = 9 // u16 n, n bytes: the host's mod list changed (only after a HOSTED with hostedMods)
 	// answers
 	tHubs     = 16 // u32 count, count x (u64 hub id, NetworkInfo)
-	tHosted   = 17 // u64 hub id
+	tHosted   = 17 // u64 hub id [, u8 flags (to protocol 5 and later): hostedMods]
 	tIncoming = 18 // u64 ticket: a player joins, ATTACH with it
 	tSpliced  = 19 // u32 pair id, u64 secret (for UDP); then the connection is the link
 	tError    = 20 // u32 code
@@ -86,6 +100,7 @@ const (
 	// then u8 r, r x (friend[10], u8 len, name): friend requests, the players online that list the asker unlisted;
 	// then, only when there are any, u8 g, g x friend[10]: the players the asker lists that removed it (they are online
 	// and have it in their removed list), for its game to drop them too
+	tHubs5 = 23 // u32 count, count x (u64 hub id, u16 link protocol, code[8], NetworkInfo, u16 n, the host's mod list[n])
 
 	errNotFound  = 1 // no such hub (or not for this key / version)
 	errNoAnswer  = 2 // the host did not take the player
@@ -111,6 +126,13 @@ const (
 	maxRequests   = 8  // friend requests in one answer (the newest)
 	friendSalt    = "MHGURecomp friend:"
 	protoSessions = 4 // the first link protocol with session codes, FIND, PRESENCE and HUBS4
+
+	// protocol 5
+	protoMods = 5 // the first link protocol with mod lists (HOST, MODS, HUBS5)
+	// The most bytes of a host's mod list the server keeps (a bigger one: none). 24 hubs with one each (ListMax 18 +
+	// ListSearchMax 6) stay below the 64 KB the game reads in one answer; the game cuts its own list to fit.
+	modsMax    = 1024
+	hostedMods = 1 // HOSTED's flags byte: the server keeps the host's mod list and takes MODS
 
 	udpMagic  = "MHGR"
 	udpHeader = 16 // magic, u32 pair, u64 secret
@@ -179,7 +201,7 @@ func DefaultConfig() Config {
 	return Config{
 		Addr: ":39510", MaxConns: 4000, MaxConnsPerIP: 24, MaxHubs: 2000, MaxHubsPerIP: 4, ListMax: 18, ListSearchMax: 6,
 		ReqRate: 2, ReqBurst: 15, Bandwidth: 1 << 20, MaxPresence: 20000, HandshakeTime: 10 * time.Second,
-		PingEvery: 15 * time.Second, MaxProto: 100, LinkPoolLow: 3, LinkPoolHigh: 4, SeparatePhones: true,
+		PingEvery: 15 * time.Second, MaxProto: 100, LinkPoolLow: 3, LinkPoolHigh: 5, SeparatePhones: true,
 	}
 }
 
@@ -190,6 +212,7 @@ type hub struct {
 	code    [codeLen]byte     // its session code (protocol 4; zeros: none)
 	conn    *net.TCPConn      // the host's connection (Apply closes it when the hub's protocol is no longer served)
 	info    [netInfoSize]byte // guarded by Server.mu
+	mods    []byte            // the host's mod list (protocol 5; nil: none). Guarded by Server.mu, replaced, never changed
 	created time.Time
 	ip      string
 	out     chan []byte // frames to the host
@@ -313,9 +336,9 @@ func (s *Server) Apply(n Settings) int {
 	return len(gone)
 }
 
-// group: the link protocols that play together share one, the pool's (LinkPoolLow to LinkPoolHigh: 3 to 4 by default,
-// as 4's hosts take a protocol 3 hello and its players speak 3 to a protocol 3 host), so their hubs are listed and
-// joined across them. A protocol outside the pool plays with its own only.
+// group: the link protocols that play together share one, the pool's (LinkPoolLow to LinkPoolHigh: 3 to 5 by default,
+// as 4's and 5's hosts take a hello of any of them and their players speak the host's protocol when it is older), so
+// their hubs are listed and joined across them. A protocol outside the pool plays with its own only.
 func (st Settings) group(proto uint16) uint16 {
 	if st.LinkPoolLow != 0 && proto >= st.LinkPoolLow && proto <= st.LinkPoolHigh {
 		return st.LinkPoolLow
@@ -593,8 +616,9 @@ func (s *Server) handle(c *net.TCPConn) {
 			return
 		}
 		s.list(c, proto, room)
-	case tHost: // (NetworkInfo [, code[8] (protocol 4: zeros, or none, for no code)], and whatever a newer game adds)
-		var code []byte
+	case tHost: // (NetworkInfo [, code[8] (protocol 4: zeros, or none, for no code) [, u16 n, mods[n] (protocol 5)]],
+		// and whatever a newer game adds)
+		var code, mods []byte
 		if v4 && len(body) >= netInfoSize+codeLen && !zeros(body[netInfoSize:netInfoSize+codeLen]) {
 			code = body[netInfoSize : netInfoSize+codeLen]
 			if !codeOK(code) {
@@ -602,11 +626,14 @@ func (s *Server) handle(c *net.TCPConn) {
 				return
 			}
 		}
+		if proto >= protoMods && len(body) > netInfoSize+codeLen {
+			mods = modsOf(body[netInfoSize+codeLen:])
+		}
 		if len(body) < netInfoSize || !infoOK(body[:netInfoSize]) {
 			sendError(c, errBadReq)
 			return
 		}
-		s.host(c, ip, proto, room, body[:netInfoSize], code)
+		s.host(c, ip, proto, room, body[:netInfoSize], code, mods)
 	case tAttach:
 		if len(body) < 8 {
 			return
@@ -674,15 +701,30 @@ type listEntry struct {
 	created time.Time
 	proto   uint16
 	code    [codeLen]byte
+	mods    []byte
 	rank    int // 0 room and no passcode, 1 room and a passcode, 2 full, 3 full with a passcode
 }
 
 func entryOf(h *hub) listEntry {
-	return listEntry{id: h.id, info: h.info, created: h.created, proto: h.proto, code: h.code}
+	return listEntry{id: h.id, info: h.info, created: h.created, proto: h.proto, code: h.code, mods: h.mods}
+}
+
+// modsOf: a host's mod list as HOST and MODS carry it (u16 n, n bytes; anything after it ignored), nil when there is
+// none, it is cut short, or it is longer than modsMax (a newer game's bigger list is left out, not refused). Its bytes
+// aren't read: the games check what they get (runtime/net/modlist.c).
+func modsOf(b []byte) []byte {
+	if len(b) < 2 {
+		return nil
+	}
+	n := int(binary.LittleEndian.Uint16(b))
+	if n == 0 || n > modsMax || len(b) < 2+n {
+		return nil
+	}
+	return bytes.Clone(b[2 : 2+n])
 }
 
 // The answer to a list (or find): HUBS for a game before protocol 4, HUBS4 (with each hub's link protocol and code)
-// for one of 4 and later.
+// for one of 4, HUBS5 (and each host's mod list) for one of 5 and later.
 func writeHubs(c net.Conn, proto uint16, es []listEntry) {
 	out := u32(uint32(len(es)))
 	for i := range es {
@@ -692,9 +734,15 @@ func writeHubs(c net.Conn, proto uint16, es []listEntry) {
 			out = append(out, es[i].code[:]...)
 		}
 		out = append(out, es[i].info[:]...)
+		if proto >= protoMods {
+			out = binary.LittleEndian.AppendUint16(out, uint16(len(es[i].mods)))
+			out = append(out, es[i].mods...)
+		}
 	}
 	t := byte(tHubs)
-	if proto >= protoSessions {
+	if proto >= protoMods {
+		t = tHubs5
+	} else if proto >= protoSessions {
 		t = tHubs4
 	}
 	writeFrame(c, frame(t, out))
@@ -758,7 +806,8 @@ func (s *Server) list(c *net.TCPConn, proto uint16, room [16]byte) {
 	writeHubs(c, proto, append(pick(hubs, s.cfg.ListMax), pick(searches, s.cfg.ListSearchMax)...))
 }
 
-// FIND (protocol 4): the hub holding a session code, whatever its room - the code is the invitation.
+// FIND (protocol 4): the hub holding a session code, whatever its room - the code is the invitation. (HUBS4 of 0 or 1
+// hubs; HUBS5 for protocol 5.)
 func (s *Server) find(c *net.TCPConn, proto uint16, code []byte) {
 	var es []listEntry
 	var k [codeLen]byte
@@ -777,9 +826,9 @@ func sameHub(a, b []byte) bool {
 	return bytes.Equal(a[niSessionID:niBSSID+6], b[niSessionID:niBSSID+6])
 }
 
-func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, info, code []byte) {
+func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, info, code, mods []byte) {
 	h := &hub{room: room, proto: proto, conn: c, created: time.Now(), ip: ip, out: make(chan []byte, 16),
-		done: make(chan struct{})}
+		done: make(chan struct{}), mods: mods}
 	copy(h.info[:], info)
 	copy(h.code[:], code)
 	hasCode := code != nil
@@ -797,8 +846,10 @@ func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, in
 	}
 	var stale *net.TCPConn // the same hub's listing it left: its host's connection here, to close
 	if hasCode {
+		// (only from the same address: a hub's session id, BSSID and code are in every listing, so anyone could
+		// copy them and take the code over. A host whose address changed gets errCodeTaken and picks a new code.)
 		if o := s.codes[h.code]; o != nil {
-			if !sameHub(o.info[:], h.info[:]) {
+			if o.ip != ip || !sameHub(o.info[:], h.info[:]) {
 				s.mu.Unlock()
 				sendError(c, errCodeTaken)
 				return
@@ -818,7 +869,8 @@ func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, in
 	if stale != nil {
 		stale.Close()
 	}
-	s.vlog("hub %016x up (%d players, protocol %d, %s)", h.id, h.info[niNodeCount], proto, roomName(room))
+	s.vlog("hub %016x up (%d players, protocol %d, %s, mod list %d bytes)", h.id, h.info[niNodeCount], proto,
+		roomName(room), len(mods))
 	defer func() {
 		s.mu.Lock()
 		delete(s.hubs, h.id)
@@ -832,7 +884,11 @@ func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, in
 		close(h.done)
 		s.vlog("hub %016x down", h.id)
 	}()
-	if writeFrame(c, frame(tHosted, u64(h.id))) != nil {
+	hosted := frame(tHosted, u64(h.id))
+	if proto >= protoMods { // (the flags byte: only for games that know it)
+		hosted = frame(tHosted, u64(h.id), []byte{hostedMods})
+	}
+	if writeFrame(c, hosted) != nil {
 		return
 	}
 	// writer: tickets and pings; it closes the connection on a write error, which ends the reader too
@@ -862,11 +918,19 @@ func (s *Server) host(c *net.TCPConn, ip string, proto uint16, room [16]byte, in
 		}
 		switch t {
 		case tUpdate:
-			if !infoOK(p) {
+			if !infoOK(p) || !sameHub(h.info[:], p) { // (another network: a new HOST, never an update of this one)
 				return
 			}
 			s.mu.Lock()
 			copy(h.info[:], p)
+			s.mu.Unlock()
+		case tMods:
+			if proto < protoMods {
+				return
+			}
+			m := modsOf(p)
+			s.mu.Lock()
+			h.mods = m
 			s.mu.Unlock()
 		case tPing:
 		default:

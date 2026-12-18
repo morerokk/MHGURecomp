@@ -13,12 +13,13 @@ bool arc_merge(const char *orig, const char *prev, const char *mod, char *out, s
 // another archive altogether (or an emptied one): that still replaces. Reads the entry tables only.
 bool arc_partial(const char *orig, const char *mod);
 
-// arc_partial for romfs.c's checks ahead, remembered between starts. A file is its path, size and modification time
-// (romfs.c's scan has them). arc_check_load reads what earlier starts found (cache/arccheck.bin: the answers, keyed by
+// arc_partial for romfs.c's checks ahead, remembered between starts. A file is its path, size, modification time and
+// change stamp (romfs.c's scan has them, from plat_list_dir: the stamp tells a mod's updated archive from the old one
+// when the update kept both its size and its time). arc_check_load reads what earlier starts found (cache/arccheck.bin: the answers, keyed by
 // both files; cache/arctables.bin: the game's archives' entry tables, which don't change), arc_partial_cached answers
 // from it or works it out (one open and one read a file, of the size the scan found; any thread), arc_check_save
 // writes what this start found and logs how many came from the cache.
-typedef struct { const char *path; uint64_t size; int64_t mtime; } ArcFile;
+typedef struct { const char *path; uint64_t size; int64_t mtime, change; } ArcFile;
 void arc_check_load(void);
 bool arc_partial_cached(const ArcFile *orig, const ArcFile *mod);
 void arc_check_save(void);

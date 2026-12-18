@@ -22,6 +22,7 @@ struct Module;
 
 void mods_make_dir(void);  // creates an empty mods/ (standalone: shows players where mods go)
 int mods_romfs_layers(const char **out, int max);  // host folders to layer over the RomFS, in order
+int mods_loaded(const char **out, int max);  // the mods running (folder names, load order): how many, up to max given
 void mods_patch_module(struct Module *m, const uint8_t build_id[32]);  // exefs patches for a loaded module
 void mods_patch_code(void);  // then the patches of main's and sdk's code: once the dispatch tables are set up
 // pc is where a mod's patch jumps to no code (logged by mods_patch_code): a line naming the mod in buf
@@ -30,6 +31,8 @@ bool mods_jump_note(uint32_t pc, char *buf, size_t n);
 // skip: a file to pass over (and its mod's name), else NULL.
 const char *mods_exefs_file(const char *name, char *path, size_t n, bool (*skip)(const char *path, const char *mod));
 void forge_init(void);  // Forge plugins from the mods' RomFS (runtime/forge.c): before the game starts
+// A plugin's import of the game's malloc, free, operator new... : the counting wrapper bound in its place, else 0
+uint32_t forge_alloc_import(const char *name);
 void hpscale_init(void);  // large monster HP by the number of hunters (runtime/hle/hpscale.c)
 bool hpscale_village_from_hub(uint32_t quest);  // a Village quest started from the Hub or the Pub (hpscale.c)
 void villagehub_init(void);  // Village quests at the Hub / Pub counter (runtime/hle/villagehub.c)
@@ -42,7 +45,9 @@ void mashrate_init(void);  // mashing out of a stun at the Switch's rate at high
 void hatestep_init(void);  // monsters' attention scores and noticing meters as at 30 fps at high frame rates (runtime/hle/hatestep.c)
 void shellstep_init(void);  // bowgun shells held as long on a monster hit as at 30 fps (Pierce's hit spacing) (runtime/hle/shellstep.c)
 void emjump_init(void);  // Plesioth's hop out of the water on the 30 fps arc (runtime/hle/emjump.c)
+void poslock_init(void);  // a monster's hold in place ends with its update above 60 fps, as at 30 (runtime/hle/poslock.c)
 void atkstep_init(void);  // monster attack windows tested last where the 30 fps game tests them (runtime/hle/atkstep.c)
+void pushstep_init(void);  // body pushes between hunters and monsters on the 30 fps game's updates (runtime/hle/pushstep.c)
 void inflate_init(void);  // zlib's inflate_fast as host code: archives decompress faster (runtime/hle/inflate.c)
 void walkcycle_init(void);  // [Graphics] FixWalkCycle: the village walk's lurch evened out as it loads (runtime/hle/walkcycle.c)
 void fastload_init(void);  // shorter transitions when not in a network session (runtime/hle/fastload.c)

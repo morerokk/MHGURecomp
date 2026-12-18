@@ -49,7 +49,7 @@ Open the port for **TCP and UDP** in the firewall (and forward it, if the server
 | `-max-presence` | 20000 | players online at once that the friends list keeps track of (protocol 4). When it is full, new players' friends lists get "busy" until others go offline (90 s after their last request) |
 | `-min-proto` | 0 | the oldest link protocol (the game's `PROTO_VERSION`, runtime/net/ldn.c) served: older games are refused, and they say "The hub server runs another version" and show only LAN / Join hubs. `-min-proto 3` refuses 0.14.2 and older. 0: any version. Can change while the server runs (`-settings`) |
 | `-max-proto` | 100 | the newest link protocol served: newer ones are refused the same way. 0: no newest. Can change while the server runs (`-settings`) |
-| `-link-pool` | 3-4 | the link protocols that play together, `low-high`: their hubs are listed and joined across them (a protocol 4 game sees each hub's protocol in HUBS4 and speaks the lower one). A protocol outside it plays with its own only; `off`: each with its own. When a new game version still plays with the last one, `4-5` (and once 3 is retired, `min-proto 4`) lets them meet without a new server. Can change while the server runs (`-settings`) |
+| `-link-pool` | 3-5 | the link protocols that play together, `low-high`: their hubs are listed and joined across them (a protocol 4 or 5 game sees each hub's protocol in HUBS4 / HUBS5 and speaks the lower one). A protocol outside it plays with its own only; `off`: each with its own. With `min-proto 4`, `4-5` and `3-5` are the same. Can change while the server runs (`-settings`) |
 | `-separate-phones` | on | Android players without a matchmaking key get public hubs of their own: the game sends the key `public-phone` then, and this server keeps that room apart, so phones and PCs don't see each other's public hubs. `-separate-phones=false` makes it the public room: everyone without a key sees everyone's hubs. Keyed rooms are not affected either way. Can change while the server runs (`-settings`) |
 | `-settings` | none | a settings file for the four above, read at the start and again on SIGHUP: see below. Its values win over the flags'; a setting it leaves out keeps the flag's |
 | `-v` | off | log hubs and joins (never IP addresses): each hub with its link protocol and room, and hubs refused by `-min-proto` or `-max-proto` |
@@ -63,7 +63,7 @@ dropped. Put them in a file:
 # /etc/mhgurecomp-hubserver.conf
 min-proto = 3          # a number; 0: any version
 max-proto = 100        # a number; 0: no newest
-link-pool = 3-4        # low-high, or off
+link-pool = 3-5        # low-high, or off
 separate-phones = on   # on / off
 ```
 
@@ -146,7 +146,9 @@ A game asking under 4 also gets:
 - **Session codes**: a protocol 4 host may send its hub's code (8 characters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`)
   after the NetworkInfo. The host picks it for its network and keeps it when it lists again, so a code someone
   shared keeps working. A code held by another hub is refused (error 6, the host picks another); the same hub
-  (session id and BSSID) listing again takes it back from its old listing.
+  (session id and BSSID) listing again from the same address takes it back from its old listing; from another
+  address it is refused too (a hub's session id, BSSID and code are in every listing). An UPDATE must keep the
+  session id and BSSID: one that changes them ends the listing.
 - **FIND** (request 7): header + code. The hub holding that code, whatever its room, as a HUBS4 of 0 or 1 hubs.
 - **JOIN with a code**: the hub id followed by its code. With the right code the matchmaking key doesn't have to
   match: a code is an invitation.
@@ -165,6 +167,22 @@ A game asking under 4 also gets:
   It never tells a player's state to anyone the player doesn't list.
 - Hunter Search networks are told from hubs by room for 2 and 0xFF at advertise byte 0x1C. The 8 bytes at 0x14 are
   the host's account id: the same for every game before protocol 4, each install's own since.
+
+### Link protocol 5
+
+Link protocol 5 plays with 4 and 3 the same way: the link frames are unchanged, and its games tell each other in the
+hub which mods and cheat codes they run (a link message older games pass over). The default pool (`3-5`) keeps all
+three together; a server with `min-proto 4` and `link-pool off` needs `link-pool = 4-5` so 4 and 5 meet. On top of 4:
+
+- **HOST** may carry the host's mod list after the code: u16 n, then n bytes (at most 1024; a bigger list, or one cut
+  short, lists the hub without a list). The server doesn't read the list (the games check it); it only keeps it with
+  the listing, in memory.
+- **HOSTED** to a protocol 5 host ends with a flags byte; flag 1: the server keeps mod lists. Only then does the host
+  send **MODS** (frame 9 on its hub's connection: u16 n, list) whenever its list changes, which replaces the one
+  listed. (A server older than this would close the hub's connection on a frame it doesn't know.)
+- **HUBS5** (answer 23) instead of HUBS4, to LIST and FIND: per hub its id, link protocol, code and NetworkInfo as in
+  HUBS4, then u16 n and the host's mod list (n 0: none, as for every hub of an older game). 24 hubs with the longest
+  lists stay under the 64 KB the game reads in one answer.
 
 Newer games may send more: every request's bytes after the fields above are ignored (a code of zeros is none), and
 PRESENCE takes what is over its limits as far as they go instead of refusing it. So a game can add to a request

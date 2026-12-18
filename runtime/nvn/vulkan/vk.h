@@ -31,7 +31,9 @@
 // spare buffers to minImageCount): 8 was too few on a Mali-G57 (Helio G100), whose image 8 then had no framebuffer.
 #define SC_MAX 16
 
-#define VK_CHECK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) FATAL("%s failed: %d (%s:%d)\n", #x, r_, __FILE__, __LINE__); } while (0)
+#define VK_CHECK(x) do { VkResult r_ = (x); if (r_ == VK_ERROR_DEVICE_LOST) vk_lost_report("device lost"); \
+                         if (r_ != VK_SUCCESS) FATAL("%s failed: %d (%s:%d)\n", #x, r_, __FILE__, __LINE__); } while (0)
+void vk_lost_report(const char *what);  // (gpusteps.c)
 
 typedef struct {
     VkInstance inst;
@@ -98,6 +100,17 @@ uint64_t vk_completed_seq(void);
 void vk_wait_seq(uint64_t seq);
 void vk_full_barrier(VkCommandBuffer cb);
 void vk_end_pass(void);
+
+// ---- step markers: which step the GPU was in when the device was lost (gpusteps.c; on in compatibility mode)
+extern bool g_vk_steps;
+void vk_steps_init(bool on);
+void vk_step_(VkCommandBuffer cb, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void vk_step_upload_(VkCommandBuffer cb);
+void vk_step_draw_(const uint64_t chash[2], uint32_t count, uint32_t inst);
+void vk_steps_end_(VkCommandBuffer cb);
+void vk_steps_sent_(uint64_t seq);
+bool vk_steps_lost_test_(void);
+#define vk_step(cb, ...) do { if (g_vk_steps) vk_step_(cb, __VA_ARGS__); } while (0)
 
 // Barriers name every stage and access type explicitly: AMD's 2020 Windows driver for GCN1 (R9 200) does not flush the
 // colour-attachment cache for a barrier that only says ALL_COMMANDS / MEMORY_WRITE, so later passes read stale 8x8

@@ -49,6 +49,16 @@
 // 30 fps game's timing when the moment that makes the attack falls just after one of its updates (with others it is up
 // to two frames less far along); an attack can't test before it is made.
 //
+// Hunter attacks made as their motion begins (2026-12-17): the same pose lag applies once their window opens later in
+// the motion. The Great Sword's charged slash (0010:027; attack +0x38 00010041, made at motion frame 0 with delay 38,
+// window 10) first tests at motion frame 34 at every rate, with the blade placed from pose 32 at 30 fps (over and
+// behind the head) and 33.75 at 240: 240 fps never tested that part of the arc (reported 2026-12-15, issue #23, "at
+// 240 fps the Great Sword loses its damage hitbox above the head on charged slashes"; the wide slash lost its first
+// pose the same way). So an attack made as its motion begins whose delay is over one step (the 30 fps game's first
+// test comes after the update that makes it) has its first and last tests put where the 30 fps game's are (whole steps
+// from that update), each (2 - step) x speed sooner: the charged slash then tests poses 32-42 at 30, 60 and 240 fps
+// (tip within a unit). One with a shorter delay (Critical Juncture's counter slash, none) keeps the start rule above.
+//
 // At 30 fps and below nothing changes. MHGU_NO_ATKSTEP=1: the original; MHGU_ATKSTEP_GRID=1: every hunter attack started
 // by the rule above as from 2026-11-28 to 12-06; MHGU_LOG_ATKSTEP=1: each window start; 2: every attack counting down
 // too. MHGU_ATKTRACE=1 (dummy.c) replaces this hook.
@@ -95,7 +105,20 @@ static void update(Cpu *c) {
         float speed = (LD8(at + AT_FLAGS) & 2) && owner ? LDF(owner + OWN_SPEED) : 1.0f;
         float grid = SWITCH_STEP * speed, d0 = delay > 0.0f ? delay : 0.0f, end = d0 + open;
         float mframe = kind == KIND_HUNTER && owner ? LDF(owner + OWN_MFRAME) : 0.0f;
-        if (kind == KIND_HUNTER && !g_grid && mframe > step * speed + EPS) {
+        bool along = mframe > step * speed + EPS;
+        if (kind == KIND_HUNTER && !g_grid && !along && grid > 0.01f && d0 > grid + EPS) {
+            // made as its motion begins, its window opening after the 30 fps game's first update of it: the 30 fps
+            // game's first and last tests (whole steps from the update that makes it, as the motion runs from there),
+            // each as much sooner as its pose lags further behind there, so the tests see the same poses
+            float extra = (SWITCH_STEP - step) * speed, half = 0.5f * step * speed;
+            float first = grid * ceilf(d0 / grid - EPS) - extra - half, last = grid * ceilf(end / grid - EPS) - extra - half;
+            delay = first, open = fmaxf(last - first, EPS);
+            if (g_log)
+                LOG("[atkstep] attack %08x (kind %u, +0x38 %08x, +0x31 %02x, speed %.3f, motion %.3f): delay %.2f open %.2f -> delay %.2f open %.2f\n",
+                    at, kind, LD32(at + 0x38), LD8(at + AT_FLAGS), (double)speed, (double)mframe, (double)LDF(at + AT_DELAY),
+                    (double)LDF(at + AT_OPEN), (double)delay, (double)open);
+            STF(at + AT_DELAY, delay), STF(at + AT_OPEN, open);
+        } else if (kind == KIND_HUNTER && !g_grid && along) {
             // made by its motion along the way: also count what the 30 fps game counts in the update that makes it
             // (a whole step, with the pose not yet moved), so the window runs along the swing as it does there
             float extra = (SWITCH_STEP - step) * speed;

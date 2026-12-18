@@ -41,6 +41,9 @@ uint64_t plat_write_watch_faults(void);
 int64_t plat_pread_guest(int fd, void *dst, uint64_t n, int64_t off);
 
 // ---- time
+// The computer's memory in bytes, how much of it is free and how much more can be allocated (Windows: with the page
+// file). false: not known.
+bool plat_memory_status(uint64_t *ram, uint64_t *ram_free, uint64_t *commit_free);
 uint64_t plat_now_ns(void);                // monotonic
 void plat_sleep_until_ns(uint64_t t);      // precise wait for plat_now_ns() >= t
 
@@ -73,13 +76,18 @@ bool plat_user_dir(char *buf, size_t size);
 // the system's own listing, not a stat per file: ~80 ms for the game's 35531 on Windows).
 int plat_count_files(const char *dir);
 // One folder's entries (not "." or ".."), each with what romfs.c's scan needs: its kind (a link counts as what it
-// points at), size and time of change (seconds since 1970, as stat's st_mtime). Windows has them in the listing
-// itself (no file opened: a stat per file opened every one, slow on a cold start); elsewhere a stat on the folder's
-// own descriptor (fstatat: one lookup, not the whole path's every part, which on Android's FUSE storage are round
-// trips). False: the folder couldn't be read. Safe from several threads at once.
+// points at), size, time of modification (seconds since 1970, as stat's st_mtime) and a change stamp: when the file
+// itself was last written or replaced, which no copy or unpacking sets back (Linux st_ctim, NTFS's ChangeTime; a zip's
+// files keep the zip's modification times, so a mod's update can give an archive both its old size and its old time).
+// Windows has them in the listing itself (no file opened: a stat per file opened every one, slow on a cold start);
+// elsewhere a stat on the folder's own descriptor (fstatat: one lookup, not the whole path's every part, which on
+// Android's FUSE storage are round trips). False: the folder couldn't be read. Safe from several threads at once.
 enum { PLAT_ENT_OTHER = 0, PLAT_ENT_FILE, PLAT_ENT_DIR };
-typedef void (*PlatListFn)(const char *name, int kind, uint64_t size, int64_t mtime, void *arg);
+typedef void (*PlatListFn)(const char *name, int kind, uint64_t size, int64_t mtime, int64_t change, void *arg);
 bool plat_list_dir(const char *dir, PlatListFn fn, void *arg);
+// One file's size, time of modification and change stamp, the same as plat_list_dir gives them (a link: what it points
+// at). False: no such file.
+bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime, int64_t *change);
 // A folder the player named (UTF-8, as the settings file has it), created if missing, as a path the runtime's file
 // functions can open: Windows' narrow ones take the ANSI code page, so one it can't spell becomes its 8.3 short form.
 bool plat_use_folder(const char *utf8, char *buf, size_t size);
