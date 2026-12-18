@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/stat.h>
 #if defined(__ANDROID__) || defined(__APPLE__)
 static const int BATTERY_ROW = 1;  // (show.battery, between show.fps and fps)
 #else
@@ -46,6 +47,20 @@ extern "C" int ui_take_picked_folder(char *out, size_t size) {
 extern "C" const char *plat_utf8_path(const char *path, char *buf, size_t size) {  // (runtime/platform: the same on Linux)
     SDL_strlcpy(buf, path, size);
     return buf;
+}
+extern "C" bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime, int64_t *change) {
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    *size = (uint64_t)st.st_size;
+    *mtime = (int64_t)st.st_mtime;
+#ifdef __APPLE__
+    *change = (int64_t)st.st_ctimespec.tv_sec * 1000000000 + st.st_ctimespec.tv_nsec;
+#elif defined(_WIN32)
+    *change = (int64_t)st.st_ctime;
+#else
+    *change = (int64_t)st.st_ctim.tv_sec * 1000000000 + st.st_ctim.tv_nsec;
+#endif
+    return true;
 }
 extern "C" int ldn_hub_status(const char *, const char *, int *, int *) { return 0; }
 extern "C" void ldn_hub_check(const char *, const char *) {}

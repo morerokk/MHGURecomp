@@ -24,7 +24,59 @@ static char *read_file(const char *path) {
     assert(fread(text, 1, size, f) == (size_t)size); text[size] = 0;
     fclose(f); return text;
 }
+#ifdef __APPLE__
+// Audit the native menu against the parser, including settings absent from an existing INI.
+static void test_native_settings(void) {
+    for (int i = 0; i < g_nsettings; i++) {
+        const ConfigSetting *setting = &g_settings[i];
+        char key[64];
+        snprintf(key, sizeof key, "%.*s", (int)strcspn(setting->key, "|"), setting->key);
+        // These belong to Android or the standalone updater, which the Mac app does not ship.
+        if (!strcmp(setting->section, "Android") || !strcmp(key, "ShowTemperature") ||
+            !strcmp(key, "SwapScreens") || !strcmp(key, "Updates")) continue;
+        int found = 0;
+        for (int j = 0; j < g_nsetting_rows; j++) found += !strcmp(g_setting_rows[j].key, key);
+        if (found != 1) fprintf(stderr, "Native setting missing or duplicated: %s\n", key);
+        assert(found == 1);
+    }
+    for (int i = 0; i < g_nsetting_rows; i++) {
+        const SettingRow *row = &g_setting_rows[i];
+        const ConfigSetting *setting = config_setting(row->key);
+        assert(setting && !strcmp(row->section, setting->section));
+        // Mode is applied directly to the SDL window by ui_setting_changed.
+        if (strcmp(row->key, "Mode")) {
+            if (row->live == setting->restart) fprintf(stderr, "Native restart flag: %s\n", row->key);
+            assert(row->live != setting->restart);
+        }
+        char help[2048];
+        if (config_help(row->key, help, sizeof help)) {
+            assert(!strstr(help, "Android") && !strstr(help, "Windows") && !strstr(help, "Linux"));
+        }
+        if (!row->choices) continue;
+        char choices[1024];
+        snprintf(choices, sizeof choices, "%s", row->choices);
+        char *save;
+        for (char *value = strtok_r(choices, "|", &save); value; value = strtok_r(NULL, "|", &save))
+            assert(config_check(row->key, value));
+        if (row->kind != SETTING_CHOICE || setting->kind != SET_CHOICE) continue;
+        // Every parser choice must have a matching native choice (aliases need not be listed).
+        snprintf(choices, sizeof choices, "%s", setting->choices);
+        for (char *value = strtok_r(choices, ",", &save); value; value = strtok_r(NULL, ",", &save)) {
+            value[strcspn(value, "|")] = 0;
+            char native[1024], *native_save;
+            snprintf(native, sizeof native, "%s", row->choices);
+            bool found = false;
+            for (char *v = strtok_r(native, "|", &native_save); v; v = strtok_r(NULL, "|", &native_save))
+                found |= config_same_value(row->key, value, v);
+            assert(found);
+        }
+    }
+}
+#endif
 int main(int argc, char **argv) {
+#ifdef __APPLE__
+    test_native_settings();
+#endif
     assert(argc == 2);
     const char *path = argv[1];
     FILE *f = fopen(path, "wb"); assert(f);
@@ -313,6 +365,22 @@ int main(int argc, char **argv) {
         assert(g_config.language == (i == 3 ? 0 : 3 - i));
         remove(path);
     }
+#ifdef __APPLE__
+    // Native controls save immediately: Smooth is live; crossplay is saved for the next launch.
+    g_config = initial; config_load();
+    assert(config_set("VSync", "Smooth") && g_config.vsync == VSYNC_SMOOTH && config_live_vsync() == VSYNC_SMOOTH);
+    assert(!config_restart_pending(NULL));
+    assert(config_set("Sharpness", "0.4") && fabsf(config_live_fsr_sharpness() - 0.4f) < 0.001f);
+    assert(config_set("Reactive", "0.5") && fabsf(config_live_fsr_reactive() - 0.5f) < 0.001f);
+    assert(config_set("Port", "39501") && config_live_ldn_port() == 39501);
+    assert(config_set("SyncSmallMonsters", "Off") && !g_config.sync_small_monsters);
+    assert(config_set("BonusContent", "Off") && !g_config.bonus_content);
+    assert(config_set("RyuServe", "On") && !g_config.ldn_ryu_serve && config_editable().ldn_ryu_serve);
+    assert(config_restart_pending("RyuServe"));
+    g_config = initial; config_load();
+    assert(g_config.vsync == VSYNC_SMOOTH && g_config.ldn_ryu_serve && !config_restart_pending(NULL));
+    remove(path);
+#endif
     puts("PASS: INI round trip, Auto/Desktop, environment overrides, comments/unknown keys, duplicate aliases, quest removal, invalid input, atomic write failure, live volume and English/Spanish, icons, hot settings, keybinds and restart classification, a new player's menu language.");
     return 0;
 }

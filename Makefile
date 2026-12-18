@@ -753,17 +753,20 @@ macos-deps:
 
 # macOS release (the zip players download, as upstream's Windows-/ArchLinux-MHGURecomp.<version>.zip):
 #   make release VERSION=0.9.11 [BONUS=<folder with the donor save's system file>]
+#   make release-app builds just the app, without a zip.
 # makes release/MHGURecomp.app of the runtime with no game code or game files in it, zipped as
 # release/macOS-MHGURecomp.$(VERSION).zip. Players put their game files in ~/Library/Application Support/MHGURecomp/data
 # and the app builds the game code from them on their Mac (tools/build_gamecode.py, with GENFLAGS and GAMELIB_ID).
 # Needs no game files or generated code here.
 REL_APP := release/MHGURecomp.app
 REL_ZIP := release/macOS-MHGURecomp.$(VERSION).zip
-release: $(EXE)
+release-app: $(EXE)
 	@for l in sdl3 vulkan-loader shaderc ffmpeg; do [ "$$(cat $(DEPS)/.$$l 2>/dev/null)" = "$(MACOS_MIN)" ] || \
 	    { echo "release: $$l for macOS $(MACOS_MIN) is not in $(DEPS): make macos-deps first"; exit 1; }; done
 	python3 tools/make_app.py --release --version $(VERSION) --min-macos $(MACOS_MIN) --libs $(DEPS)/lib \
 	    --gen-flags '$(GENFLAGS)' --gamelib-id $(GAMELIB_ID) $(if $(BONUS),--bonus $(BONUS)) $(B) $(REL_APP)
+
+release: release-app
 	rm -f $(REL_ZIP) && ditto -c -k --keepParent $(REL_APP) $(REL_ZIP)
 	@echo "release: $(REL_ZIP)"
 
@@ -795,7 +798,7 @@ dist: all
 	$(if $(ANDROID_DIST),$(MAKE) PLATFORM=android ABI=arm64-v8a dist $(if $(BONUS),BONUS="$(abspath $(BONUS))"),@echo "dist: no Android SDK: no APK")
 endif
 
-.PHONY: all app macos-deps release gen test-lift runtime-objs clean bundle data licenses pipelist cjkfont dist FORCE
+.PHONY: all app macos-deps release release-app gen test-lift runtime-objs clean bundle data licenses pipelist cjkfont dist FORCE
 
 ifeq ($(PLATFORM),android)
 include android/apk.mk

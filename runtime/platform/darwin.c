@@ -15,6 +15,8 @@
 #include <execinfo.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <sys/sysctl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -341,6 +343,17 @@ static int count_files(const char *dir, int depth) {
 }
 int plat_count_files(const char *dir) { return count_files(dir, 0); }
 
+static int64_t stat_change(const struct stat *st) {
+    return (int64_t)st->st_ctimespec.tv_sec * 1000000000 + st->st_ctimespec.tv_nsec;
+}
+
+bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime, int64_t *change) {
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    *size = (uint64_t)st.st_size, *mtime = (int64_t)st.st_mtime, *change = stat_change(&st);
+    return true;
+}
+
 bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     DIR *dd = fd >= 0 ? fdopendir(fd) : NULL;
@@ -352,13 +365,13 @@ bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     while ((e = readdir(dd))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (e->d_type == DT_DIR) {  // (a folder: nothing else wanted of it)
-            fn(e->d_name, PLAT_ENT_DIR, 0, 0, arg);
+            fn(e->d_name, PLAT_ENT_DIR, 0, 0, 0, arg);
             continue;
         }
         struct stat st;  // (a file, a link: stat says, following a link)
         if (fstatat(dirfd(dd), e->d_name, &st, 0) != 0) continue;
         fn(e->d_name, S_ISDIR(st.st_mode) ? PLAT_ENT_DIR : S_ISREG(st.st_mode) ? PLAT_ENT_FILE : PLAT_ENT_OTHER,
-           (uint64_t)st.st_size, (int64_t)st.st_mtime, arg);
+           (uint64_t)st.st_size, (int64_t)st.st_mtime, stat_change(&st), arg);
     }
     closedir(dd);
     return true;
@@ -467,4 +480,25 @@ void plat_crash_handler_install(void) {
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGFPE, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
+}
+
+// Free and reclaimable physical pages, plus currently available swap for the diagnostic allocation estimate.
+bool plat_memory_status(uint64_t *ram, uint64_t *ram_free, uint64_t *commit_free) {
+    size_t size = sizeof *ram;
+    if (sysctlbyname("hw.memsize", ram, &size, NULL, 0) != 0) return false;
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    mach_port_t host = mach_host_self();
+    vm_size_t page;
+    kern_return_t result = host_page_size(host, &page);
+    if (result == KERN_SUCCESS)
+        result = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (result != KERN_SUCCESS) return false;
+    *ram_free = ((uint64_t)vm.free_count + vm.inactive_count) * page;
+    struct xsw_usage swap = {0};
+    size = sizeof swap;
+    if (sysctlbyname("vm.swapusage", &swap, &size, NULL, 0) != 0) swap.xsu_avail = 0;
+    *commit_free = *ram_free + swap.xsu_avail;
+    return true;
 }
