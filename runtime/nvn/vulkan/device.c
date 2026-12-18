@@ -90,8 +90,49 @@ static void disable_overwolf_layers(void) {
         if (!getenv(vars[i])) SDL_setenv_unsafe(vars[i], "1", 0);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+// A Steam Deck (LCD "Jupiter", OLED "Galileo"), from the machine's DMI identity.
+static bool steam_deck(void) {
+    char vendor[64] = "", product[64] = "";
+    FILE *f = fopen("/sys/class/dmi/id/board_vendor", "r");
+    if (f) { if (!fgets(vendor, sizeof vendor, f)) vendor[0] = 0; fclose(f); }
+    f = fopen("/sys/class/dmi/id/product_name", "r");
+    if (f) { if (!fgets(product, sizeof product, f)) product[0] = 0; fclose(f); }
+    vendor[strcspn(vendor, "\r\n")] = product[strcspn(product, "\r\n")] = 0;
+    return !strcmp(vendor, "Valve") && (!strcmp(product, "Jupiter") || !strcmp(product, "Galileo"));
+}
+
+// [Graphics] SteamDeckFixes (Auto by default: on on a Steam Deck; MHGU_DECK_FIXES=0|1|2): RADV's NGG culling off
+// (RADV_DEBUG=nonggc, read when the instance is created). On the Deck's GPU (Van Gogh) it drops triangles of indexed
+// triangle strips with primitive restart now and then: a triangle in the Ruined Pinnacle sky, a dark patch on a rock in
+// Desert area 7 (a player's RenderDoc replays: the same captured frame came out clean with culling bypassed, not with
+// hierarchical depth off). MHGU's meshes are light, so the culling saves little. Other drivers ignore the variable;
+// whatever the player put in RADV_DEBUG stays. A restart.
+static void deck_fixes(void) {
+    bool deck = steam_deck();
+    int mode = g_config.deck_fixes;
+    if (!(mode == 1 || (mode == 2 && deck))) {
+        LOG("[vk] Steam Deck fixes: off (%s%s)\n", mode == 2 ? "Auto, " : "", deck ? "a Steam Deck" : "not a Steam Deck");
+        return;
+    }
+    const char *old = getenv("RADV_DEBUG");
+    if (old && strstr(old, "nonggc")) {
+        LOG("[vk] Steam Deck fixes: on (RADV_DEBUG=%s already)\n", old);
+        return;
+    }
+    char v[512];
+    snprintf(v, sizeof v, "%s%snonggc", old && *old ? old : "", old && *old ? "," : "");
+    SDL_setenv_unsafe("RADV_DEBUG", v, 1);
+    LOG("[vk] Steam Deck fixes: on (%s%s): RADV_DEBUG=%s, RADV's NGG culling off\n", mode == 2 ? "Auto, " : "",
+        deck ? "a Steam Deck" : "not a Steam Deck", v);
+}
+#endif
+
 static void create_instance(void) {
     disable_overwolf_layers();
+#if defined(__linux__) && !defined(__ANDROID__)
+    deck_fixes();
+#endif
 #ifdef VK_NO_PROTOTYPES
     vk_globals_resolve();
 #endif

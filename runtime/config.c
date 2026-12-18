@@ -4,7 +4,7 @@
 //   MHGU_CONFIG=<path>   another settings file
 //   MHGU_WINDOW=WxH      windowed at that size, MHGU_RENDER=WxH  3D resolution, MHGU_MSAA=1|2|4|8, MHGU_FXAA=0|1,
 //                        MHGU_RT16=0|1 (SmoothGradients), MHGU_FIX_KERNING=0|1, MHGU_BOLD_TEXT=0|1, MHGU_HDR=0|1,
-//                        MHGU_PAD_POSITIONAL=0|1 (test runs; override the file)
+//                        MHGU_PAD_POSITIONAL=0|1, MHGU_COMPAT=0|1, MHGU_DECK_FIXES=0|1|2 (test runs; override the file)
 #include <ctype.h>
 #include <float.h>
 #include <math.h>
@@ -81,6 +81,7 @@
     .fix_kerning = 1,                                                                               \
     .bold_text = BOLD_TEXT_DEFAULT,                                                                 \
     .compat_mode = 0,                                                                               \
+    .deck_fixes = 2,                                                                                \
     /* [HDR] */                                                                                 \
     .hdr = 0,                                                                                   \
     .hdr_peak = 1000.0f,                                                                        \
@@ -308,6 +309,13 @@ static const char DEFAULT_INI[] =
     "; Default: Off\n"
     "CompatibilityMode = Off\n"
     "\n"
+#if defined(__linux__) && !defined(__ANDROID__)
+    "; Works around the Steam Deck's graphics driver dropping triangles (the Ruined Pinnacle sky, a rock in the\n"
+    "; Desert) by turning off its NGG culling. Auto: on on a Steam Deck. On: also other AMD graphics on Linux\n"
+    "; Default: Auto\n"
+    "SteamDeckFixes = Auto\n"
+    "\n"
+#endif
     "[HDR]\n"
     "; 16-bit HDR output for HDR capable monitors/phones (NOT FOR HDR400 DISPLAYS). Smooth gradients and FSR do not work with HDR\n"
     "; Default: Off\n"
@@ -1003,6 +1011,10 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Graphics", "FixWalkCycle", fix_walk_cycle, true),
     ON_OFF("Graphics", "BoldText", bold_text, false),
     ON_OFF("Graphics", "CompatibilityMode", compat_mode, true),
+#if defined(__linux__) && !defined(__ANDROID__)
+    {"Graphics", "SteamDeckFixes", SET_CHOICE, F(deck_fixes), 0, 0, 0, "Off|0|false|no,On|1|true|yes,Auto", NULL, true,
+     ERR_MISC},
+#endif
     ON_OFF("HDR", "HDR", hdr, false),
     {"HDR", "PeakBrightness", SET_FLOAT, F(hdr_peak), 0, 80.0f, 10000.0f, NULL, NULL, false, ERR_HDR},
     {"HDR", "GameBrightness", SET_FLOAT, F(hdr_game), 0, 48.0f, 500.0f, NULL, NULL, false, ERR_HDR},
@@ -1616,6 +1628,7 @@ void config_load(void) {
     if ((e = getenv("MHGU_FIX_WALK")) && *e) g_config.fix_walk_cycle = atoi(e) != 0;
     if ((e = getenv("MHGU_BOLD_TEXT"))) g_config.bold_text = atoi(e) != 0;
     if ((e = getenv("MHGU_COMPAT")) && *e) g_config.compat_mode = atoi(e) != 0;
+    if ((e = getenv("MHGU_DECK_FIXES")) && *e) g_config.deck_fixes = atoi(e) == 1 ? 1 : atoi(e) == 2 ? 2 : 0;
     if ((e = getenv("MHGU_HDR"))) g_config.hdr = atoi(e) != 0;
     if ((e = getenv("MHGU_BACKGROUND_INPUT"))) g_config.background_input = atoi(e) != 0;
     if ((e = getenv("MHGU_PAD_POSITIONAL"))) g_config.face_buttons = atoi(e) ? FACE_POSITION : FACE_LABEL;

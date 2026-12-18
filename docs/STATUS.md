@@ -2246,6 +2246,23 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   step the test stopped in, and "finished everything" for step 0; no new validation messages; GPU time 2.9 ms a frame off,
   3.1 ms on (as much as runs differ). Not checked: a real device loss, and an Intel GPU.
 
+## Steam Deck fixes: [Graphics] SteamDeckFixes (2026-12-18)
+
+- Missing triangles on the Steam Deck (RADV, Van Gogh), with the depth-pass barriers above already in: a triangle in the
+  Ruined Pinnacle sky, a dark patch on a rock in Desert area 7. A player's RenderDoc work on the Deck (0.22.0 fork,
+  not merged): both are indexed uint16 triangle strips with primitive restart (the sky 99 indices, the rock `k01m01`
+  270 indices with 13 restarts) losing coverage at random in full replays of one captured frame; drawing the strips
+  apart, or splitting the rock's draw at its last restart, gave the clean picture every time, and so did bypassing
+  RADV's NGG culling; turning hierarchical depth off didn't. Their fix matched those two meshes by index hash.
+- Instead, the setting turns NGG culling off for the whole game: RADV_DEBUG=nonggc ("disable NGG culling for GFX10 and
+  GFX10.3", Mesa's envvars page), added to whatever RADV_DEBUG the player has, before the Vulkan instance is created
+  (device.c deck_fixes). MHGU's meshes are light, so the culling saved little. Linux builds only (the menu row and
+  the ini key too). Off / On / Auto (default): Auto = on when the DMI identity is a Steam Deck (board_vendor Valve,
+  product_name Jupiter or Galileo). MHGU_DECK_FIXES=0|1|2 overrides it. A restart; the log says "[vk] Steam Deck
+  fixes: ...". Other drivers ignore the variable.
+- Not checked on a Deck yet (no Deck here): that it hides the sky and rock triangles, its GPU cost, and whether the
+  shadow flicker (bias_sync above) goes with it too, which would let those barriers go (MHGU_VK_BIAS_SYNC=0 to try).
+
 ## Stick camera smoothing: [Controls] StickCameraSmoothing (2026-12-11, issue #443)
 
 - Controller players found the hunt camera floaty. The right stick handler (0x2255cc) only moves the camera's heading
