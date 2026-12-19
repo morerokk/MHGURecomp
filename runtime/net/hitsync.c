@@ -797,6 +797,37 @@ void hitsync_tick(void) {
     }
 }
 
+// Crossplay: a datagram to UDP_PORT. Nothing vouches for the slot it names (in our own hubs the host lets a station's
+// F_AUX through only for that station's slot: ldn.c aux_from), so here a slot belongs to the address whose Hello named
+// it first (the servers set the sender's address: nobody can send as another's), for as long as it keeps saying so;
+// a Hello or report for that slot from any other address is dropped, and an address has one slot. Outside crossplay
+// such a datagram (a station's, which the host passes on like any other) is no report at all.
+static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];
+void hitsync_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
+    const uint8_t *m = data;
+    if (!ldn_crossplay() || len < 4 || m[0] != MAGIC || m[2] > 3 || !src_ip) return;
+    int slot = m[2];
+    uint64_t now = plat_now_ns();
+    bool ok;
+    pthread_mutex_lock(&g_lock);
+    if (m[1] == M_HELLO) {
+        bool other = false;  // (this address holds another slot)
+        for (int i = 0; i < 4; i++)
+            other |= i != slot && g_udp_slot[i].ip == src_ip && now - g_udp_slot[i].seen < HELLO_STALE;
+        ok = !other && (g_udp_slot[slot].ip == src_ip || now - g_udp_slot[slot].seen >= HELLO_STALE);
+        if (ok) g_udp_slot[slot].ip = src_ip, g_udp_slot[slot].seen = now;
+    } else {
+        ok = g_udp_slot[slot].ip == src_ip && now - g_udp_slot[slot].seen < HELLO_STALE;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) {
+        static int said;
+        if (!said++) LOG("[hitsync] a crossplay message for slot %d from an address that isn't that slot's: dropped (logged once)\n", slot);
+        return;
+    }
+    hitsync_aux_received(data, len);
+}
+
 void hitsync_aux_received(const void *data, uint32_t len) {
     const uint8_t *m = data;
     if (len < 2 || m[0] != MAGIC) return;
@@ -816,6 +847,13 @@ void hitsync_aux_received(const void *data, uint32_t len) {
     for (int i = 0; i < N_PARTS; i++) if (r.parts[i] > MAX_ADD || r.parts[i] < -MAX_ADD) return;
     for (int i = 0; i < N_MORE; i++) if (r.more[i] > MAX_ADD || r.more[i] < -MAX_ADD) return;
     if (r.aggro < 0 || r.aggro > MAX_ADD) return;
+    // Who mounted (0x29dbf8, 0x29dc98): the hunter whose hit it was, else 0xff. The game indexes its four player slots
+    // with it and calls through what it finds there (0x476748 from 0x2c7318), so no other value may reach it.
+    if (r.mount != 0xff && r.mount != r.slot) {
+        static int said;
+        if (!said++) LOG("[hitsync] slot %u reported a mount by slot %u: dropped (logged once)\n", r.slot, r.mount);
+        return;
+    }
     pthread_mutex_lock(&g_lock);
     if (g_nq < QUEUE) {
         g_q[g_nq].r = r, g_q[g_nq].at = plat_now_ns();

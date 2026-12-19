@@ -283,6 +283,15 @@ static struct { uint16_t id; uint8_t slot, mode; uint32_t kind; float off[3], sc
 
 static uint32_t player_of(uint32_t spl, int slot) { return sane(spl) && slot >= 0 && slot <= 3 ? LD32(spl + 0x1c + 4u * (uint32_t)slot) : 0; }
 
+// The latch's kind is a joint of the hunter it holds: each update the game asks the hunter's vtable +0xd0 (0x73aad8)
+// for that joint's matrix, by the low byte through the model's joint map (+0x498, 0xff: none; +0x494 the joints), and
+// reads the matrix it returns: a joint the hunter doesn't have gives none (0), which was read as one. Only a kind the
+// hunter's own map has (Zamite's is 2) is taken from the network.
+static bool joint_ok(uint32_t player, uint32_t kind) {
+    uint32_t map = sane(player) ? LD32(player + 0x498) : 0;  // (a byte array: any alignment)
+    return kind <= 0xff && map >= 0x08000000u && map < 0xF0000000u && LD8(map + kind) != 0xff && sane(LD32(player + 0x494));
+}
+
 static bool attached_to(uint32_t info, uint32_t player) {
     uint8_t m = LD8(info + 0x5c2f);
     return m >= 1 && m <= 5 && sane(player) && LD32(info + 0x5c30) == player;
@@ -453,6 +462,12 @@ static bool latch_tick(uint32_t en, uint32_t info, int me, uint32_t spl, uint64_
     pthread_mutex_unlock(&g_latch_mu);
     uint32_t pup = player_of(spl, slot);
     if (slot < 0 || !sane(pup) || slot_area(spl, slot) != g_area) {
+        unmirror(info, mine);
+        return false;
+    }
+    if (mode >= 1 && mode <= 5 && mode != 4 && !joint_ok(pup, kind)) {
+        static int said;
+        if (!said++) LOG("[emsync] slot %d's latch names joint %u, which its hunter doesn't have: not followed (logged once)\n", slot, kind);
         unmirror(info, mine);
         return false;
     }

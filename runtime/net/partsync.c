@@ -38,6 +38,9 @@
 #define INFO_ID       0x1b6u      // u16 network id: large monsters below 10000
 #define INFO_PARTS    0x3bcu      // 12-byte part records: u8 breaks, u8 severs, u16 flinch HP (12 bits), u16 sever HP
 #define VT_PARTS      0x428u      // monster vtable: (monster, const u16 pack[10]) the packed parts into the monster
+#define FN_PARTS_IN   0x2cb22cu   // VT_PARTS of most classes (also netEmAction's receive)
+#define G_BREAKS      0x1a38d28u  // ** : +0xb8 flags; 0x800: breaks are off (0x24994c), 0x299d64 then raises nothing
+#define MAX_BREAKS    14u         // 0x299d64 raises a part's count no higher
 #define ZAKO_FIRST    10000u
 #define N_PARTS       8
 #define N_SEVER       2
@@ -75,6 +78,40 @@ static int local_slot(void) {
 }
 
 static uint32_t rec(uint32_t info, int i) { return info + INFO_PARTS + 12u * (uint32_t)i; }
+
+// A pack's break counts made reachable before VT_PARTS takes it. 0x2cb22c breaks each part again (0x299d64) while its
+// count is below the packed one, but a break raises nothing past MAX_BREAKS, nor at all while the game's flag 0x800 is
+// up: a count it can't reach kept the game's thread in that loop for good (one message from any player froze the host).
+// Such a count becomes the part's own. True: one was changed.
+static bool breaks_off(void) {
+    uint32_t p = LD32(G_BREAKS), q = sane(p) ? LD32(p) : 0;
+    return sane(q) && (LD32(q + 0xb8u) & 0x800u);
+}
+static bool pack_reachable(uint32_t info, uint16_t *pack) {
+    bool off = breaks_off(), changed = false;
+    for (int p = 0; p < N_PARTS; p++) {
+        uint32_t want = pack[p] >> 12, have = LD8(rec(info, p));
+        if (want <= have || (want <= MAX_BREAKS && !off)) continue;
+        pack[p] = (uint16_t)((have > MAX_BREAKS ? MAX_BREAKS : have) << 12 | (pack[p] & 0xfffu));
+        changed = true;
+    }
+    return changed;
+}
+
+// The same for the game's own netEmAction (another player's game, or this port's message above for most classes).
+static void parts_in(Cpu *c) {
+    uint32_t en = c->r[0], pk = c->r[1], info = sane(en) ? LD32(en + EN_INFO) : 0;
+    if (sane(info) && pk >= 0x200000u && !(pk & 1)) {
+        uint16_t pack[N_PARTS];
+        for (int p = 0; p < N_PARTS; p++) pack[p] = LD16(pk + 2u * (uint32_t)p);
+        if (pack_reachable(info, pack)) {
+            for (int p = 0; p < N_PARTS; p++) ST16(pk + 2u * (uint32_t)p, pack[p]);
+            static int said;
+            if (said++ < 4) LOG("[partsync] a monster's parts came with breaks it can't reach: kept to its own\n");
+        }
+    }
+    fnhook_call_next(c, FN_PARTS_IN);
+}
 
 // The packed parts as the game's netEmAction send packs them (0x2cb8a8): every part's breaks and flinch HP, then the
 // severs and sever HP of the first two parts its data gives sever HP.
@@ -144,6 +181,8 @@ static void take_pack(Cpu *c, uint32_t en, uint32_t info, uint16_t id) {
         if (g_log) LOG("[partsync] %u from slot %u dropped: monster %u is run by slot %u\n", m.seq, m.slot, id, owner);
         return;
     }
+    if (pack_reachable(info, m.pack) && g_log)  // (a class whose VT_PARTS isn't FN_PARTS_IN: not seen there)
+        LOG("[partsync] %u from slot %u: breaks monster %u can't reach now, kept to its own\n", m.seq, m.slot, id);
     bool more = false;
     for (int p = 0; p < N_PARTS; p++) more |= (m.pack[p] >> 12) > LD8(rec(info, p));
     if (!more) {  // (a netEmAction brought them first)
@@ -202,6 +241,12 @@ void partsync_aux_received(const void *data, uint32_t len) {
     Msg m;
     memcpy(&m, data, sizeof m);
     if (m.slot > 3 || m.id >= ZAKO_FIRST || (int)m.slot == local_slot()) return;
+    for (int p = 0; p < N_PARTS; p++)
+        if ((m.pack[p] >> 12) > MAX_BREAKS) {  // (no game counts that high: see pack_reachable)
+            static int said;
+            if (!said++) LOG("[partsync] slot %u sent %u breaks for a part (at most %u): dropped (logged once)\n", m.slot, m.pack[p] >> 12, MAX_BREAKS);
+            return;
+        }
     uint64_t now = plat_now_ns();
     pthread_mutex_lock(&g_lock);
     int at = -1, oldest = 0;
@@ -224,6 +269,7 @@ void partsync_init(void) {
     g_off = e && *e && atoi(e);
     e = getenv("MHGU_LOG_PARTSYNC");
     g_log = e && *e && atoi(e);
+    fnhook_set_outer(FN_PARTS_IN, hle_register("partsync:parts_in", parts_in));  // (the original's message too: always)
     if (g_off) { LOG("[partsync] off (MHGU_NO_PARTSYNC)\n"); return; }
     g_buf = hle_alloc(32);
     fnhook_set_outer(FN_EN_APPLY, hle_register("partsync:apply", en_apply));

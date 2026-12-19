@@ -14,7 +14,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -159,16 +159,22 @@ static rsock connect_to(const char *host, int port, int timeout_ms) {
     int r = connect(s, res->ai_addr, (int)res->ai_addrlen);
     freeaddrinfo(res);
     if (r != 0) {
+        // (not select() outside Windows: a socket numbered past FD_SETSIZE would be written outside its fd_set, ldn.c hwait)
+#ifdef _WIN32
         fd_set w, e;
         FD_ZERO(&w);
         FD_ZERO(&e);
         FD_SET(s, &w);
         FD_SET(s, &e);
         struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+        bool up = select(0, NULL, &w, &e, &tv) > 0 && FD_ISSET(s, &w);
+#else
+        struct pollfd p = {s, POLLOUT, 0};
+        bool up = poll(&p, 1, timeout_ms) > 0;
+#endif
         int err = 1;
         socklen_t el = sizeof err;
-        if (select((int)s + 1, NULL, &w, &e, &tv) <= 0 || !FD_ISSET(s, &w) ||
-            getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el) || err) {
+        if (!up || getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el) || err) {
             rclose(s);
             return RBAD;
         }

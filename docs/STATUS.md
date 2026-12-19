@@ -210,6 +210,51 @@ APIs are HLE'd at the function level, so no Switch service (ldn:u, bsd:u) is inv
   on a mutex it owned - forever. Single player rarely times out (a thread or two hung unnoticed); the network
   threads do it constantly. MHGU_DUMP_THREADS dumps now show mutex owners and a heuristic list of callers.
 
+## Reported security issues (2026-12-19, five private advisories, after the 2026-12-17 fixes)
+
+A review of the port's network code (reported privately on GitHub, checked against 0.23.1) found these; each was
+confirmed in the code and fixed, and each fix tested in two hidden instances on scratch saves (scratch-sec rig:
+two.sh / hubflow.sh into a local play Hub, forger.py as a hand-made station: flood, slow hello, probes, claims,
+a station that never reads; temporary test hooks fed messages to the handlers, then removed).
+- A part-break pack's count is only checked to be above the game's (partsync.c), and the game's own receive
+  (0x2cb22c, netEmAction too) breaks the part again until the count is reached: a break (0x299d64) stops at 14, and
+  raises nothing at all while the global flag 0x800 (*(*0x1a38d28)+0xb8, 0x24994c) is up, so a count of 15 held the
+  game's thread in that loop for good (seen: "no frame for 10 s"). Now partsync drops a message with a count above 14,
+  and a hook on 0x2cb22c (always on, so the game's own netEmAction too) turns a count the part can't reach into its
+  own. A count of 1 still breaks the part.
+- A hit report's mount byte (who mounted) went into the monster unchecked, and the game indexes its four player slots
+  with it and calls through the result (0x476748 from 0x2c7318): it must be 0xff or the reporting slot (hitsync.c).
+  A small monster latch's kind is a joint of the bitten hunter (vtable +0xd0 = 0x73aad8: the low byte through the
+  model's joint map +0x498, 0xff none, then the joint's matrix is read; a missing joint gives a null matrix): only a
+  joint the hunter's map has is followed (emsync.c joint_ok; Zamite's 2 maps to 8).
+- Sockets: FD_SET with a socket numbered past FD_SETSIZE writes outside the fd_set on the stack (Linux / Android, not
+  Windows' socket lists), and a host took any number of connections, each holding a socket and a thread until its
+  hello. Now poll() outside Windows (ldn.c hwait, ryuldn.c), at most 16 connections waiting for their hello (4 from
+  one address; the hub server's count only toward the 16), and the hello must come whole within 5 s (a byte now and
+  then held a place for ever) and be at most 256 bytes. A Linux test with sockets numbered 1503-1505 (ASan) works.
+- LAN search probes were answered with 1,160 bytes to any source address (a 6-byte probe): 4 answers to an address,
+  then one every 0.5 s, and 32 a second in all.
+- Link sends: the 2 s send timeout was per send() call (a peer that read slowly kept the sender in the loop), and
+  sends ran on the game's thread and under L.mu. Now each link has a writer thread and a queue (link_send only
+  queues): more than 4 MB waiting ends the link; a goodbye (F_DESTROY) still goes out first, for up to 1 s
+  (link_close_flush). Tested with a station that never reads and a small queue: the link was cut, the host's frames
+  never stopped.
+- Slot claims: a station's UDP datagram to port 47318 went to hitsync in every hub (only crossplay sends reports
+  that way) and past aux_from, and aux_from let a who-it-is message move a link to any free slot at any time. Now:
+  hitsync takes port 47318 only in crossplay, and there a slot belongs to the address whose Hello named it first
+  while it keeps saying so (the Ryujinx and room servers set the sender's address); a link's slot is set once and
+  never moves, in the Hub (town 0 or 7) only to a slot our game has a hunter in, never ours or another link's.
+- Autokick: bans matched the MAC each station declares (shown to the whole hub) or the account id (worked out from
+  the friend code), so a player kicked while saying another's could get that one refused. The hello now carries an
+  id made from the friend secret (ldn_ban_id; nobody else can say it); bans match it, and a MAC only between builds
+  without one; a hello with a MAC already in the hub is refused; the kick by elimination skips a link that said
+  another's slot.
+Not done: the host still can't tell which station has which player slot from the game itself (Pia's station table;
+the game's own Kick Players reaches the station through a Pia message, not Reject): a station that says a
+newcomer's slot before the newcomer does keeps it (two claims: neither is kicked by elimination). Before / after:
+the same forged hello, probes, flood and slow hello against the 0.23.1 build reached both games, got 20 of 20
+answers, held 20 connections for 5 s, and let a 32 s hello through.
+
 ## Internet hubs through a hub server (2026-10-29, branch feat/ldn-server)
 
 Local Play over the internet without port forwarding, for friends (matchmaking key) and strangers (public), through
