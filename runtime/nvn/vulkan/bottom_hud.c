@@ -689,7 +689,7 @@ static void *test_thread(void *arg) {
 bool bottom_hud_test_init(void) {
     const char *e = getenv("MHGU_BOTTOM_HUD_TEST");
     uint32_t w, h;
-    if (!e || sscanf(e, "%ux%u", &w, &h) != 2 || !w || !h) return false;
+    if (!e || sscanf(e, "%ux%u", &w, &h) != 2 || !w || !h || w > 16384 || h > 16384) return false;  // (w * h * 4 fits)
     bottom_hud_set_size(w, h);
     g_bottom_hud_on = true;
     pthread_t th;

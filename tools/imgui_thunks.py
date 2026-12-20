@@ -31,14 +31,15 @@ DEFS, SE, TD = J('definitions.json'), J('structs_and_enums.json'), J('typedefs_d
 STRUCTS, ENUMS, ENUMTYPES, LOC = SE['structs'], SE['enums'], SE['enumtypes'], SE['locations']
 
 # hand-written in runtime/forge_imgui.c (contexts, allocators, the frame itself, context hooks, files, texture pixels,
-# glyph ranges, point lists)
+# glyph ranges, point lists, settings, fonts)
 OVERRIDE = {'igCreateContext', 'igDestroyContext', 'igSetAllocatorFunctions', 'igGetAllocatorFunctions', 'igMemAlloc',
             'igMemFree', 'igNewFrame', 'igEndFrame', 'igRender', 'igGetDrawData', 'igAddContextHook',
             'igImFileOpen', 'igImFileClose', 'igImFileGetSize', 'igImFileRead', 'igImFileWrite',
             'ImTextureData_GetPixels', 'ImTextureData_GetPixelsAt', 'igRegisterUserTexture', 'ImTextureData_destroy',
             'ImFont_CalcTextSizeA', 'ImFontAtlas_GetGlyphRangesDefault',
             'ImFontGlyphRangesBuilder_BuildRanges', 'ImDrawList_AddPolyline', 'ImDrawList_AddConvexPolyFilled',
-            'ImDrawList_AddConcavePolyFilled'}
+            'ImDrawList_AddConcavePolyFilled', 'igLoadIniSettingsFromDisk', 'igLoadIniSettingsFromMemory',
+            'igSaveIniSettingsToDisk', 'igLogToFile', 'ImFontAtlas_AddFontFromFileTTF', 'ImFontAtlas_AddFontFromMemoryTTF'}
 # structs whose mirrors are refreshed around every call (the plugin reads and writes them at any time)
 HOT = {'ImGuiIO', 'ImGuiStyle', 'ImGuiPlatformIO'}
 # callbacks run through trampolines in runtime/forge_imgui.c (type as cimgui writes it -> trampoline)
@@ -47,6 +48,78 @@ TRAMPOLINES = {'ImGuiInputTextCallback': 'tr_input_text', 'ImGuiSizeCallback': '
                'float(*)(void* data,int idx)': 'tr_getter_float'}
 
 VFP = False  # plugins' float ABI: softfp (see above)
+
+# Fields plugins may read but not write (pushes ignored; the "ro" column of the mirror tables): every pointer (a value a
+# plugin wrote would be followed, freed or called by the host), ImVector's Size / Capacity (the Data pointer is the
+# host's), and what imgui.h marks [Internal] or names with a leading _ (internal_fields below). These plugins may write:
+# data ImGui only reads (glyph ranges) or never touches (UserData), and the default font (an object's mirror: only one of
+# the host's own objects of that type gets through, runtime/forge_imgui.c push).
+WRITABLE = {('ImGuiIO', 'FontDefault'), ('ImGuiIO', 'UserData'), ('ImFontConfig', 'GlyphRanges'),
+            ('ImFontConfig', 'GlyphExcludeRanges'), ('ImFontAtlas', 'UserData'),
+            ('ImGuiSelectionBasicStorage', 'UserData'), ('ImGuiSelectionExternalStorage', 'UserData')}
+# read-only beyond those: the text input callback's buffer and its sizes (runtime/forge_imgui.c tr_input_text takes
+# what a plugin may change there, checked), a texture's renderer handle (the Vulkan backend binds it as it is) and its
+# size and format (ImGui and the backend size its pixels' memory by them)
+READONLY = {('ImGuiInputTextCallbackData', 'BufTextLen'), ('ImGuiInputTextCallbackData', 'BufSize'),
+            ('ImTextureData', 'TexID'), ('ImTextureData', 'Format'), ('ImTextureData', 'Width'),
+            ('ImTextureData', 'Height'), ('ImTextureData', 'BytesPerPixel')}
+# structs whose guest field offsets runtime/forge_imgui.c reads by name (GOFF_<struct>_<field>)
+GOFF_STRUCTS = {'ImGuiInputTextCallbackData'}
+
+# Argument rules (2.14 of the 2026-12 review): a call that breaks one is skipped, with a zero result, logged once
+# (ig_bad_arg). Enums used as indices, by type: [lo, hi). ImGuiKey: a named key, a single modifier or none (ig_key_ok).
+ENUM_RANGES = {'ImGuiCol': ('0', 'ImGuiCol_COUNT'), 'ImGuiStyleVar': ('0', 'ImGuiStyleVar_COUNT'),
+               'ImGuiMouseButton': ('0', 'ImGuiMouseButton_COUNT'), 'ImGuiDataType': ('0', 'ImGuiDataType_COUNT'),
+               'ImGuiMouseCursor': ('ImGuiMouseCursor_None', 'ImGuiMouseCursor_COUNT'),
+               'ImGuiDir': ('ImGuiDir_None', 'ImGuiDir_COUNT'), 'ImGuiAxis': ('0', '2'),
+               'ImGuiSortDirection': ('0', '3'), 'ImGuiTableBgTarget': ('0', '4'),
+               'ImGuiMouseSource': ('0', 'ImGuiMouseSource_COUNT'), 'ImGuiPlotType': ('0', '2'),
+               'ImGuiNavLayer': ('0', 'ImGuiNavLayer_COUNT')}
+# Per function, in C with the arguments by name ({name}: its raw 32-bit value, {h:name}: the host object of an object
+# argument). RULES_PRE: checked before the call's objects are brought up to date; RULES_POST: after (they read them).
+# Spans: a buffer and its size inside guest memory (ig_span), as the 4 GB window has nothing after it.
+_SPAN = lambda p, n: ['ig_span({%s}, {%s})' % (p, n)]
+RULES_PRE = {
+    'igInputText': _SPAN('buf', 'buf_size'), 'igInputTextMultiline': _SPAN('buf', 'buf_size'),
+    'igInputTextWithHint': _SPAN('buf', 'buf_size'), 'igInputTextEx': _SPAN('buf', 'buf_size'),
+    'igTempInputText': _SPAN('buf', 'buf_size'), 'igDataTypeFormatString': _SPAN('buf', 'buf_size'),
+    'igImParseFormatTrimDecorations': _SPAN('buf', 'buf_size'),
+    'igImParseFormatSanitizeForPrinting': _SPAN('fmt_out', 'fmt_out_size'),
+    'igImParseFormatSanitizeForScanning': _SPAN('fmt_out', 'fmt_out_size'),
+    'igImFormatString': _SPAN('buf', 'buf_size'), 'igImFormatStringV': _SPAN('buf', 'buf_size'),
+    'igImStrncpy': _SPAN('dst', 'count'), 'igImTextStrToUtf8': _SPAN('out_buf', 'out_buf_size'),
+    'igImTextStrFromUtf8': ['ig_span({out_buf}, (uint64_t){out_buf_size} * 2)'],
+    'igImMemdup': _SPAN('src', 'size'), 'igImHashData': _SPAN('data', 'data_size'),
+    'igImHashStr': ['!{data_size} || ig_span({data}, {data_size})'], 'ImGuiTextIndex_append': _SPAN('base', 'new_size'),
+    'igPlotLines_FloatPtr': ['ig_plot_ok({values}, {values_count}, {values_offset}, {stride})'],
+    'igPlotHistogram_FloatPtr': ['ig_plot_ok({values}, {values_count}, {values_offset}, {stride})'],
+    'igImBitArrayClearAllBits': ['ig_bits_ok({arr}, 0, {bitcount})'],
+    'igImBitArrayTestBit': ['ig_bits_ok({arr}, {n}, {n} + 1)'], 'igImBitArrayClearBit': ['ig_bits_ok({arr}, {n}, {n} + 1)'],
+    'igImBitArraySetBit': ['ig_bits_ok({arr}, {n}, {n} + 1)'], 'igImBitArraySetBitRange': ['ig_bits_ok({arr}, {n}, {n2})'],
+    'ImDrawList_ChannelsSplit': ['{count} >= 1 && {count} <= 4096'],
+    'ImDrawListSplitter_Split': ['{count} >= 1 && {count} <= 4096'],
+    'ImDrawList_PrimReserve': ['{idx_count} <= (1u << 24) && {vtx_count} <= (1u << 24)'],
+}
+_ROOM = lambda v, i: ['ig_prim_room({h:self}, %d, %d)' % (v, i)]
+_BIT = ['{h:self} && (int32_t){n} >= 0 && (int64_t)(int32_t){n} < (int64_t)((ImBitVector *){h:self})->Storage.Size * 32']
+RULES_POST = {
+    'ImDrawList_ChannelsSetCurrent':
+        ['{h:self} && (int32_t){n} >= 0 && (int32_t){n} < ((ImDrawList *){h:self})->_Splitter._Count'],
+    'ImDrawListSplitter_SetCurrentChannel':
+        ['{h:self} && (int32_t){channel_idx} >= 0 && (int32_t){channel_idx} < ((ImDrawListSplitter *){h:self})->_Count'],
+    'ImDrawList_PrimUnreserve': ['ig_unreserve_ok({h:self}, (int32_t){idx_count}, (int32_t){vtx_count})'],
+    'ImDrawList_PrimRect': _ROOM(4, 6), 'ImDrawList_PrimRectUV': _ROOM(4, 6), 'ImDrawList_PrimQuadUV': _ROOM(4, 6),
+    'ImDrawList_PrimWriteVtx': _ROOM(1, 0), 'ImDrawList_PrimWriteIdx': _ROOM(0, 1), 'ImDrawList_PrimVtx': _ROOM(1, 1),
+    'ImGuiInputTextCallbackData_DeleteChars':
+        ['{h:self} && (int32_t){pos} >= 0 && (int32_t){bytes_count} >= 0 && '
+         '(int64_t)(int32_t){pos} + (int32_t){bytes_count} <= ((ImGuiInputTextCallbackData *){h:self})->BufTextLen'],
+    'ImGuiInputTextCallbackData_InsertChars':
+        ['{h:self} && (int32_t){pos} >= 0 && (int32_t){pos} <= ((ImGuiInputTextCallbackData *){h:self})->BufTextLen'],
+    'ImBitVector_TestBit': _BIT, 'ImBitVector_SetBit': _BIT, 'ImBitVector_ClearBit': _BIT,
+}
+# Number formats ImGui prints a value with (vsnprintf) and reads one back with (sscanf): checked (ig_numfmt), a bad
+# one replaced by ImGui's default. Not the ImParseFormat* helpers, which only take a format apart.
+FORMAT_ARGS = {'format', 'format_max', 'float_format'}
 
 SCALAR = {'char': 1, 'signed char': 1, 'unsigned char': 1, 'bool': 1, 'short': 2, 'signed short': 2,
           'unsigned short': 2, 'int': 4, 'signed int': 4, 'unsigned int': 4, 'float': 4, 'double': 8,
@@ -227,21 +300,95 @@ def synced(name):
         return False
 
 
+def internal_fields():
+    """(struct, field) pairs imgui.h marks [Internal]: in the field's own comment, or under a "// [Internal]..." comment
+    line (up to the next blank or preprocessor line, or the struct's end)."""
+    res, cur, under = set(), None, False
+    for line in open(os.path.join(CIM, 'imgui', 'imgui.h'), encoding='utf-8'):
+        s = line.strip()
+        m = re.match(r'^struct (\w+)\s*$', line.rstrip())  # (a struct at the top level)
+        if m:
+            cur, under = m.group(1), False
+            continue
+        if cur is None:
+            continue
+        if line.startswith('};'):
+            cur = None
+            continue
+        if not s or s.startswith('#'):
+            under = False
+            continue
+        if s.startswith('//'):
+            under |= '[Internal' in s
+            continue
+        decl, _, comment = s.partition(';')
+        first, *more = decl.split(',')  # ("float X0, Y0, X1, Y1;")
+        m = re.match(r'^[^(/{]*?(\w+)\s*(\[[^\]]*\])?\s*(:\s*\d+)?$', first)
+        if m and (under or '[Internal' in comment):
+            res.add((cur, m.group(1)))
+            res.update((cur, re.match(r'\s*(\w*)', x).group(1)) for x in more)
+    return res
+
+
+INTERNAL = internal_fields()
+
+
+def ro_flags(name):
+    """For each leaf of layout(name) (the same walk as _layout): whether plugins may only read it (WRITABLE above)."""
+    out, unit = [], None
+    for f in STRUCTS[name]:
+        if 'bitfield' in f:  # (a unit of bit-fields: read-only if one of them is)
+            sz, n = SCALAR[parse(f['type'])[1]], int(f['bitfield'])
+            r = (name, f['name']) in INTERNAL and (name, f['name']) not in WRITABLE
+            if unit and unit[1] == sz and unit[0] + n <= sz * 8:
+                unit[0] += n
+                out[-1] |= r
+                continue
+            unit = [n, sz]
+            out.append(r)
+            continue
+        unit = None
+        fname = re.sub(r'\[.*$', '', f['name'])
+        lv = type_ro(parse(f['type']))
+        if name == 'ImDrawList' and f['name'] == '_VtxWritePtr':
+            lv = [True]
+        if (name, fname) in WRITABLE:
+            lv = [False] * len(lv)
+        elif fname.startswith('_') or (name, fname) in INTERNAL or (name, fname) in READONLY:
+            lv = [True] * len(lv)
+        out += lv * f.get('size', 1)
+    return out
+
+
+def type_ro(t):
+    k = t[0]
+    if k in ('ptr', 'fn'):
+        return [True]
+    if k == 'vector':  # (Size and Capacity, then Data)
+        return [True, True]
+    if k == 'struct':
+        return ro_flags(t[1])
+    return [False]
+
+
 def fields_table(name):
     gs, ga, gl = layout(name, 'g')
     hs, ha, hl = layout(name, 'h')
-    assert len(gl) == len(hl), name
-    out = []
-    for (go, gk, gz, gx), (ho, hk, hz, hx) in zip(gl, hl):
+    ro = ro_flags(name)
+    assert len(gl) == len(hl) == len(ro), name
+    out, ros = [], []  # (ros: each field's read-only flag)
+    for (go, gk, gz, gx), (ho, hk, hz, hx), r in zip(gl, hl, ro):
         assert gk == hk and gx == hx, name
         kind = gk
         if kind == 'obj' and gx not in TID:
             kind = 'data'
-        if kind == 'raw' and out and out[-1][3] == 'raw' and out[-1][0] + out[-1][2] == go and out[-1][1] + out[-1][2] == ho:
+        if (kind == 'raw' and out and out[-1][3] == 'raw' and ros[-1] == r and out[-1][0] + out[-1][2] == go
+                and out[-1][1] + out[-1][2] == ho):
             out[-1] = (out[-1][0], out[-1][1], out[-1][2] + gz, 'raw', None)
             continue
         out.append((go, ho, gz if kind == 'raw' else 0, kind, gx if kind == 'obj' else None))
-    return gs, hs, out
+        ros.append(r)
+    return gs, hs, out, ros
 
 
 # ---- prototypes as cimgui.h declares them (for struct argument types and the va_list wrappers)
@@ -331,6 +478,26 @@ class Alloc:
         return ['LDF(c->r[13] + %d)' % (self.nsaa - 4 * (n - i)) for i in range(n)]
 
 
+def rule_c(expr, sym, names):
+    """An argument rule in C: {name} -> its raw value aN, {h:name} -> its host object haN"""
+    def sub(m):
+        if m.group(2) not in names:
+            sys.exit('imgui_thunks.py: the rule for %s names %s, which it does not have' % (sym, m.group(2)))
+        return ('ha%d' if m.group(1) else 'a%d') % names.index(m.group(2))
+    return re.sub(r'\{(h:)?(\w+)\}', sub, expr)
+
+
+def numfmt_kind(sym, names):
+    """The kind of value a number format prints (runtime/forge_imgui.c ig_numfmt): 'f' floating point, 'i' integer"""
+    if 'data_type' in names:
+        return 'ig_dtkind(a%d)' % names.index('data_type')
+    if re.search(r'Float|Double|Angle', sym):
+        return "'f'"
+    if 'Int' in sym:
+        return "'i'"
+    sys.exit('imgui_thunks.py: %s: a number format of an unknown type' % sym)
+
+
 def gen(o):
     sym = o['ov_cimguiname']
     if sym not in PROTO:
@@ -367,10 +534,17 @@ def gen(o):
     pre, call, post, conv = [], [], [], []
     raw = {}
     fmt_at = None
+    names = [x['name'] for x in args]
+    checks = []  # (argument rules checked before the call's objects are brought up to date)
     for i, (a, p) in enumerate(zip(args, params)):
         t = parse(a['type'])
         nm = 'a%d' % i
         k = t[0]
+        et = re.sub(r'\bconst\b', '', a['type']).strip()
+        if et in ENUM_RANGES:
+            checks.append('(int32_t)%s >= %s && (int32_t)%s < %s' % (nm, ENUM_RANGES[et][0], nm, ENUM_RANGES[et][1]))
+        elif et == 'ImGuiKey':
+            checks.append('ig_key_ok(%s)' % nm)
         if k == 'varargs':
             fmt_at = (al.ncrn, al.nsaa)
             call.append('"%s", s_')
@@ -408,6 +582,9 @@ def gen(o):
                 call.append('h' + nm)
             elif tgt[0] in ('ptr', 'fn', 'unknown', 'size_t', 'vector'):
                 raise Unsupported('argument %s' % a['type'])
+            elif (a['name'] in FORMAT_ARGS and a['type'] == 'const char*' and not variadic
+                  and not any(x['type'] == 'va_list' for x in args) and not sym.startswith('igImParseFormat')):
+                call.append('ig_numfmt(%s, %s)' % (nm, numfmt_kind(sym, names)))
             elif a['name'].endswith('filename') and tgt == ('scalar', 'char'):
                 call.append('ig_path(%s)' % nm)  # (a console path, "app:/...": the host file behind it)
             else:
@@ -473,7 +650,15 @@ def gen(o):
             and parse(args[0]['type'])[0] == 'ptr'):
         size = layout(rt[1], 'g')[0] if memret else 0
         lines = ['if (!a0) { ig_null_self(c, "%s", %d); return; }' % (sym, size)] + lines
+    checks += [rule_c(x, sym, names) for x in RULES_PRE.get(sym, [])]
+    size = layout(rt[1], 'g')[0] if memret else 0
+    if checks:
+        lines.insert(lines.index('IG_ENTER(c);'), 'if (!(%s)) { ig_bad_arg(c, "%s", %d); return; }' % (
+            ' && '.join('(%s)' % x for x in checks), sym, size))
     lines = pre + lines + conv
+    for x in RULES_POST.get(sym, []):  # (after conv: they read the host objects)
+        lines.append('if (!(%s)) { %s IG_LEAVE(c); ig_bad_arg(c, "%s", %d); return; }' % (
+            rule_c(x, sym, names), ' '.join(post), sym, size))
     k = rt[0]
     if k == 'void':
         lines.append(callx + ';')
@@ -536,17 +721,20 @@ def main():
            '// runtime/forge_imgui.c: the mirror tables (FORGE_IMGUI_TABLES), then the functions, which use its helpers',
            '// (IG_ENTER / IG_LEAVE, GP, m_in / m_out...).', '#ifdef FORGE_IMGUI_TABLES']
     # mirror tables
-    tables, asserts = [], []
+    tables, asserts, goff = [], [], []
     for n in TYPES:
         if not synced(n):
             tables.append('    {"%s", 0, 0, NULL, 0, %d},' % (n, n in HOT))
             continue
-        gs, hs, fl = fields_table(n)
+        gs, hs, fl, ros = fields_table(n)
         out.append('static const MField mf_%s[] = {' % n)
         kinds = {'raw': 'MF_RAW', 'size': 'MF_SIZE', 'str': 'MF_STR', 'obj': 'MF_OBJ', 'data': 'MF_DATA', 'fn': 'MF_FN'}
-        for go, ho, sz, k, x in fl:
-            out.append('    {%d, %d, %d, %s, %d},' % (go, ho, sz, kinds[k], TID[x] if x else 0))
+        for (go, ho, sz, k, x), r in zip(fl, ros):
+            out.append('    {%d, %d, %d, %s, %d, %d},' % (go, ho, sz, kinds[k], r, TID[x] if x else 0))
         out.append('};')
+        if n in GOFF_STRUCTS:
+            for fname, o in _field_offsets(n, 'g'):
+                goff.append('#define GOFF_%s_%s %d' % (n, fname, o))
         tables.append('    {"%s", %d, %d, mf_%s, %d, %d},' % (n, gs, hs, n, len(fl), n in HOT))
         # the layout model checked against the compiler's (the guest side has only the model)
         asserts.append('_Static_assert(sizeof(%s) == %d, "%s: host layout");' % (n, hs, n))
@@ -558,6 +746,7 @@ def main():
     out.append('enum { MTYPES = %d };' % len(TYPES))
     for n in TYPES:
         out.append('#define T_%s %d' % (n, TID[n]))
+    out += goff
     out += asserts
     out += ['#else', '#pragma clang diagnostic ignored "-Wmissing-braces"', '']
     done, skipped = 0, []
@@ -565,6 +754,9 @@ def main():
         for o in DEFS[name]:
             sym = o['ov_cimguiname']
             if o['location'].startswith('imgui_freetype') or o.get('templated') or sym in OVERRIDE:
+                continue
+            if o.get('funcname', '').startswith('_'):  # (ImDrawList's _ResetForNewFrame...: ImGui's own, not for plugins)
+                skipped.append('%s (internal method)' % sym)
                 continue
             try:
                 out.append(gen(o))

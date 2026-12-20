@@ -255,6 +255,47 @@ newcomer's slot before the newcomer does keeps it (two claims: neither is kicked
 the same forged hello, probes, flood and slow hello against the 0.23.1 build reached both games, got 20 of 20
 answers, held 20 connections for 5 s, and let a 32 s hello through.
 
+## The rest of that review (2026-12-20, the overview report and the Android one)
+
+Every row that needed no design decision, checked against the code first (some were narrower than reported, a few
+wider), then fixed. Tested: a hidden game with the user's mods (six Forge plugins, HD packs) to a hunt and hits on the
+dummy, the Insert menu and its ini; two instances in a local play Hub with the forged station (scratch-sec), the host
+leaving; the Linux build in WSL to a quest; the Android APK built, not run; `go test -race` for server/; the room,
+ryuldn and test_jit/test_lift tests.
+- Other players and servers: room server ENet memory comes cleared and no message goes back to its sender (it echoed
+  uninitialised heap), its unreliable command kinds are refused (ENetHost.refusedCommands, set by roomsrv.c only),
+  unreliable fragments get the reliable path's checks, its loop gives way to stopping and to the reaper; the crossplay
+  connection is held with a use count while sent on (a send and a leave freed it under each other) and its reader
+  stops on a flag; the bundled Ryujinx server checks the passphrase on connect, takes ids from the OS and hands out no
+  MAC still in use; hit report values within what the game's own hits write (reaction kind <= 0x4b, the rank table;
+  attacker its own slot; f7 0/1; finite floats; sums held at the s16 ends); latch offsets and scale finite; a link's
+  socket is closed by its own reader outside Windows (a number closed under a reader could be the next socket's;
+  Windows' shutdown doesn't wake a blocked recv, tested, so there the closer still closes it) and a station thread of
+  a network already replaced leaves the new one's slot alone (L.netgen); mod lists 3 at once then one a second per
+  link; the welcome's own address must be in the host's /24; room member names terminated; a destroy reason 0-6;
+  friend names without control bytes; chat UTF-8 stepped by the bytes actually there. server/: 2 unconfirmed joins
+  per address per hub, IPv6 limits per /64, UPDATE/MODS the latest one a second, hidden players out of every list
+  (the deployed server is ldn-server-custom: not ported there yet).
+- Android: env.txt takes only a list of switches (android.c env_allowed), not MHGU_GAME_LIB, and the debug command
+  file is off there; a custom Vulkan driver is the app's own choice, kept in its private preferences with the file's
+  SHA-256 (docs/CUSTOM-DRIVERS.md: players re-pick once); a game import refuses a document name with `/` or `..`.
+- Files: forge_imgui.ini is read by the overlay itself and only [Window]/[Table] sections in range reach ImGui; mod
+  and plugin fonts are checked (sizes, tables, no CFF) before ImGui; the updater takes https only and asks GitHub again
+  before trusting a saved release that says there is something to install; movies only mov/H.264/AAC in range; the
+  NSO loader's LZ4 bounded; temporary files created exclusively; UNC and device paths refused as save folders.
+- Mod code reaching the host: a 4 GB guard is reserved after the guest window (PLAT_GUEST_GUARD); IPC counts and
+  buffers, svc handle types, map lengths and SetHeapSize (under g_klock) checked; VLDM/VSTM and odd Q registers bounded
+  in the interpreter (the JIT calls the same ops); libc thunks' spans in the window; texel, texture upload, audio
+  sample count, vsock, am storage and fs paths (no `..`, `\`, `:`) and writes bounded; cmd_ptr only for an allocated
+  extra slot; plugin ImGui: pointer, size and internal fields read-only, enums, buffers and counts range-checked, number
+  formats filtered, no file writes, shell opens or ini/log files, an unknown texture id draws nothing; Forge's thread
+  blocks kept on the host; inflate's state checked first (its first version refused a real stream: wnext is unset while
+  there is no window, seen at the title).
+Not done (decisions): the friend secret sent in plain to the hub server, passcodes enforced by the joiner only, direct
+UDP's address exchange on by default, mod/cheat lists shared without a setting, NVN host pointers in guest memory (a
+handle table), the remaining imgui_internal thunks, hardening flags and release builds without the debug switches,
+zstd's version (the reported CVE couldn't be checked), the station <-> player slot map from the game.
+
 ## Internet hubs through a hub server (2026-10-29, branch feat/ldn-server)
 
 Local Play over the internet without port forwarding, for friends (matchmaking key) and strangers (public), through

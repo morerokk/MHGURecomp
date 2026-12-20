@@ -79,6 +79,24 @@ static uint64_t buf_addr(const uint32_t *w) {
     return w[1] | ((uint64_t)(w[2] >> 28) << 32) | ((uint64_t)((w[2] >> 2) & 7) << 36);
 }
 
+#define IPC_BAD_MESSAGE 0xF601  // (the kernel's "invalid combination")
+#define IPC_BAD_ADDRESS 0xCC01
+// The most a message can make us read past its start: the header and descriptors (under 0x200 bytes with the counts
+// held to 8), 1023 raw words, the C descriptors after them, and a domain header's input objects after up to 64 KB of
+// domain data.
+#define IPC_MSG_SPAN 0x10400u
+
+// A request the game itself never sends (the descriptor counts are 4-bit fields, but every array behind them holds 8):
+// refused, logged once per cause
+#define ipc_refuse(why, v, result) ({                                                                   \
+    static bool logged_;                                                                                \
+    if (!logged_) { logged_ = true; LOG("[ipc] refused a malformed request: %s %u (logged once)\n", why, (unsigned)(v)); } \
+    (result);                                                                                           \
+})
+
+// Buffers are written and read by host code with their full size: they must lie inside the guest window
+static bool ipc_buf_ok(const IpcBuf *b) { return b->addr + b->size <= GUEST_SPACE; }
+
 int ipc_handle_request(Cpu *c, uint32_t handle) {
     KObject *o = handle_get(handle);
     if (!o || o->type != KOBJ_SESSION) {
@@ -86,6 +104,7 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
         return 0xE401;
     }
     KSession *sess = (KSession *)o;
+    if (c->tpidruro > GUEST_SPACE - IPC_MSG_SPAN) return ipc_refuse("message at", c->tpidruro, IPC_BAD_ADDRESS);
     uint32_t *msg = (uint32_t *)G2H(c->tpidruro);
     IpcReq req = {0};
     IpcResp resp = {0};
@@ -93,12 +112,15 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
     int nx = (msg[0] >> 16) & 0xF, na = (msg[0] >> 20) & 0xF, nb = (msg[0] >> 24) & 0xF;
     uint32_t raw_words = msg[1] & 0x3FF;
     uint32_t cflags = (msg[1] >> 10) & 0xF;
+    if (nx > 8 || na > 8 || nb > 8) return ipc_refuse("buffer count", nx > 8 ? nx : na > 8 ? na : nb, IPC_BAD_MESSAGE);
+    if (cflags > 10) return ipc_refuse("C buffer flags", cflags, IPC_BAD_MESSAGE);
     uint32_t *p = msg + 2;
     if (msg[1] & 0x80000000u) {
         uint32_t hd = *p++;
         if (hd & 1) { req.pid = p[0] | ((uint64_t)p[1] << 32); p += 2; }
         req.ncopy = (hd >> 1) & 0xF;
         req.nmove = (hd >> 5) & 0xF;
+        if (req.ncopy > 8 || req.nmove > 8) return ipc_refuse("handle count", req.ncopy > 8 ? req.ncopy : req.nmove, IPC_BAD_MESSAGE);
         for (int i = 0; i < req.ncopy; i++) req.copy_handles[i] = *p++;
         for (int i = 0; i < req.nmove; i++) req.move_handles[i] = *p++;
     }
@@ -129,6 +151,9 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
         }
         req.nc = ncd;
     }
+    for (int i = 0; i < 8; i++)  // (unused slots are zero)
+        if (!ipc_buf_ok(&req.x[i]) || !ipc_buf_ok(&req.a[i]) || !ipc_buf_ok(&req.b[i]) || !ipc_buf_ok(&req.c[i]))
+            return ipc_refuse("buffer outside the guest window, slot", i, IPC_BAD_ADDRESS);
     // (buffers the guest hands us are written by host code: make sure they are backed)
     for (int i = 0; i < req.nb; i++) if (req.b[i].size) plat_commit(GUEST_BASE + req.b[i].addr, req.b[i].size);
     for (int i = 0; i < req.nc; i++) if (req.c[i].size) plat_commit(GUEST_BASE + req.c[i].addr, req.c[i].size);
@@ -155,6 +180,7 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
                 }
                 goto write_response;
             }
+            if (nin > 8) return ipc_refuse("domain input objects", nin, IPC_BAD_MESSAGE);
             req.ndomain_in = nin;
             for (int i = 0; i < nin; i++) req.domain_in_objs[i] = *(uint32_t *)(payload + 16 + dsize + 4 * i);
             payload += 16;
@@ -209,6 +235,11 @@ write_response:;
         if (dom) {
             int id = 1;
             while (id < 256 && sess->domain->objs[id]) id++;
+            if (id == 256) {  // all 256 slots taken: the object is not handed out (id 0 = none)
+                ipc_refuse("full domain, object", i, 0);
+                domain_out[ndomain_out++] = 0;
+                continue;
+            }
             sess->domain->objs[id] = resp.objects[i];
             resp.objects[i]->refs++;
             domain_out[ndomain_out++] = id;

@@ -512,45 +512,145 @@ static std::string release_font(const char *name) {
 // A font file's bytes (SDL_free them), or NULL. (SDL_LoadFile: a UTF-8 path on Windows too.) On Android a path that
 // is not a file is looked for in the APK's assets (the release's fonts); SDL would look there first for a relative
 // path, and a mod's font path may be relative to the app's folder, so stdio comes first.
+#define FONT_MAX (64u << 20)  // (the largest font file read: Noto Sans CJK's .ttc is about 20 MB)
+static void *font_load_io(SDL_IOStream *io, size_t *n, const char *path) {
+    if (!io) return nullptr;
+    Sint64 size = SDL_GetIOSize(io);
+    if (size > (Sint64)FONT_MAX) {
+        LOG("[overlay] %s: a font file larger than %u MB, not read\n", path, FONT_MAX >> 20);
+        SDL_CloseIO(io);
+        return nullptr;
+    }
+    return SDL_LoadFile_IO(io, n, true);
+}
 static void *font_file(const char *path, size_t *n) {
 #ifndef __ANDROID__
-    return SDL_LoadFile(utf8_path(path).c_str(), n);
+    return font_load_io(SDL_IOFromFile(utf8_path(path).c_str(), "rb"), n, path);
 #else
     void *data = nullptr;
     if (FILE *f = fopen(path, "rb")) {
         long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-        if (size > 0 && fseek(f, 0, SEEK_SET) == 0 && (data = SDL_malloc((size_t)size)) &&
-            fread(data, 1, (size_t)size, f) != (size_t)size) {
+        if (size > (long)FONT_MAX) LOG("[overlay] %s: a font file larger than %u MB, not read\n", path, FONT_MAX >> 20);
+        else if (size > 0 && fseek(f, 0, SEEK_SET) == 0 && (data = SDL_malloc((size_t)size)) &&
+                 fread(data, 1, (size_t)size, f) != (size_t)size) {
             SDL_free(data);
             data = nullptr;
         }
         if (data) *n = (size_t)size;
         fclose(f);
+        if (size > 0) return data;
     }
-    if (!data) data = SDL_LoadFile(path, n);
-    return data;
+    return font_load_io(SDL_IOFromFile(path, "rb"), n, path);
 #endif
 }
 
+// A font file checked before ImGui's stb_truetype reads it. stb_truetype follows the offsets in a font with no bounds
+// (its header says not to give it untrusted fonts), and a mod's font may be anything. Checked here: the size, the
+// table directory (every table inside the file), the tables stbtt_InitFont needs at the sizes it reads them, every
+// glyph's place in glyf (loca) and every cmap subtable's, and stbtt_InitFont itself. A mod's CFF (.otf) font is refused:
+// stb_truetype reads CFF data with no length at all (the release's own .otf and the system's are not a mod's). Not
+// checked: each glyph's own outline; ImGui gets the file with FONT_PAD zero bytes after it, which covers what
+// stb_truetype reads past a glyph index's metrics (hmtx) when the cmap names glyphs the font doesn't have.
+// Returns NULL if the font passes, else what is wrong with it.
+#define FONT_PAD (256u << 10)
+static uint32_t be16(const unsigned char *p) { return (uint32_t)p[0] << 8 | p[1]; }
+static uint32_t be32(const unsigned char *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static const char *font_problem(const unsigned char *d, size_t n, int font_no, bool from_mod) {
+    if (n < 12) return "too short";
+    if (n > FONT_MAX) return "too large";
+    size_t off = 0;
+    if (!memcmp(d, "ttcf", 4)) {
+        if (font_no < 0 || 12 + 4 * ((size_t)font_no + 1) > n || (uint32_t)font_no >= be32(d + 8)) return "no such face";
+        off = be32(d + 12 + 4 * (size_t)font_no);
+    } else if (font_no != 0) {
+        return "no such face";
+    }
+    if (off + 12 > n) return "its table directory is outside the file";
+    uint32_t version = be32(d + off);
+    if (version != 0x00010000 && version != 0x74727565 && version != 0x4F54544F)  // (1.0, 'true', 'OTTO')
+        return "not a TrueType / OpenType font";
+    size_t nt = be16(d + off + 4);
+    if (!nt || off + 12 + 16 * nt > n) return "its table directory is outside the file";
+    struct Table { char tag[5]; size_t at, len; bool found; };
+    Table t[] = {{"cmap"}, {"head"}, {"hhea"}, {"hmtx"}, {"maxp"}, {"loca"}, {"glyf"}, {"CFF "}};
+    enum { CMAP, HEAD, HHEA, HMTX, MAXP, LOCA, GLYF, CFF };
+    for (size_t i = 0; i < nt; i++) {
+        const unsigned char *r = d + off + 12 + 16 * i;
+        size_t at = be32(r + 8), len = be32(r + 12);
+        if (at > n || len > n - at) return "a table is outside the file";
+        for (Table &e : t)  // (the first of a tag, as stb_truetype takes)
+            if (!e.found && !memcmp(r, e.tag, 4)) e.at = at, e.len = len, e.found = true;
+    }
+    for (int k : {CMAP, HEAD, HHEA, HMTX, MAXP})
+        if (!t[k].found) return "a table it needs is missing";
+    if (!t[GLYF].found && t[CFF].found && from_mod) return "a CFF (.otf) font, which is not read from a mod";
+    if (!t[GLYF].found && !t[CFF].found) return "no glyphs (glyf / CFF)";
+    if (t[HEAD].len < 54 || t[HHEA].len < 36 || t[MAXP].len < 6 || t[CMAP].len < 4) return "a table is too short";
+    size_t glyphs = be16(d + t[MAXP].at + 4), metrics = be16(d + t[HHEA].at + 34);
+    if (!metrics || metrics > glyphs || 4 * metrics + 2 * (glyphs - metrics) > t[HMTX].len)
+        return "its metrics (hmtx) don't cover its glyphs";
+    // the cmap's subtables (stb_truetype picks one of them)
+    const unsigned char *cmap = d + t[CMAP].at;
+    size_t subtables = be16(cmap + 2);
+    if (4 + 8 * subtables > t[CMAP].len) return "its cmap is too short";
+    for (size_t i = 0; i < subtables; i++) {
+        size_t at = be32(cmap + 4 + 8 * i + 4);
+        if (at + 8 > t[CMAP].len) return "a cmap subtable is outside the cmap";
+        uint32_t format = be16(cmap + at);
+        size_t len = format == 8 || format == 10 || format == 12 || format == 13 ? be32(cmap + at + 4)
+                   : format == 14 ? be32(cmap + at + 2) : be16(cmap + at + 2);
+        if (from_mod && len > t[CMAP].len - at) return "a cmap subtable is outside the cmap";
+    }
+    if (t[GLYF].found) {  // (TrueType outlines: every glyph's place in glyf, from loca)
+        uint32_t format = be16(d + t[HEAD].at + 50);
+        if (!t[LOCA].found || format > 1) return "no glyph index (loca)";
+        size_t size = format ? 4 : 2;
+        if ((glyphs + 1) * size > t[LOCA].len) return "its glyph index (loca) is too short";
+        const unsigned char *loca = d + t[LOCA].at;
+        for (size_t g = 0; g < glyphs; g++) {
+            size_t a = format ? be32(loca + 4 * g) : 2 * be16(loca + 2 * g);
+            size_t b = format ? be32(loca + 4 * g + 4) : 2 * be16(loca + 2 * g + 2);
+            if (a > t[GLYF].len || b > t[GLYF].len || (a != b && a + 10 > t[GLYF].len)) return "a glyph is outside glyf";
+        }
+    }
+    font_check::stbtt_fontinfo info;
+    if (!font_check::stbtt_InitFont(&info, d, (int)off)) return "stb_truetype can't read it";
+    return nullptr;
+}
+
+// The font for ImGui: a copy in ImGui's memory (the atlas keeps it for the glyphs it loads later, and frees it with
+// IM_FREE), FONT_PAD zero bytes after it (font_problem)
+static void *font_for_imgui(const void *file, size_t n) {
+    unsigned char *owned = (unsigned char *)IM_ALLOC(n + FONT_PAD);
+    memcpy(owned, file, n);
+    memset(owned + n, 0, FONT_PAD);
+    return owned;
+}
+
+// A plugin's font (runtime/forge_imgui.c: AddFontFromFileTTF / AddFontFromMemoryTTF), checked as a mod's is, and the
+// copy for ImGui (font_for_imgui); NULL, logged, if it is not one ImGui can read
+extern "C" void *overlay_font_copy(const void *data, size_t n, int font_no, const char *what) {
+    if (const char *why = font_problem((const unsigned char *)data, n, font_no, true)) {
+        LOG("[forge] a plugin's font %s: not one ImGui can read: %s\n", what, why);
+        return nullptr;
+    }
+    return font_for_imgui(data, n);
+}
+
 // Merges a font's glyphs into the menus' font (font_no: the face in a .ttc). Read here rather than by ImGui (which
-// reads only files, not the APK's assets), and checked with stb_truetype first: ImGui stops the program on a font it
+// reads only files, not the APK's assets), and checked first (font_problem): ImGui stops the program on a font it
 // can't read (an assert, not an error), and some can't be: Android 13 and later have Noto Sans CJK as a variable font
-// (CFF2), which stb_truetype does not read, and a mod's MHGU-CJK.ttf may be anything.
-static bool font_merge(ImFont *into, const char *path, int font_no = 0) {
+// (CFF2), which stb_truetype does not read, and a mod's MHGU-CJK.ttf (from_mod) may be anything.
+static bool font_merge(ImFont *into, const char *path, int font_no = 0, bool from_mod = false) {
     size_t n = 0;
     void *file = font_file(path, &n);
     if (!file) return false;
-    const unsigned char *data = (const unsigned char *)file;
-    int offset = n >= 12 ? font_check::stbtt_GetFontOffsetForIndex(data, font_no) : -1;
-    font_check::stbtt_fontinfo info;
-    bool readable = offset >= 0 && (size_t)offset < n && font_check::stbtt_InitFont(&info, data, offset);
-    if (!readable) {
-        LOG("[overlay] %s (face %d): not a font ImGui can read (a variable / CFF2 one?)\n", path, font_no);
+    if (const char *why = font_problem((const unsigned char *)file, n, font_no, from_mod)) {
+        LOG("[overlay] %s (face %d): not a font ImGui can read: %s\n", path, font_no, why);
         SDL_free(file);
         return false;
     }
-    void *owned = IM_ALLOC(n);  // (the atlas keeps the file for the glyphs it loads later, and frees it with IM_FREE)
-    memcpy(owned, file, n);
+    void *owned = font_for_imgui(file, n);
     SDL_free(file);
     ImFontConfig cfg;
     cfg.MergeMode = true;
@@ -648,6 +748,187 @@ static void language_font_merge(int language) {
     }
 }
 
+// A mod's font for the menus (Forge's Roboto-Medium.ttf), checked as font_merge's are; NULL if it is not one
+static ImFont *font_add(const char *path, ImFontConfig cfg) {
+    size_t n = 0;
+    void *file = font_file(path, &n);
+    if (!file) return nullptr;
+    if (const char *why = font_problem((const unsigned char *)file, n, 0, true)) {
+        LOG("[overlay] %s: not a font ImGui can read: %s\n", path, why);
+        SDL_free(file);
+        return nullptr;
+    }
+    void *owned = font_for_imgui(file, n);
+    SDL_free(file);
+    const char *name = path;  // (the file's name, as AddFontFromFileTTF names a font)
+    for (const char *s = path; *s; s++)
+        if (*s == '/' || *s == '\\') name = s + 1;
+    snprintf(cfg.Name, sizeof cfg.Name, "%s", name);
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(owned, (int)n, cfg.SizePixels, &cfg);
+}
+
+// ------------------------------------------------------------------ forge_imgui.ini
+// Window positions and table layouts (the overlay's and the plugins'), in the game folder beside mhgurecomp.ini.
+// ImGui doesn't read it itself (io.IniFilename NULL): its reader trusts the file (a [Table] header's column count sizes
+// memory with no check), and a settings file is something mod packs share. Read here instead, at most 1 MiB with no NUL
+// in it, and ImGui gets text rebuilt from what parses: [Window] and [Table] sections, every value in range, a table's
+// columns 1-512 (IMGUI_TABLE_MAX_COLUMNS); anything else in the file is left out. Plugins' LoadIniSettingsFromMemory /
+// FromDisk go through the same (overlay_ini_load). Written here when ImGui asks (io.WantSaveIniSettings), as ImGui did.
+#define INI_PATH "forge_imgui.ini"
+#define INI_MAX (1u << 20)
+
+static bool ini_lit(const char *&p, const char *lit) {
+    size_t n = strlen(lit);
+    if (strncmp(p, lit, n)) return false;
+    p += n;
+    return true;
+}
+static bool ini_int(const char *&p, long lo, long hi, long *v) {  // (decimal, at most 9 digits)
+    const char *s = p + (*p == '-');
+    long x = 0;
+    int digits = 0;
+    for (; *s >= '0' && *s <= '9'; s++, digits++) x = x * 10 + (*s - '0');
+    if (!digits || digits > 9) return false;
+    if (*p == '-') x = -x;
+    if (x < lo || x > hi) return false;
+    *v = x, p = s;
+    return true;
+}
+static bool ini_hex(const char *&p, uint32_t *v) {
+    uint32_t x = 0;
+    int digits = 0;
+    for (;; p++, digits++) {
+        int d = *p >= '0' && *p <= '9' ? *p - '0' : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : *p >= 'A' && *p <= 'F' ? *p - 'A' + 10 : -1;
+        if (d < 0) break;
+        x = x << 4 | (uint32_t)d;
+    }
+    *v = x;
+    return digits >= 1 && digits <= 8;
+}
+static bool ini_float(const char *&p, float lo, float hi, float *v) {
+    if (!(*p == '-' || *p == '.' || (*p >= '0' && *p <= '9'))) return false;  // (no "inf", "nan", hex floats)
+    char *e;
+    float f = strtof(p, &e);
+    if (e == p || !(f >= lo && f <= hi)) return false;
+    *v = f, p = e;
+    return true;
+}
+
+static std::string ini_filter(const char *data, size_t n) {
+    std::string out;
+    if (n > INI_MAX || memchr(data, 0, n)) {
+        LOG("[overlay] ImGui settings %s: not read\n", n > INI_MAX ? "larger than 1 MiB" : "with a NUL byte in them");
+        return out;
+    }
+    enum { NONE, WINDOW, TABLE } section = NONE;
+    long columns = 0;
+    char buf[192];
+    for (size_t i = 0; i < n;) {
+        size_t j = i;
+        while (j < n && data[j] != '\n') j++;
+        std::string line(data + i, j - i);
+        i = j + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        const char *p = line.c_str();
+        long a, b;
+        float f;
+        uint32_t id;
+        if (*p == '[') {  // a section: [Window][name] or [Table][0x<id>,<columns>]
+            section = NONE;
+            if (ini_lit(p, "[Window][") && line.size() > 10 && line.size() <= 1024 && line.back() == ']') {
+                bool printable = true;
+                for (unsigned char ch : line) printable &= ch >= 0x20 && ch != 0x7f;
+                if (printable) out += "\n" + line + "\n", section = WINDOW;
+            } else if (ini_lit(p, "[Table][0x") && ini_hex(p, &id) && ini_lit(p, ",") && ini_int(p, 1, 512, &columns) &&
+                       !strcmp(p, "]")) {
+                snprintf(buf, sizeof buf, "\n[Table][0x%08X,%ld]\n", id, columns);
+                out += buf, section = TABLE;
+            }
+            continue;
+        }
+        const char *q = p;
+        if (section == WINDOW) {
+            if (ini_lit(q = p, "Pos=") && ini_int(q, -32768, 32767, &a) && ini_lit(q, ",") && ini_int(q, -32768, 32767, &b) && !*q)
+                snprintf(buf, sizeof buf, "Pos=%ld,%ld\n", a, b), out += buf;
+            else if (ini_lit(q = p, "Size=") && ini_int(q, 0, 32767, &a) && ini_lit(q, ",") && ini_int(q, 0, 32767, &b) && !*q)
+                snprintf(buf, sizeof buf, "Size=%ld,%ld\n", a, b), out += buf;
+            else if (ini_lit(q = p, "Collapsed=") && ini_int(q, 0, 1, &a) && !*q)
+                snprintf(buf, sizeof buf, "Collapsed=%ld\n", a), out += buf;
+            else if (ini_lit(q = p, "IsChild=") && ini_int(q, 0, 1, &a) && !*q)
+                snprintf(buf, sizeof buf, "IsChild=%ld\n", a), out += buf;
+        } else if (section == TABLE) {
+            if (ini_lit(q = p, "RefScale=") && ini_float(q, 0.01f, 100.0f, &f) && !*q) {
+                snprintf(buf, sizeof buf, "RefScale=%g\n", f), out += buf;
+                continue;
+            }
+            // Column <n> [UserID=<hex>] [Width=<px> | Weight=<w>] [Visible=0|1] [Order=<n>] [Sort=<n>v|^]
+            long column, width = -1, visible = -1, order = -1, sort = -1;
+            float weight = -1;
+            uint32_t user = 0;
+            char dir = 0;
+            if (!ini_lit(q = p, "Column") || (*q != ' ' && *q != '\t')) continue;
+            while (*q == ' ' || *q == '\t') q++;
+            if (!ini_int(q, 0, columns - 1, &column)) continue;
+            bool ok = true;
+            while (ok) {
+                while (*q == ' ' || *q == '\t') q++;
+                if (!*q) break;
+                if (ini_lit(q, "UserID=")) ini_lit(q, "0x"), ok = ini_hex(q, &user);
+                else if (ini_lit(q, "Width=")) ok = ini_int(q, 0, 100000, &width), weight = -1;
+                else if (ini_lit(q, "Weight=")) ok = ini_float(q, 0.0f, 1e6f, &weight), width = -1;
+                else if (ini_lit(q, "Visible=")) ok = ini_int(q, 0, 1, &visible);
+                else if (ini_lit(q, "Order=")) ok = ini_int(q, 0, columns - 1, &order);
+                else if (ini_lit(q, "Sort=")) {  // (ImGui keeps sort orders in a 64-bit mask)
+                    ok = ini_int(q, 0, std::min(columns, 64L) - 1, &sort) && (*q == 'v' || *q == '^');
+                    if (ok) dir = *q++;
+                } else {
+                    ok = false;
+                }
+                ok &= !*q || *q == ' ' || *q == '\t';
+            }
+            if (!ok) continue;
+            std::string s = "Column " + std::to_string(column);
+            if (user) snprintf(buf, sizeof buf, " UserID=0x%08X", user), s += buf;
+            if (width >= 0) s += " Width=" + std::to_string(width);
+            if (weight >= 0) snprintf(buf, sizeof buf, " Weight=%.4f", weight), s += buf;
+            if (visible >= 0) s += " Visible=" + std::to_string(visible);
+            if (order >= 0) s += " Order=" + std::to_string(order);
+            if (sort >= 0) s += " Sort=" + std::to_string(sort) + dir;
+            out += s + "\n";
+        }
+    }
+    return out;
+}
+
+// (the caller holds ImGui's frame: g_frame_lock, or a plugin's call within the frame)
+extern "C" void overlay_ini_load(const char *data, size_t n) {
+    std::string s = ini_filter(data, n);
+    ImGui::LoadIniSettingsFromMemory(s.c_str(), s.size());
+}
+
+static void ini_read(void) {
+    FILE *f = fopen(INI_PATH, "rb");
+    if (!f) return;
+    std::string data;
+    char buf[65536];
+    size_t got;
+    while (data.size() <= INI_MAX && (got = fread(buf, 1, sizeof buf, f)) > 0) data.append(buf, got);
+    fclose(f);
+    overlay_ini_load(data.data(), data.size());
+}
+
+static void ini_save_if_wanted(void) {  // (after the frame's Render)
+    ImGuiIO &io = ImGui::GetIO();
+    if (!io.WantSaveIniSettings) return;
+    io.WantSaveIniSettings = false;
+    size_t n = 0;
+    const char *s = ImGui::SaveIniSettingsToMemory(&n);
+    if (FILE *f = fopen(INI_PATH, "wt")) {
+        fwrite(s, 1, n, f);
+        fclose(f);
+    }
+}
+
 // The context, ImGui's own font and Forge's style at 12 px: from the start (overlay_init_early), Forge's settings
 // once its config is read (overlay_init). (Under g_frame_lock: the loading screen may be drawing.)
 // cjk_font: a mod's Chinese font (NULL: none), merged into the menus' font ahead of the release's, which still gives
@@ -657,17 +938,24 @@ static bool context_init(const char *font_path, const char *cjk_font, float font
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGuiIO &io = ImGui::GetIO();
-        io.IniFilename = "forge_imgui.ini";  // (window positions; in the game folder, beside mhgurecomp.ini)
+        io.IniFilename = nullptr;  // (forge_imgui.ini: read and written above)
+        io.LogFilename = nullptr;  // (ImGui's log goes to no file: plugins' LogToFile opens nothing)
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
         io.BackendPlatformName = "mhgurecomp";
+        // A link a plugin draws (TextLinkOpenURL) opens nothing: the OS would open whatever it names
+        ImGui::GetPlatformIO().Platform_OpenInShellFn = [](ImGuiContext *, const char *path) {
+            LOG("[forge] a plugin's link to %.200s: not opened\n", path ? path : "");
+            return false;
+        };
+        ini_read();
     }
     ImGuiIO &io = ImGui::GetIO();
     g_font_size = font_size > 0 ? font_size : 12.0f;
     ImFontConfig cfg;
     cfg.SizePixels = g_font_size;
     std::string mod = cjk_font ? cjk_font : "";
-    ImFont *font = font_path ? io.Fonts->AddFontFromFileTTF(utf8_path(font_path).c_str(), g_font_size, &cfg) : nullptr;
+    ImFont *font = font_path ? font_add(font_path, cfg) : nullptr;
     if (font) io.FontDefault = font;
     // (ImGui's own; again when a mod's Chinese font comes after another was merged: the first source that has a glyph
     // is the one drawn, so the mod's goes into a font of its own, ahead of the release's)
@@ -680,7 +968,7 @@ static bool context_init(const char *font_path, const char *cjk_font, float font
     }
     g_ui_font = ui;
     if (!mod.empty() && g_ui_cjk.empty()) {
-        if (font_merge(ui, mod.c_str())) g_ui_cjk = mod;
+        if (font_merge(ui, mod.c_str(), 0, true)) g_ui_cjk = mod;
         else LOG("[overlay] Chinese glyphs: %s did not load\n", mod.c_str());
     }
     std::string release = g_ui_release ? std::string() : release_font("mhgurecomp-cjk.otf");
@@ -1133,6 +1421,35 @@ static bool tex_create_failed(ImTextureData *tex) {
 static bool tex_create_failed(ImTextureData *) { return false; }
 #endif
 
+// Plugins reach ImGui's textures (their mirrors, runtime/forge_imgui.c) and draw with texture references of their own.
+// A texture's update rectangle is kept inside it (the backend copies that rectangle of its pixels), and a draw naming a
+// texture by a bare ID (no ImTextureData) must name one of ImGui's textures or a plugin's registered one (a tag):
+// anything else would reach the Vulkan driver as a descriptor set handle. Such a draw is left out (an empty clip, as
+// draw_snap does).
+static void tex_update_rect_clamp(ImTextureData *tex) {
+    ImTextureRect &r = tex->UpdateRect;
+    int w = tex->Width > 0 ? tex->Width : 0, h = tex->Height > 0 ? tex->Height : 0;
+    if (r.x > w) r.x = (unsigned short)w;
+    if (r.y > h) r.y = (unsigned short)h;
+    if (r.x + r.w > w) r.w = (unsigned short)(w - r.x);
+    if (r.y + r.h > h) r.h = (unsigned short)(h - r.y);
+}
+static bool user_tex_tagged(uint64_t id);
+static void snap_texids_check(void) {
+    std::vector<ImTextureID> known;
+    for (ImTextureData *tex : ImGui::GetPlatformIO().Textures)
+        if (tex->TexID != ImTextureID_Invalid) known.push_back(tex->TexID);
+    for (ImDrawList *list : g_snap.CmdLists)
+        for (ImDrawCmd &cmd : list->CmdBuffer) {
+            if (cmd.UserCallback || cmd.TexRef._TexData || user_tex_tagged(cmd.TexRef._TexID)) continue;
+            if (std::find(known.begin(), known.end(), cmd.TexRef._TexID) != known.end()) continue;
+            static bool told;
+            if (!told) told = true, LOG("[forge] a plugin draws with texture %llx, which is none of ImGui's: left out\n",
+                                        (unsigned long long)cmd.TexRef._TexID);
+            cmd.ClipRect = ImVec4(0, 0, 0, 0);
+        }
+}
+
 void overlay_frame(void *cpu) {
     if (!g_ready) return;
     std::lock_guard<std::mutex> frame(g_frame_lock);
@@ -1230,6 +1547,7 @@ void overlay_frame(void *cpu) {
     if (hdr_stats) draw_hdr_analysis(g_hdr_stats, scale);
     if (loading) draw_loading(now, scale, loading);
     ImGui::Render();
+    ini_save_if_wanted();
 
     ImDrawData *dd = ImGui::GetDrawData();
     bool tex_failed = false;
@@ -1237,6 +1555,7 @@ void overlay_frame(void *cpu) {
         for (ImTextureData *tex : *dd->Textures)
             if (tex->Status != ImTextureStatus_OK) {
                 bool create = tex->Status == ImTextureStatus_WantCreate;
+                tex_update_rect_clamp(tex);
                 vk_lock();
                 ImGui_ImplVulkan_UpdateTexture(tex);
                 if (create && tex->TexID == ImTextureID_Invalid) tex_failed |= tex_create_failed(tex);
@@ -1246,6 +1565,7 @@ void overlay_frame(void *cpu) {
     snap_clear();
     if (tex_failed) return;  // (nothing drawn this frame: a draw naming a texture with no descriptor set is an assert)
     for (ImDrawList *list : dd->CmdLists) g_snap.CmdLists.push_back(list->CloneOutput());
+    snap_texids_check();
     g_snap.CmdListsCount = dd->CmdListsCount;
     g_snap.TotalIdxCount = dd->TotalIdxCount;
     g_snap.TotalVtxCount = dd->TotalVtxCount;
@@ -1327,11 +1647,13 @@ static void loading_frame(VkCommandBuffer cb, const OverlayTarget *t) {
     ImGui::NewFrame();
     draw_loading(now, scale, 1);
     ImGui::Render();
+    ini_save_if_wanted();
     ImDrawData *dd = ImGui::GetDrawData();
     if (dd->Textures)  // (the font atlas, the first time: the Vulkan lock is held already)
         for (ImTextureData *tex : *dd->Textures)
             if (tex->Status != ImTextureStatus_OK) {
                 bool create = tex->Status == ImTextureStatus_WantCreate;
+                tex_update_rect_clamp(tex);
                 ImGui_ImplVulkan_UpdateTexture(tex);
                 if (create && tex->TexID == ImTextureID_Invalid && tex_create_failed(tex)) return;
             }
@@ -1350,6 +1672,7 @@ static void loading_frame(VkCommandBuffer cb, const OverlayTarget *t) {
 #define USER_TEX_MAX 256
 #define USER_TEX_TAG 0x7E57000000000000ull
 #define USER_TEX_TAG_MASK 0xFFFF000000000000ull
+static bool user_tex_tagged(uint64_t id) { return (id & USER_TEX_TAG_MASK) == USER_TEX_TAG; }
 #define USER_TEX_FREE_AFTER 10  // presents (the backend's ImageCount is 8)
 struct UserTex {
     bool live;

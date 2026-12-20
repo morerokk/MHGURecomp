@@ -173,7 +173,11 @@ static void check_file(const char *path) {
 bool gamelib_load(char *why, size_t why_size) {
     if (g_tables) return true;
     char path[1100];
+#ifdef __ANDROID__
+    const char *env = NULL;  // (always the APK's own: an environment there comes from env.txt, which other apps may write)
+#else
     const char *env = getenv("MHGU_GAME_LIB");
+#endif
     if (env && *env) {
         snprintf(path, sizeof path, "%s", env);
     } else {

@@ -1517,7 +1517,8 @@ static uint32_t leading_clears(uint32_t w, uint32_t h, bool stencil) {
     uint32_t got = 0;
     uint64_t p = cur_rec;
     for (int n = 0; n < 64; n++) {
-        const CmdRec *r = (const CmdRec *)cmd_ptr(p);
+        const CmdRec *r = cmd_rec(p);
+        if (!r) return got;
         bool full = sc[0] <= 0 && sc[1] <= 0 && (int64_t)sc[0] + sc[2] >= w && (int64_t)sc[1] + sc[3] >= h;
         switch (r->op) {
         case CMD_JUMP: p = r->x[0]; continue;
@@ -5285,18 +5286,25 @@ void vk_present_draw_hdr(VkCommandBuffer cb, VkRenderPass rp, TexBackend *b, flo
 // ================================================================== executor
 void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
 
+// A list that leads somewhere that is not a record (nvn.h cmd_rec) ends there
+static void bad_list(uint64_t p) {
+    static bool logged;
+    if (!logged) { logged = true; LOG("[nvn] a command list leads to %llx, not a record: list ended (logged once)\n", (unsigned long long)p); }
+}
+
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     for (int guard = 0; guard < 10000000; guard++) {
-        CmdRec *r = (CmdRec *)cmd_ptr(p);
+        CmdRec *r = cmd_rec(p);
+        if (!r) { bad_list(p); return; }
         void *x = r->extra;
         cur_rec = p;
         switch (r->op) {
         case CMD_END: return;
         case CMD_JUMP: p = r->x[0]; continue;
         case CMD_CALL: {
-            const uint64_t *h = x;
-            for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) exec_list(h[i], depth + 1);
+            const uint64_t *h = x;  // (the handles are the record's own: at most what its size holds)
+            for (uint64_t i = 0; i < r->x[0] && i < (r->size - sizeof *r) / 8 && depth < 8; i++) exec_list(h[i], depth + 1);
             break;
         }
         case CMD_BIND_PROGRAM: st.program = (NvnProgram *)(uintptr_t)r->x[0]; break;
@@ -5306,12 +5314,12 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_BIND_DEPTH_STENCIL: memcpy(st.ds, x, 8); break;
         case CMD_BIND_MULTISAMPLE: memcpy(st.ms, x, 0x18); break;
         case CMD_BIND_POLYGON: memcpy(st.poly, x, 4); break;
-        case CMD_BIND_VERTEX_ATTRIB:
-            st.nattrib = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
+        case CMD_BIND_VERTEX_ATTRIB:  // (counts as unsigned: a negative one was a huge copy)
+            st.nattrib = r->x[0] > 16 ? 16 : (int)r->x[0];
             memcpy(st.attrib, x, st.nattrib * 4);
             break;
         case CMD_BIND_VERTEX_STREAM:
-            st.nstream = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
+            st.nstream = r->x[0] > 16 ? 16 : (int)r->x[0];
             memcpy(st.stream, x, st.nstream * 8);
             break;
         case CMD_BIND_VERTEX_BUFFERS:
@@ -5339,7 +5347,7 @@ static void exec_list(uint64_t handle, int depth) {
             const RtRec *rt = x;
             RtState prev = st.rt;  // the same targets again: keep the pass
             memset(&st.rt, 0, sizeof st.rt);
-            st.rt.ncolor = (int)r->x[0] > 8 ? 8 : (int)r->x[0];
+            st.rt.ncolor = r->x[0] > 8 ? 8 : (int)r->x[0];
             for (int i = 0; i < st.rt.ncolor; i++) {
                 st.rt.color[i] = (NvnTexture *)(uintptr_t)rt->tex[i];
                 st.rt.cview[i] = rt->views[i];
@@ -5433,7 +5441,7 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_DRAW_ARRAYS: draw(r, false); break;
         case CMD_DRAW_ELEMENTS: draw(r, true); break;
         case CMD_UPDATE_UNIFORM_BUFFER:
-            if (guest_range_ok(r->x[0] + r->x[2], r->x[3])) memcpy(G2H((uint32_t)(r->x[0] + r->x[2])), x, r->x[3]);
+            if (r->x[3] <= r->size - sizeof *r && guest_range_ok(r->x[0] + r->x[2], r->x[3])) memcpy(G2H((uint32_t)(r->x[0] + r->x[2])), x, r->x[3]);
             gcopy_gen++;  // (copies shared within the submission are stale now)
             break;
         case CMD_FENCE_SYNC:

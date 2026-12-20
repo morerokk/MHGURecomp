@@ -728,7 +728,9 @@ HLE_FUNC("forge_hook_createWithContext", f_hook_create_ctx) {
 HLE_FUNC("forge_hook_updateContext", f_hook_update_ctx) {
     uint32_t h = ARG(0);
     // (libnx: Module_Libnx 345, LibnxError_BadInput 11)
-    if (!kernel_mapped(h, HOOK_SIZE) || !LD8(h + 20) || !LD32(h + 16) || !kernel_mapped(LD32(h + 16), 4)) {
+    // (the context's word: 4-aligned, as Forge's own store is an aligned one, and the host's atomic store must be)
+    if (!kernel_mapped(h, HOOK_SIZE) || !LD8(h + 20) || !LD32(h + 16) || (LD32(h + 16) & 3) ||
+        !kernel_mapped(LD32(h + 16), 4)) {
         RET(MAKE_RESULT(345, 11));
         return;
     }
@@ -1497,16 +1499,23 @@ HLE_FUNC("forge_socket_deinit", f_sock_deinit) {  // (nn::socket::Finalize)
 
 // -mtp=soft code reads its thread pointer through this: the thread's own block (the TCB, then each plugin's __thread
 // data, loader.c: R_ARM_TLS_TPOFF32). It is made when the thread first asks and goes back to a free list when the thread
-// ends, so threads that come and go reuse the same few blocks (guest memory is never freed).
+// ends, so threads that come and go reuse the same few blocks (guest memory is never freed). The list is the host's,
+// with each block's size: a list linked through the blocks themselves would be guest memory a plugin can write, and the
+// next thread's block (zeroed here) would be wherever it pointed. A block is reused only for the size it was made at
+// (a plugin loaded later may make the TLS block larger).
 static pthread_key_t tp_key;
 static pthread_once_t tp_once = PTHREAD_ONCE_INIT;
-static uint32_t tp_free;  // blocks not in use, linked through their first word
+static struct { uint32_t addr, size; } *tp_free;  // blocks not in use
+static int tp_nfree, tp_cap;
 
-static void tp_return(void *blk) {
-    uint32_t b = (uint32_t)(uintptr_t)blk;
+static void tp_return(void *v) {  // (the key's value: the block's size << 32 | its address)
     pthread_mutex_lock(&forge_lock);
-    ST32(b, tp_free);
-    tp_free = b;
+    if (tp_nfree == tp_cap) {
+        int cap = tp_cap ? 2 * tp_cap : 16;
+        void *grown = realloc(tp_free, (size_t)cap * sizeof *tp_free);
+        if (grown) tp_free = grown, tp_cap = cap;
+    }
+    if (tp_nfree < tp_cap) tp_free[tp_nfree].addr = (uint32_t)(uintptr_t)v, tp_free[tp_nfree++].size = (uint32_t)((uintptr_t)v >> 32);
     pthread_mutex_unlock(&forge_lock);
 }
 static void tp_setup(void) { pthread_key_create(&tp_key, tp_return); }
@@ -1518,11 +1527,12 @@ HLE_FUNC("__aeabi_read_tp", f_read_tp) {
         uint32_t size = (loader_tls_block_size() + 63) & ~63u;
         if (size < 64) size = 64;
         pthread_mutex_lock(&forge_lock);
-        if ((blk = tp_free)) tp_free = LD32(blk);
+        for (int i = tp_nfree - 1; i >= 0 && !blk; i--)
+            if (tp_free[i].size == size) blk = tp_free[i].addr, tp_free[i] = tp_free[--tp_nfree];
         pthread_mutex_unlock(&forge_lock);
         if (blk) memset(G2H(blk), 0, size);  // (a thread's __thread data starts zeroed)
         else blk = hle_alloc(size);
-        pthread_setspecific(tp_key, (void *)(uintptr_t)blk);
+        pthread_setspecific(tp_key, (void *)((uintptr_t)size << 32 | blk));
     }
     RET(blk);
 }

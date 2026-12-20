@@ -35,6 +35,8 @@ bool room_connected(void);  // joined (stays so until it is lost or room_leave)
 // member's address. Error text in err (may be NULL).
 bool room_join(const char *server, const char *nick, const char *password, uint8_t fake_ip[4], char *err, int err_size);
 void room_leave(void);
+// Starts ENet once, for this and the room server (roomsrv.c), with memory that comes cleared. false when it can't.
+bool room_enet_init(void);
 void room_own_ip(uint8_t ip[4]);
 void room_send_ldn(uint8_t type, const uint8_t local_ip[4], const uint8_t remote_ip[4], bool broadcast, const void *data,
                    uint32_t len);

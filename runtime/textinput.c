@@ -74,8 +74,10 @@ void textinput_type(const char *s) {
         while (*s) {
             size_t n = 1;  // one character (its UTF-8 bytes)
             while (s[n] && ((unsigned char)s[n] & 0xC0) == 0x80) n++;
-            bool control = (unsigned char)*s < 0x20 || *s == 0x7f;  // (pasted line breaks, tabs)
-            if (!control) {
+            unsigned char b = (unsigned char)*s;
+            size_t want = b < 0x80 ? 1 : b >= 0xC0 && b < 0xE0 ? 2 : b >= 0xE0 && b < 0xF0 ? 3 : b >= 0xF0 && b < 0xF8 ? 4 : 0;
+            bool control = b < 0x20 || b == 0x7f;  // (pasted line breaks, tabs)
+            if (!control && n == want) {  // (a broken character, such as a lead byte without the rest, is left out)
                 if ((g_max_chars > 0 && chars >= g_max_chars) || len + n > TEXT_MAX) break;
                 memcpy(g_text + len, s, n);
                 g_text[len += n] = 0;

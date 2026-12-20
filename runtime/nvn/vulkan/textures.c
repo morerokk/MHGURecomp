@@ -567,6 +567,29 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     const FormatInfo *fi = t->layout.fmt;
     if (!fi || !fi->bpb) return;
     VkFmt mf = fmt_of(t->format);
+    // The storage is hashed, deswizzled and copied from guest memory with the builder's sizes: it must lie inside the
+    // guest window (vk_pages_changed's test, over the whole window: textures need not be in the heap). Dimensions past
+    // any real texture's are refused first, so the sizes below cannot wrap.
+    // (A linear texture's rows are read stride apart after its layers' offsets: bounded generously, as real ones sit
+    // far below the window's end.)
+    const TexLayout *tl = &t->layout;
+    bool bad = tl->width > 65536 || tl->height > 65536 || tl->depth > 65536 || tl->layers > 65536 || tl->levels > 32 ||
+               t->addr >= GUEST_SPACE;
+    if (!bad) {
+        typedef unsigned __int128 u128;
+        u128 span = (u128)tegra_layer_size(tl) * (tl->layers ? tl->layers : 1);
+        if (t->stride) span += (u128)t->stride * tl->height + (u128)tl->width * 16;
+        bad = span > GUEST_SPACE - t->addr;
+    }
+    if (bad) {
+        static bool logged;
+        if (!logged) {
+            logged = true;
+            LOG("[vk] texture at %llx (%ux%ux%u, %u layers, %u levels) outside the guest window: not uploaded (logged once)\n",
+                (unsigned long long)t->addr, tl->width, tl->height, tl->depth, tl->layers, tl->levels);
+        }
+        return;
+    }
     uint64_t total = tegra_total_size(&t->layout);
     b->checked_frame = frame + 1;
     if (t->flags & 0x10) b->dynamic = true;

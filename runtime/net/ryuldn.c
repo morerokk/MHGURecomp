@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#include <errno.h>
 #include <string.h>
 
 #include "../config.h"
@@ -135,9 +136,27 @@ static bool send_all(rsock s, const void *b, size_t n) {
     }
     return true;
 }
-static bool recv_all(rsock s, void *b, size_t n) {
+// Waits up to ms for s to have something to read: true when it has (or failed: recv then says so).
+static bool readable(rsock s, int ms) {
+#ifdef _WIN32
+    fd_set r;
+    FD_ZERO(&r);
+    FD_SET(s, &r);
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    return select(0, &r, NULL, NULL, &tv) != 0;
+#else
+    struct pollfd p = {s, POLLIN, 0};
+    int k = poll(&p, 1, ms);
+    return k > 0 || (k < 0 && errno != EINTR);
+#endif
+}
+// (waits in short steps and gives up once *stop is set: on Windows shutdown alone doesn't wake a recv that waits, and
+// conn_close waits for the reader)
+static bool recv_all(rsock s, void *b, size_t n, volatile bool *stop) {
     char *p = b;
     while (n) {
+        if (*stop) return false;
+        if (!readable(s, 100)) continue;
         int k = recv(s, p, (int)(n > 0x10000 ? 0x10000 : n), 0);
         if (k <= 0) return false;
         p += k, n -= (size_t)k;
@@ -200,6 +219,8 @@ typedef struct Conn {
     bool has_th;
     pthread_mutex_t mu, wmu;  // mu: the state below; wmu: one writer at a time
     volatile bool alive;      // the connection is up (cleared by the reader or by close)
+    volatile bool stop;       // conn_close: the reader ends
+    int users;                // (under g_mu) callers that took it as the lobby's (take_conn): conn_close waits for them
     bool broken;              // a send failed (under wmu): nothing more is sent, the socket is shut down
     bool p2p;                 // a host's proxy: only ProxyConfig and ProxyData
     int srv;
@@ -223,10 +244,26 @@ typedef struct Conn {
 #define CONN_IN_LOBBY(c) ((c)->peer ? (c)->in_lobby : g_in_lobby)
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_idle = PTHREAD_COND_INITIALIZER;  // a connection's users went back to 0
 static Conn *g_main;       // the server connection of the lobby we are in
 static Conn *g_p2p;        // the host's proxy, if it offered one
 static volatile bool g_in_lobby;
 static bool g_p2p_expected, g_p2p_ready;
+
+// The lobby's connection, for a caller outside g_mu: the host's proxy when it offered one and p2p is set, else the server
+// connection; NULL outside a lobby. It stays valid until put_conn (ryu_leave may close it meanwhile: conn_close waits).
+static Conn *take_conn(bool p2p) {
+    pthread_mutex_lock(&g_mu);
+    Conn *c = !g_in_lobby ? NULL : p2p && g_p2p ? g_p2p : g_main;
+    if (c) c->users++;
+    pthread_mutex_unlock(&g_mu);
+    return c;
+}
+static void put_conn(Conn *c) {
+    pthread_mutex_lock(&g_mu);
+    if (!--c->users) pthread_cond_broadcast(&g_idle);
+    pthread_mutex_unlock(&g_mu);
+}
 
 static bool conn_send(Conn *c, uint8_t type, const void *a, uint32_t alen, const void *b, uint32_t blen) {
     if (!c || !c->alive || (uint64_t)alen + blen > MAX_PAYLOAD) return false;
@@ -250,11 +287,11 @@ static void *reader(void *arg) {
     Conn *c = arg;
     static __thread uint8_t buf[MAX_PACKET];
     uint8_t h[HDR];
-    while (recv_all(c->s, h, HDR)) {
+    while (recv_all(c->s, h, HDR, &c->stop)) {
         int32_t size;
         memcpy(&size, h + 8, 4);
         if (get32(h) != MAGIC || h[5] != 1 || size < 0 || (uint32_t)size > MAX_PAYLOAD) break;
-        if (size && !recv_all(c->s, buf, (size_t)size)) break;
+        if (size && !recv_all(c->s, buf, (size_t)size, &c->stop)) break;
         handle(c, h[4], buf, (uint32_t)size);
     }
     pthread_mutex_lock(&c->mu);
@@ -268,12 +305,17 @@ static void *reader(void *arg) {
     } else if (was && c->deliver) {
         // The connection broke while we were in a lobby through it.
         bool ours;
+        Conn *m = NULL;
         pthread_mutex_lock(&g_mu);
         ours = c == g_main || c == g_p2p;
-        if (ours && c == g_p2p && g_main && g_in_lobby) conn_send(g_main, P_DISCONNECT, (uint8_t[4]){0}, 4, NULL, 0);
+        if (ours && c == g_p2p && g_main && g_in_lobby) m = g_main, m->users++;  // (told below, outside g_mu)
         if (ours && g_in_lobby) g_in_lobby = false;
         else ours = false;
         pthread_mutex_unlock(&g_mu);
+        if (m) {
+            conn_send(m, P_DISCONNECT, (uint8_t[4]){0}, 4, NULL, 0);
+            put_conn(m);
+        }
         if (ours) {
             LOG("[ryuldn] the connection to the lobby was lost\n");
             if (g_hooks.lobby) g_hooks.lobby(NULL);
@@ -309,15 +351,25 @@ static Conn *conn_open(const Server *sv, int srv_index, bool deliver, bool hands
     return c;
 }
 
+// Not from c's own reader, nor while this thread holds c from take_conn. Others still using c (a send can wait up to
+// SEND_MS) are waited for before it is freed.
 static void conn_close(Conn *c) {
     if (!c) return;
     pthread_mutex_lock(&c->mu);
     c->deliver = false;  // (the reader stays quiet)
     pthread_mutex_unlock(&c->mu);
+    c->stop = true;
     rshutdown(c->s);
     if (c->has_th) pthread_join(c->th, NULL);
     c->alive = false;
+    pthread_mutex_lock(&g_mu);
+    while (c->users) pthread_cond_wait(&g_idle, &g_mu);
+    pthread_mutex_unlock(&g_mu);
+    pthread_mutex_lock(&c->wmu);  // (and for any writer still inside conn_send)
+    pthread_mutex_unlock(&c->wmu);
     rclose(c->s);
+    pthread_mutex_destroy(&c->mu);
+    pthread_mutex_destroy(&c->wmu);
     free(c);
 }
 
@@ -357,15 +409,16 @@ static void p2p_start(Conn *main, const uint8_t *d, uint32_t n) {
     // One proxy per lobby, and only while this server connection is still the lobby's: ryu_leave() may be closing main
     // meanwhile (it waits for this thread), and a second offer would leave the first connection behind.
     pthread_mutex_lock(&g_mu);
-    bool keep = g_main == main && !g_p2p;
-    if (keep) g_p2p = p;
+    bool keep = g_main == main && !g_p2p, had = g_p2p != NULL;
+    if (keep) g_p2p = p, p->users++;  // (ryu_leave may close it as soon as it is g_p2p: held for the send below)
     pthread_mutex_unlock(&g_mu);
     if (!keep) {
-        LOG("[ryuldn] ignored an offer of the host's own proxy (%s:%d): %s\n", ip, sv.port, g_p2p ? "it already has one" : "leaving the lobby");
+        LOG("[ryuldn] ignored an offer of the host's own proxy (%s:%d): %s\n", ip, sv.port, had ? "it already has one" : "leaving the lobby");
         conn_close(p);
         return;
     }
     conn_send(p, P_EXTERNAL_PROXY, d, 0x26, NULL, 0);
+    put_conn(p);
     LOG("[ryuldn] the host runs its own proxy (%s:%d): connected to it\n", ip, sv.port);
 }
 
@@ -677,21 +730,33 @@ void ryu_leave(void) {
 bool ryu_in_lobby(void) { return g_in_lobby; }
 
 void ryu_set_advertise(const void *data, uint32_t len) {
-    if (g_in_lobby && g_main) conn_send(g_main, P_SET_ADVERTISE, data, len > ADV_MAX ? ADV_MAX : len, NULL, 0);
+    Conn *m = take_conn(false);
+    if (!m) return;
+    conn_send(m, P_SET_ADVERTISE, data, len > ADV_MAX ? ADV_MAX : len, NULL, 0);
+    put_conn(m);
 }
 void ryu_set_accept_policy(uint8_t policy) {
-    if (g_in_lobby && g_main) conn_send(g_main, P_SET_ACCEPT_POLICY, &policy, 1, NULL, 0);
+    Conn *m = take_conn(false);
+    if (!m) return;
+    conn_send(m, P_SET_ACCEPT_POLICY, &policy, 1, NULL, 0);
+    put_conn(m);
 }
 
 bool ryu_reject(uint32_t node_id, uint32_t reason) {
-    Conn *m = g_main;
-    if (!g_in_lobby || !m) return false;
+    Conn *m = take_conn(false);
+    if (!m) return false;
     uint8_t r[8];
     put32(r, node_id), put32(r + 4, reason);
+    pthread_mutex_lock(&m->mu);
     m->reject_done = false, m->net_err = E_NONE;
+    pthread_mutex_unlock(&m->mu);
     conn_send(m, P_REJECT, r, 8, NULL, 0);
     wait_for(m, &m->reject_done, REJECT_MS);
-    return m->reject_done && m->net_err == E_NONE;
+    pthread_mutex_lock(&m->mu);
+    bool ok = m->reject_done && m->net_err == E_NONE;
+    pthread_mutex_unlock(&m->mu);
+    put_conn(m);
+    return ok;
 }
 
 void ryu_send(const RyuProxy *p, const void *data, uint32_t len) {
@@ -700,8 +765,10 @@ void ryu_send(const RyuProxy *p, const void *data, uint32_t len) {
     put32(h, p->src_ip), put16(h + 4, p->src_port), put32(h + 6, p->dst_ip), put16(h + 10, p->dst_port);
     put32(h + 12, p->proto);
     put32(h + PROXYINFO, len);
-    Conn *c = g_p2p ? g_p2p : g_main;  // the host's own proxy relays when it offered one
+    Conn *c = take_conn(true);  // the host's own proxy relays when it offered one
+    if (!c) return;
     conn_send(c, P_PROXY_DATA, h, sizeof h, data, len);
+    put_conn(c);
 }
 
 // ---- peers: further clients of the server we host on, for players in a suyu room (xbridge.c)

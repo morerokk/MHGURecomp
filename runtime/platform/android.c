@@ -4,7 +4,8 @@
 // the game's exefs / romfs in its data/ there, and the settings, saves, caches, mods, cheats and log.txt go beside
 // them, as in the PC build's game folder. The device's own file managers can't open Android/data since Android 11, so
 // the player can choose another folder for all of it (the Android tab's Files folder: android_home, below). Android gives no app an environment to start with, so the debug variables
-// (MHGU_QUICKHUNT, MHGU_NO_BC...) come from env.txt in that folder: one NAME=value per line, # for comments.
+// (MHGU_QUICKHUNT, MHGU_NO_BC...) come from env.txt in that folder: one NAME=value per line, # for comments. Only the
+// ones in env_allowed (below) are taken: other apps may write that folder.
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -72,6 +73,19 @@ static const char *android_path(const char *rel) {
     return path;
 }
 
+// env.txt sits in the files folder, which other apps can write (Android 10's shared storage; a chosen folder with "All
+// files access"), so only these switches are taken from it: workarounds and logs players are pointed at, and the test
+// ones that reach nothing the settings file beside it can't (the save and game files folders). The others are left
+// out, chiefly those that choose native code or reach the game's memory (MHGU_GAME_LIB, MHGU_CONTROL, MHGU_VK_DRIVER:
+// the driver is the app's own choice now, MHGUActivity), and are named in the log (android_config_loaded).
+static const char *const env_allowed[] = {
+    "MHGU_NO_BC", "MHGU_VK11", "MHGU_VK_NO_POLL", "MHGU_VK_NO_INT64", "MHGU_HDR_COMPOSE",  // (graphics)
+    "MHGU_WRITE_WATCH", "MHGU_NO_WRITE_WATCH", "MHGU_SLEEP_LIMITER", "SDL_AUDIO_DEVICE_SAMPLE_FRAMES",
+    "MHGU_FPS", "MHGU_SLEEP_LIMITER_LOG", "MHGU_WRITE_TRACKING_STATS", "MHGU_VK_STATS", "MHGU_FSR_LOG",  // (logs)
+    "MHGU_SAVE_DIR", "MHGU_DATA_DIR", "MHGU_QUICKHUNT", "MHGU_SHOT_AT",  // (tests: docs/research/android.md)
+};
+static char env_ignored[600];  // (the names left out, for the log once it is open)
+
 void android_load_env(void) {
     char path[1100];
     snprintf(path, sizeof path, "%s/env.txt", android_home());
@@ -83,7 +97,14 @@ void android_load_env(void) {
         char *eq = strchr(line, '=');
         if (line[0] == '#' || !eq || eq == line) continue;
         *eq = 0;
-        setenv(line, eq + 1, 1);
+        bool ok = false;
+        for (size_t i = 0; i < sizeof env_allowed / sizeof *env_allowed && !ok; i++) ok = !strcmp(line, env_allowed[i]);
+        if (ok) {
+            setenv(line, eq + 1, 1);
+        } else {
+            size_t n = strlen(env_ignored);
+            if (n + strlen(line) + 3 < sizeof env_ignored) snprintf(env_ignored + n, sizeof env_ignored - n, "%s%.64s", n ? ", " : "", line);
+        }
     }
     fclose(f);
 }
@@ -175,6 +196,7 @@ static void set_game_folder(const char *folder) {
 }
 
 void android_config_loaded(void) {
+    if (env_ignored[0]) LOG("[android] env.txt: not used on Android: %s\n", env_ignored);  // (log.txt is open by now)
     config_ready = true;
     if (pending) store_game_folder();
 }
@@ -235,15 +257,9 @@ int android_take_picked(char *out, size_t size) {
 void android_driver_label(char *out, size_t size) {
     out[0] = 0;
     char line[1024] = "";
-    const char *env = getenv("MHGU_VK_DRIVER");  // (env.txt: what the Drivers screen writes; the runtime reads it into the environment)
-    if (env && *env) {
-        snprintf(line, sizeof line, "%s", env);
-    } else {
-        FILE *f = fopen(android_path("vulkan_driver.txt"), "r");
-        if (!f) return;
-        if (fgets(line, sizeof line, f)) line[strcspn(line, "\r\n")] = 0;
-        fclose(f);
-    }
+    // (set by MHGUActivity from the app's private choice, only for a driver whose file still matches: vk_driver.c)
+    const char *env = getenv("MHGU_VK_DRIVER");
+    if (env && *env) snprintf(line, sizeof line, "%s", env);
     if (!*line) return;
     // (the driver's folder is its name: drivers/<name>/libvulkan.so)
     char *slash = strrchr(line, '/');

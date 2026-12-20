@@ -412,11 +412,29 @@ NVN(nvnTextureViewGetDepthStencilMode) { NvnTextureView *v = (NvnTextureView *)A
 NVN(nvnTextureViewGetTarget) { NvnTextureView *v = (NvnTextureView *)AP(0); *(uint32_t *)AP(1) = v->target; RET(!!(v->setmask & 32)); }
 NVN(nvnTextureViewCompare) { RET(memcmp(AP(0), AP(1), 0x1C) == 0); }
 
+// The bytes a block-linear level of d slices spans from its start (tegra.c copy_surface's furthest GOB, rounded up to
+// whole blocks): what a swizzle writes or a deswizzle reads there. (128 bits: the sizes are the guest's, and can't wrap.)
+typedef unsigned __int128 u128;
+static u128 bl_extent(const LevelLayout *l, uint32_t d, uint32_t bpb) {
+    uint32_t bh = l->block_height_log2, bd = l->block_depth_log2, gob_rows = 8u << bh;
+    uint64_t width_gobs = ((uint64_t)l->wb * bpb + 63) / 64, block_rows = ((uint64_t)l->hb + gob_rows - 1) / gob_rows;
+    uint64_t zblocks = ((uint64_t)d + (1u << bd) - 1) >> bd;
+    return (u128)zblocks * block_rows * width_gobs * (512ull << (bh + bd));
+}
+
 NVN(nvnTextureWriteTexels) {  // (texture, view, region, data): linear data into block-linear storage
     NvnTexture *t = HOST(NvnTexture, A(0));
     const int32_t *r = (const int32_t *)AP(2);  // xoffset, yoffset, zoffset, width, height, depth
     LevelLayout l = tegra_level(&t->layout, 0);
     if (A(2) && r[0] == 0 && r[1] == 0 && (uint32_t)r[3] == t->width && (uint32_t)r[4] == t->height) {
+        // (the storage and the data, sized by the texture's builder, must both lie in the guest window)
+        uint32_t d = r[5] > 0 ? (uint32_t)r[5] : 1, bpb = t->layout.fmt->bpb;
+        u128 data = (u128)l.wb * l.hb * d * bpb;
+        if ((uint32_t)t->addr + bl_extent(&l, d, bpb) > GUEST_SPACE || (uint32_t)A(3) + data > GUEST_SPACE) {
+            static bool logged;
+            if (!logged) { logged = true; LOG("[nvn] WriteTexels range outside the guest window: refused (logged once)\n"); }
+            return;
+        }
         tegra_swizzle(AP(3), (uint8_t *)G2H((uint32_t)t->addr) + l.offset, l.wb, l.hb, r[5] > 0 ? (uint32_t)r[5] : 1,
                       t->layout.fmt->bpb, l.block_height_log2, l.block_depth_log2);
         backend_pool_written(t->addr, tegra_total_size(&t->layout));
@@ -437,12 +455,23 @@ static void read_texels(NvnTexture *t, uint64_t view, uint64_t region, uint8_t *
     LevelLayout l = tegra_level(&t->layout, level);
     uint32_t x0 = (uint32_t)r[0], y0 = (uint32_t)r[1], z0 = (uint32_t)r[2];
     uint32_t w = (uint32_t)r[3], h = (uint32_t)r[4], d = r[5] > 0 ? (uint32_t)r[5] : 1;
-    if (x0 + w > l.w || y0 + h > l.h || z0 + d > (l.d ? l.d : 1)) { LOG("[nvn] ReadTexels region outside the level\n"); return; }
+    if ((uint64_t)x0 + w > l.w || (uint64_t)y0 + h > l.h || (uint64_t)z0 + d > (l.d ? l.d : 1)) { LOG("[nvn] ReadTexels region outside the level\n"); return; }
     uint32_t bpb = f->bpb;
     if (!row_stride) row_stride = (uint64_t)w * bpb;
     if (!img_stride) img_stride = row_stride * h;
-    const uint8_t *src = (const uint8_t *)G2H((uint32_t)t->addr) + l.offset;
     uint64_t row_bytes = (uint64_t)l.wb * bpb;
+    // Both ends must stay in the guest window: the strides are the caller's (64-bit), the storage address and the sizes
+    // the texture's builder's. (In 128 bits: nothing here can wrap.)
+    if (!w || !h) return;
+    u128 src_end = t->stride ? l.offset + ((u128)(z0 + d - 1) * l.hb + y0 + h - 1) * t->stride + (u128)(x0 + w) * bpb
+                             : l.offset + bl_extent(&l, l.d ? l.d : 1, bpb);  // (block-linear: the level is unswizzled whole)
+    u128 dst_end = H2G(dst) + (u128)(d - 1) * img_stride + (u128)(h - 1) * row_stride + (u128)w * bpb;
+    if (dst_end > GUEST_SPACE || (uint32_t)t->addr + src_end > GUEST_SPACE || (u128)row_bytes * l.hb * (l.d ? l.d : 1) > GUEST_SPACE) {
+        static bool logged;
+        if (!logged) { logged = true; LOG("[nvn] ReadTexels range outside the guest window: refused (logged once)\n"); }
+        return;
+    }
+    const uint8_t *src = (const uint8_t *)G2H((uint32_t)t->addr) + l.offset;
     uint8_t *lin = NULL;
     if (!t->stride) {  // block-linear: unswizzle the level, then cut the region out
         lin = malloc(row_bytes * l.hb * (l.d ? l.d : 1));

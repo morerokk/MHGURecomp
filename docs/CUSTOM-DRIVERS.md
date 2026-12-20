@@ -12,9 +12,13 @@ SDL, exactly as before.
 1. Download a driver zip made for your GPU (for Adreno: a Turnip build, such as the ones emulators like Eden or Winlator
    take). The zip has a `.so` and usually a `meta.json`.
 2. **Settings → Android → Vulkan driver → Import driver (.zip)...** and pick the zip. It is unpacked into
-   `drivers/<zip name>/` in the app's files folder.
-3. Pick the driver in the same list. The app restarts on it.
+   `drivers/<zip name>/` in the app's internal folder, and chosen.
+3. Or pick an imported driver in the same list. The app restarts on it.
 4. **System driver (default)** goes back.
+
+Only drivers imported this way are used. Files put into a `drivers/` folder by hand, a `vulkan_driver.txt` and an
+`MHGU_VK_DRIVER` line in `env.txt` no longer choose one (they did up to 0.23.2): after updating from such a version,
+pick the driver once more in the list.
 
 The log shows which driver is in use:
 
@@ -48,17 +52,15 @@ driver that time, and forgets the choice so that the next start is an ordinary o
 
 ```
 [vk] the last start was on /…/libvulkan_freedreno.so and never showed a frame: this one runs on the system driver
-[vk] the choice is forgotten (MHGU_VK_DRIVER in env.txt, vulkan_driver.txt): a driver can be picked again in the
-settings' Android tab
 ```
 
-- Only the `MHGU_VK_DRIVER` line of `env.txt` goes: the player's other variables and comments stay as they are.
-- `vulkan_driver.txt` goes too. The Java side copies it into `env.txt` at every start, so leaving it would put the
-driver back at the next one.
+- The app (`MHGUActivity`) sees the same marker before the game starts and forgets its choice, so the driver isn't set
+  again. Old places a choice was kept (an `MHGU_VK_DRIVER` line in `env.txt`, `vulkan_driver.txt`) are cleared too;
+  the player's other `env.txt` lines and comments stay as they are.
 - The marker goes with them, so this is one start, not a loop: the same driver can be picked again, and one that works
   from then on is used as before.
-- If the choice couldn't be cleared (the files folder is read-only for the app), the marker stays instead, and the
-  next start tries again rather than putting the driver back.
+- If the marker couldn't be cleared (the files folder is read-only for the app), it stays, and the next start runs on
+  the system driver again rather than putting the driver back.
 - If the marker can't be written, the chosen driver is not opened at all: that start uses the system driver and the
   choice stays.
 - A start on the system driver never writes the marker. An ordinary load failure (the file isn't there, it isn't a
@@ -72,16 +74,14 @@ the marker can be written (no room to write it, or a crash before the renderer s
 
 ## Where the choice is kept
 
-- `MHGU_VK_DRIVER=<absolute path>` in `env.txt`, in the app's files folder. The port reads that file into the
-  environment before the renderer starts, and the Drivers screen writes this line.
-- `vulkan_driver.txt` (one path) in the same folder: a hand-editable fallback, read only while `MHGU_VK_DRIVER` is
-  empty.
-- `vulkan_driver.pending`: the startup guard's marker, there only while a start on a chosen driver has not shown a
-  frame yet. See above; it is not a setting.
+- In the app's private preferences: the chosen `.so` (in the internal `files/drivers/<name>/`) and its SHA-256. At each
+  start `MHGUActivity` sets `MHGU_VK_DRIVER` to that file for the renderer, only while the file is still the one that
+  was chosen (same hash). `runtime/nvn/vulkan/vk_driver.c` opens nothing outside the internal `drivers/` folder.
+- `vulkan_driver.pending`: the startup guard's marker, in the visible files folder, there only while a start on a
+  chosen driver has not shown a frame yet. See above; it is not a setting.
 
 Android only loads native libraries from the app's *internal* folder (`/data/user/0/<package>/files`), not from
-`/sdcard/Android/data/...`. On every start, `MHGUActivity.syncDrivers()` therefore copies each imported driver into
-`files/drivers/<name>/` there and points `MHGU_VK_DRIVER` at that copy.
+`/sdcard/Android/data/...`: the import unpacks a driver straight there.
 
 ## How it loads
 

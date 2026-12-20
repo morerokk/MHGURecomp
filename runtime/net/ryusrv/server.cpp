@@ -139,7 +139,12 @@ struct Server::Impl {
     std::map<SessionKey, std::shared_ptr<Game>> games;
     std::map<SessionKey, std::array<u8, 6>> macs; // session id -> MAC, kept across reconnects
     std::set<std::array<u8, 6>> used_macs;
-    std::mt19937_64 rng{std::random_device{}()};
+    // Ids and MACs come from the OS's random source, not a generator: clients see them, and a generator's outputs would let
+    // one client work out the ids it hands others (and a 32-bit seed is a small search).
+    std::random_device os_random;
+    u64 rng() {
+        return u64{os_random()} << 32 | os_random();
+    }
     u64 next_serial = 1;
 
     std::uintptr_t listener = kInvalidSocket;
@@ -362,7 +367,11 @@ struct Server::Impl {
                 }
             }
         }
-        if (const auto it = macs.find(old_id); it != macs.end() && it->second == old_mac) {
+        // (not a MAC a client still here has: two clients with one MAC would take each other's packets)
+        const bool in_use = std::any_of(sessions.begin(), sessions.end(), [&](const auto& o) {
+            return o.get() != &s && o->initialized && !o->finished && o->mac == old_mac;
+        });
+        if (const auto it = macs.find(old_id); it != macs.end() && it->second == old_mac && !in_use) {
             s.mac = it->second;
         } else {
             s.mac = NewMac();
@@ -503,6 +512,12 @@ struct Server::Impl {
             return;
         }
         const auto game = it->second;
+        // A lobby made with a passphrase takes only clients that gave the same one (Scan lists it to them alone; an id
+        // learned elsewhere must not get around that). Answered as for a lobby that isn't there.
+        if (game->passphrase != s.passphrase) {
+            SendError(s, NetworkError::ConnectNotFound);
+            return;
+        }
         const u16 host_lcv = Get<u16>(game->info, Info::Nodes + NodeOff::Lcv);
         LOG_INFO(Network, "ryuldn server: client #{} wants to join: its version {}, the host's {}", s.serial, lcv, host_lcv);
         if (lcv > host_lcv) {

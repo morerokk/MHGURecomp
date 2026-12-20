@@ -274,16 +274,30 @@ static void *loop(void *arg) {
     return NULL;
 }
 
+// ENet for both sides of a room (roomsrv.c too). Its memory comes cleared: ENet puts a message together from fragments it
+// counts but doesn't check cover every byte, and the room passes messages on to other players, so gaps must not carry old
+// heap bytes. Running out of memory fails that one allocation (ENet checks every one) instead of ENet's abort().
+static void *enet_zalloc(size_t n) { return calloc(1, n); }
+static void enet_no_memory(void) {}
+bool room_enet_init(void) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static bool done;
+    pthread_mutex_lock(&mu);
+    if (!done) {
+        ENetCallbacks cb = {enet_zalloc, free, enet_no_memory};
+        done = enet_initialize_with_callbacks(ENET_VERSION, &cb) == 0;
+    }
+    bool ok = done;
+    pthread_mutex_unlock(&mu);
+    return ok;
+}
+
 bool room_join(const char *server, const char *nick, const char *password, uint8_t fake_ip[4], char *err, int err_size) {
-    static bool inited;
     char e[96] = "";
 #define FAIL(...) do { snprintf(e, sizeof e, __VA_ARGS__); goto fail; } while (0)
     pthread_mutex_lock(&g_jmu);
     leave_locked();
-    if (!inited) {
-        if (enet_initialize() != 0) FAIL("ENet did not start");
-        inited = true;
-    }
+    if (!room_enet_init()) FAIL("ENet did not start");
     char host[128];
     int port = DEFAULT_PORT;
     snprintf(host, sizeof host, "%s", server);

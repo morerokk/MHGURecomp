@@ -588,6 +588,9 @@ static void vfp_ldst(Cpu *c, uint32_t pc, uint32_t w) {
     }
     // VLDM / VSTM (IA with optional writeback, DB with writeback)
     uint32_t count = dbl ? imm8 / 2 : imm8, total = imm8 * 4, base = RR(c, pc, rn);
+    // (UNPREDICTABLE past s31 / d31: the count is 8 bits, and the register file is the end of the Cpu, so a list past
+    // it would write into the thread's state after it)
+    if (first + count > 32) bad(pc, w, "vldm / vstm past the last register");
     uint32_t ea = U ? base : base - total;
     for (uint32_t i = 0; i < count; i++) {
         if (dbl) {
@@ -867,6 +870,11 @@ static uint32_t coproc_svc(Cpu *c, uint32_t pc, uint32_t w) {
 
 // ================================================================ Advanced SIMD
 #define QREG(v, x) (((x) << 4) | (v))
+// A Q register operand is a d pair and must be even (UNDEFINED otherwise): an odd one, d31, would reach past the
+// register file, the end of the Cpu. regs: the operands that are Q registers, or'd.
+static inline void q_even(uint32_t pc, uint32_t w, uint32_t regs) {
+    if (__builtin_expect(regs & 1, 0)) bad(pc, w, "neon: odd Q register");
+}
 
 static inline uint64_t lget(Cpu *c, uint32_t d, uint32_t i, uint32_t size) {
     switch (size) {
@@ -892,6 +900,7 @@ static void three_same(Cpu *c, uint32_t pc, uint32_t w) {
     uint32_t A = BITS(w, 8, 4), B = BIT(w, 4), C = BITS(w, 20, 2), U = BIT(w, 24), Q = BIT(w, 6);
     uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
     uint32_t nd = Q ? 2 : 1, b21 = BIT(w, 21);
+    if (Q) q_even(pc, w, d | n | m);
     if (A == 1 && B == 1) {  // bitwise
         uint64_t t[2];
         for (uint32_t i = 0; i < nd; i++) {
@@ -1042,6 +1051,7 @@ static void modified_imm(Cpu *c, uint32_t pc, uint32_t w) {
     }
     if (op && kind == 0) v64 = ~v64;  // VMVN
     if (op && kind == 1) kind = 2;
+    if (Q) q_even(pc, w, d);
     for (uint32_t i = 0; i < (Q ? 2u : 1u); i++) {
         if (kind == 0) c->v.d[d + i] = v64;
         else if (kind == 1) c->v.d[d + i] |= v64;
@@ -1058,6 +1068,7 @@ static void three_diff(Cpu *c, uint32_t pc, uint32_t w, uint32_t U) {  // VMULL 
     uint32_t A = BITS(w, 8, 4), size = 8u << BITS(w, 20, 2);
     uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
     if (A != 0xC && A != 8 && A != 0xA) bad(pc, w, "neon 3diff");
+    q_even(pc, w, d);  // (the wide result)
     uint32_t wide = size * 2, cnt = 64 / size;
     uint64_t t[8];
     for (uint32_t i = 0; i < cnt; i++) {
@@ -1076,6 +1087,7 @@ static void two_scalar(Cpu *c, uint32_t pc, uint32_t w, uint32_t Q) {  // by-sca
     else { m = BITS(w, 0, 4); idx = BIT(w, 5); }
     uint32_t F = A & 1, op = A >> 2, cnt = (Q ? 128 : 64) / size;
     if (A == 0 || A == 1 || A == 4 || A == 5 || A == 8 || A == 9) {
+        if (Q) q_even(pc, w, d | n);
         if (F) {
             float s = nftz(c->v.f[m * 2 + idx]), t[4];
             for (uint32_t i = 0; i < cnt; i++) {
@@ -1094,6 +1106,7 @@ static void two_scalar(Cpu *c, uint32_t pc, uint32_t w, uint32_t Q) {  // by-sca
         return;
     }
     if (A == 2 || A == 6 || A == 0xA) {  // VMLAL / VMLSL / VMULL by scalar (U = bit 24)
+        q_even(pc, w, d);
         uint32_t wide = size * 2, k = 64 / size;
         uint64_t t[4], s = lget(c, m, idx, size);
         for (uint32_t i = 0; i < k; i++) {
@@ -1112,10 +1125,19 @@ static void vdup_core(Cpu *c, uint32_t w, uint32_t src) {
     uint32_t Q = BIT(w, 21), d = QREG(BITS(w, 16, 4), BIT(w, 7)), be = (BIT(w, 22) << 1) | BIT(w, 5);
     uint32_t size = be == 0 ? 32 : be == 1 ? 16 : be == 2 ? 8 : 0;
     if (!size) bad(0, w, "vdup size");
+    if (Q) q_even(0, w, d);
     for (uint32_t i = 0; i < (Q ? 128 : 64) / size; i++) lset(c, d, i, size, src);
 }
 
 static void two_misc(Cpu *c, uint32_t pc, uint32_t w) {  // (runtime/neon.c, shared with the recompiled code)
+    // (neon_2misc trusts its registers, as the lifter's are known good: which operands are Q registers here. The
+    // narrowing ones read a Q, VSHLL and VCVT.F32.F16 write one, the rest are both Q with the Q bit.)
+    uint32_t A = BITS(w, 16, 2), op = BITS(w, 7, 4), Q = BIT(w, 6);
+    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
+    if (A == 2 && (op == 4 || op == 5)) q_even(pc, w, m);
+    else if (A == 2 && !Q && op == 0xC) q_even(pc, w, m);
+    else if (A == 2 && !Q && (op == 6 || op == 0xE)) q_even(pc, w, d);
+    else if (Q) q_even(pc, w, d | m);
     if (!neon_2misc(c, w)) bad(pc, w, "neon 2misc");
 }
 
@@ -1130,6 +1152,9 @@ static void shift_imm(Cpu *c, uint32_t pc, uint32_t w) {  // VSHR / VSRA / VSHL 
     }
     uint64_t t[16], mk = lmask(size);
     uint32_t cnt = (Q ? 128 : 64) / size;
+    if (A == 10 && !L && !Q) q_even(pc, w, d);  // (VSHLL: a Q result; VSHRN: a Q source)
+    else if (A == 8 && !U && !L && !Q) q_even(pc, w, m);
+    else if (Q && (A <= 1 || A == 5)) q_even(pc, w, d | m);  // (VSHR / VSRA / VSHL; other forms are refused below)
     if (A == 0 || A == 1) {  // VSHR / VSRA
         uint32_t amt = L ? 64 - imm6 : size - shift;
         for (uint32_t i = 0; i < cnt; i++) {
@@ -1175,6 +1200,7 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
     }
     uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
     if (U && BITS(w, 20, 2) == 3 && BITS(w, 16, 4) == 0 && BITS(w, 8, 3) == 3 && !BIT(w, 4)) {  // AES
+        q_even(pc, w, d | m);
         switch (BITS(w, 6, 2)) {
         case 0: neon_aese(c, (int)d, (int)m); break;
         case 1: neon_aesd(c, (int)d, (int)m); break;
@@ -1186,6 +1212,8 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
     if (BITS(w, 20, 2) == 3 && !U && !BIT(w, 4)) {  // VEXT
         uint32_t Q = BIT(w, 6), n = QREG(BITS(w, 16, 4), BIT(w, 7)), imm = BITS(w, 8, 4), nb = Q ? 16 : 8;
         uint8_t src[32], t[16];
+        if (Q) q_even(pc, w, d | n | m);
+        else if (imm > 7) bad(pc, w, "vext imm");
         for (uint32_t i = 0; i < nb; i++) { src[i] = c->v.b[n * 8 + i]; src[nb + i] = c->v.b[m * 8 + i]; }
         for (uint32_t i = 0; i < nb; i++) t[i] = src[imm + i];
         for (uint32_t i = 0; i < nb; i++) c->v.b[d * 8 + i] = t[i];
@@ -1212,6 +1240,7 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
         else if (imm4 & 2) { size = 16; idx = imm4 >> 2; }
         else if (imm4 & 4) { size = 32; idx = imm4 >> 3; }
         else bad(pc, w, "vdup scalar size");
+        if (Q) q_even(pc, w, d);
         uint64_t v = lget(c, m, idx, size);
         for (uint32_t i = 0; i < (Q ? 128 : 64) / size; i++) lset(c, d, i, size, v);
         return;

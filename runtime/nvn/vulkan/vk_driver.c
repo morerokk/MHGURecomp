@@ -1,7 +1,8 @@
-// Loading a Vulkan driver the player put in the app's drivers/ folder (Android).
+// Loading a Vulkan driver the player imported (Android).
 //
-// The driver is chosen by `MHGU_VK_DRIVER` (a .so path, from env.txt: the Drivers screen writes it) or, if that is
-// unset, by the first line of `vulkan_driver.txt` in the files folder. Without a choice the system driver is used
+// The driver is chosen by `MHGU_VK_DRIVER` (a .so path in the app's private drivers folder), which MHGUActivity sets
+// from the choice made in the Drivers screen, and only while the file's SHA-256 is the one approved there. Without a
+// choice the system driver is used
 // exactly as before, through SDL. With one, it is opened through libadrenotools (ns_dlopen.cpp: the system loader with
 // the driver behind it, which a Mesa Turnip build needs) or, failing that, with a plain dlopen, and every Vulkan entry
 // point is resolved from its `vkGetInstanceProcAddr` / `vk_icdGetInstanceProcAddr`. See docs/CUSTOM-DRIVERS.md.
@@ -21,11 +22,10 @@
 
 #ifdef __ANDROID__
 #include <dlfcn.h>
+#include <SDL3/SDL_system.h>  // (SDL_GetAndroidInternalStoragePath: where the app's own copies of drivers are)
 #include <vulkan/vulkan_android.h>
-#include "../../android_files.h"   // (android_home: the app's files folder, where the choice lives)
+#include "../../android_files.h"   // (android_home: the app's files folder, where the startup guard's marker lives)
 #endif
-
-#define DRIVER_FILE "vulkan_driver.txt"
 
 static void *driver_handle;
 static PFN_vkGetInstanceProcAddr driver_gipa;
@@ -55,8 +55,9 @@ bool vk_driver_init(void) {
     // This is checked before the choice is read, either place it comes from: a start that armed the guard and then
     // ended before the game's first frame left the marker behind, and that was this driver failing at what comes after
     // the load (the instance, the device, its own initialisation, a lock-up). This start runs on the system driver, and
-    // the choice goes - from env.txt and from vulkan_driver.txt - or the Java side would put it back into env.txt at
-    // the next start and the app would die there again. env.txt keeps every other line. docs/CUSTOM-DRIVERS.md.
+    // the choice goes: MHGUActivity saw the same marker before this and forgot its private choice (so it didn't set
+    // MHGU_VK_DRIVER), and the old places a choice was kept, env.txt's line and vulkan_driver.txt, are cleared here.
+    // env.txt keeps every other line. docs/CUSTOM-DRIVERS.md.
     char pending[1024] = "", cleared[256] = "";
     if (driver_recovery_interrupted(home, pending, sizeof pending)) {
         unsetenv("MHGU_VK_DRIVER");  // (this process's too: the settings' Android tab reads it for the row)
@@ -68,19 +69,21 @@ bool vk_driver_init(void) {
         if (!clean) LOG("[vk] the choice couldn't be forgotten: the next start tries again\n");
         return false;
     }
+    // The choice is MHGUActivity's alone: it sets MHGU_VK_DRIVER to the app's private copy of a driver the player
+    // imported or approved in the Drivers screen, and only while that copy's SHA-256 is still the one approved. env.txt
+    // and vulkan_driver.txt are in the files folder, which other apps can write: neither decides it any more
+    // (android_load_env leaves env.txt's MHGU_VK_DRIVER out). And only a file in the app's own drivers folder.
     const char *path = getenv("MHGU_VK_DRIVER");
-    if (path && *path) {
-        snprintf(chosen, sizeof chosen, "%s", path);
-    } else {
-        char file[1200];
-        snprintf(file, sizeof file, "%s/%s", home, DRIVER_FILE);
-        FILE *f = fopen(file, "r");
-        if (f) {
-            if (fgets(chosen, sizeof chosen, f)) chosen[strcspn(chosen, "\r\n")] = 0;
-            fclose(f);
-        }
-    }
+    if (path && *path) snprintf(chosen, sizeof chosen, "%s", path);
     if (!chosen[0]) return false;  // (the system driver: the guard is never armed for it)
+    const char *internal = SDL_GetAndroidInternalStoragePath();
+    char own[1100];
+    snprintf(own, sizeof own, "%s/drivers/", internal ? internal : "/nonexistent");
+    if (strncmp(chosen, own, strlen(own)) || strstr(chosen, "/../")) {
+        LOG("[vk] driver %s isn't in %s: not opened, the game starts on the system driver\n", chosen, own);
+        chosen[0] = 0;
+        return false;
+    }
     // The guard goes down before the driver is opened, and stays until the game's first frame is on the screen
     // (vk_driver_presented): a driver that takes the process down while initialising leaves it there, so the next start
     // recovers rather than dying there again.

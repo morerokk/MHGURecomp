@@ -228,7 +228,7 @@ static pthread_mutex_t ex_lock = PTHREAD_MUTEX_INITIALIZER;
 static void ex_fill(Extractor *e) {
     while (e->fmt && !e->have_pkt && !e->eof) {
         if (av_read_frame(e->fmt, e->pkt) < 0) { e->eof = true; break; }
-        if (e->selected & (1ull << e->pkt->stream_index)) e->have_pkt = true;
+        if ((unsigned)e->pkt->stream_index < 64 && (e->selected & (1ull << e->pkt->stream_index))) e->have_pkt = true;
         else av_packet_unref(e->pkt);
     }
 }
@@ -239,16 +239,24 @@ static void ex_open(Cpu *c, Extractor *e, const char *path) {
     const char *host = romfs_host_path(rel);
     LOG("[movie] open %s -> %s\n", path ? path : "(null)", host ? host : "(not found)");
     char utf8[1400];  // (FFmpeg takes UTF-8 paths on Windows; the RomFS's are in the ANSI code page there)
-    if (!host || avformat_open_input(&e->fmt, plat_utf8_path(host, utf8, sizeof utf8), NULL, NULL) < 0 ||
+    // Only what the game's movies are: an MP4 (the mov demuxer) read from a file. The bundled FFmpeg has nothing else;
+    // a system one (FFMPEG=system) would otherwise probe a replaced movie as any format it knows, and follow references
+    // in it to other protocols.
+    const AVInputFormat *mov = av_find_input_format("mov");
+    AVDictionary *opt = NULL;
+    av_dict_set(&opt, "protocol_whitelist", "file", 0);
+    if (!host || !mov || avformat_open_input(&e->fmt, plat_utf8_path(host, utf8, sizeof utf8), mov, &opt) < 0 ||
         avformat_find_stream_info(e->fmt, NULL) < 0) {
+        av_dict_free(&opt);
         LOG("[movie] cannot open %s\n", path ? path : "(null)");
         if (e->fmt) avformat_close_input(&e->fmt);
         RET(MOVIE_ERR);
         return;
     }
+    av_dict_free(&opt);
     e->pkt = av_packet_alloc();
     e->ntracks = 0;
-    for (unsigned i = 0; i < e->fmt->nb_streams && e->ntracks < 16; i++) {
+    for (unsigned i = 0; i < e->fmt->nb_streams && i < 64 && e->ntracks < 16; i++) {  // (selected: a 64-bit mask)
         enum AVMediaType t = e->fmt->streams[i]->codecpar->codec_type;
         if (t == AVMEDIA_TYPE_VIDEO || (t == AVMEDIA_TYPE_AUDIO && !ENV("MHGU_NO_MOVIE_AUDIO"))) e->map[e->ntracks++] = (int)i;
     }
@@ -475,6 +483,15 @@ static void dec_configure(Cpu *c) {  // slot 2 (MediaData *)
     Decoder *d = self_state(c);
     AVCodecParameters *p = md(ARG(1))->codecpar;
     if (!p) { LOG("[movie] Configure without codec parameters\n"); RET(MOVIE_ERR); return; }
+    // (the game's codecs only, at sizes the output buffers below can be worked out for without overflowing)
+    bool video = p->codec_type == AVMEDIA_TYPE_VIDEO;
+    if (video ? p->codec_id != AV_CODEC_ID_H264 || p->width < 2 || p->height < 2 || p->width > 8192 || p->height > 8192
+              : p->codec_id != AV_CODEC_ID_AAC || p->ch_layout.nb_channels < 1 || p->ch_layout.nb_channels > 8) {
+        LOG("[movie] codec %d (%dx%d, %d ch) is not one the game's movies use: not decoded\n", p->codec_id, p->width,
+            p->height, p->ch_layout.nb_channels);
+        RET(MOVIE_ERR);
+        return;
+    }
     const AVCodec *codec = avcodec_find_decoder(p->codec_id);
     if (!codec) { LOG("[movie] no decoder for codec %d\n", p->codec_id); RET(MOVIE_ERR); return; }
     d->ctx = avcodec_alloc_context3(codec);
@@ -594,6 +611,9 @@ static bool emit_frame(Decoder *d, AVFrame *f, int64_t time, uint32_t flags) {
     uint32_t size = 0;
     if (flags & MOVIE_EOS) {
         size = 0;
+    } else if (d->video && (f->width < d->width || f->height < d->height || !f->data[0] || !f->data[1] ||
+                            (f->format != AV_PIX_FMT_NV12 && !f->data[2]))) {
+        size = 0;  // (a frame smaller than the stream said, or without its planes: nothing to copy from it)
     } else if (d->video) {
         int h = d->height, w = d->width, uv_off = d->stride * h;
         for (int y = 0; y < h; y++) memcpy(o + y * d->stride, f->data[0] + y * f->linesize[0], w);
@@ -608,17 +628,21 @@ static bool emit_frame(Decoder *d, AVFrame *f, int64_t time, uint32_t flags) {
         }
         size = (uint32_t)(uv_off + d->stride * (h / 2));
     } else {
+        // (the frame's own channels, read through extended_data, which holds a plane for each of them; data[] has
+        // only 8. 1 to 8 of them, as dec_configure allows.)
         int ch = f->ch_layout.nb_channels, n = f->nb_samples;
         int16_t *out = (int16_t *)o;
-        if ((uint32_t)(n * ch * 2) > d->out_cap) n = (int)(d->out_cap / (ch * 2));
+        if (ch < 1 || ch > 8 || n < 0 || !f->extended_data) n = 0, ch = 1;
+        if ((uint64_t)n * ch * 2 > d->out_cap) n = (int)(d->out_cap / (ch * 2));
+        uint8_t *const *plane = f->extended_data;
         for (int i = 0; i < n; i++)
             for (int k = 0; k < ch; k++) {
                 float s;
                 switch (f->format) {
-                case AV_SAMPLE_FMT_FLTP: s = ((const float *)f->data[k])[i]; break;
-                case AV_SAMPLE_FMT_FLT: s = ((const float *)f->data[0])[i * ch + k]; break;
-                case AV_SAMPLE_FMT_S16P: s = ((const int16_t *)f->data[k])[i] / 32768.0f; break;
-                case AV_SAMPLE_FMT_S16: s = ((const int16_t *)f->data[0])[i * ch + k] / 32768.0f; break;
+                case AV_SAMPLE_FMT_FLTP: s = ((const float *)plane[k])[i]; break;
+                case AV_SAMPLE_FMT_FLT: s = ((const float *)plane[0])[i * ch + k]; break;
+                case AV_SAMPLE_FMT_S16P: s = ((const int16_t *)plane[k])[i] / 32768.0f; break;
+                case AV_SAMPLE_FMT_S16: s = ((const int16_t *)plane[0])[i * ch + k] / 32768.0f; break;
                 default: s = 0.0f;
                 }
                 if (s > 1.0f) s = 1.0f;

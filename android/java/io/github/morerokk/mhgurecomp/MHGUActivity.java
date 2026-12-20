@@ -7,6 +7,7 @@
 package io.github.morerokk.mhgurecomp;
 
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Build;
@@ -37,7 +38,7 @@ import org.libsdl.app.SDLActivity;
 public class MHGUActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle saved) {
-        syncDrivers();  // (before the runtime opens a driver: the linker only loads from the app's internal folder)
+        applyDriver();  // (before the runtime opens a driver: MHGU_VK_DRIVER for an approved one)
         if (saved == null) offerCrashLog();  // (before SDL starts the game, which starts log.txt over)
         super.onCreate(saved);
         hideBars();
@@ -52,92 +53,108 @@ public class MHGUActivity extends SDLActivity {
         super.onPause();
     }
 
-    // A Vulkan driver the player imported sits in the visible files folder (drivers/<name>/), where Android's linker
-    // refuses to load it: the app's internal folder is what it may dlopen from. Copy each driver there and point
-    // MHGU_VK_DRIVER in env.txt at the copy (runtime/nvn/vulkan/vk_driver.c reads it; docs/CUSTOM-DRIVERS.md).
-    private void syncDrivers() {
-        File visible = FilesFolder.get(this), internal = new File(getFilesDir(), "drivers");
-        if (visible == null) return;
+    // A custom Vulkan driver (docs/CUSTOM-DRIVERS.md) is native code the game runs, so the choice is the app's own: kept
+    // in its private preferences with the SHA-256 of the chosen file, which sits in the app's internal folder
+    // (getFilesDir()/drivers/<name>/, the only place Android's linker loads from, and that no other app can write). A
+    // driver gets there only through the Drivers screen: imported from a .zip the player picked, or picked there by
+    // name (ImportActivity). The visible files folder decides nothing: other apps can write it (Android 10's shared
+    // storage, or a chosen folder with "All files access"), so its drivers/ folder, env.txt's MHGU_VK_DRIVER and
+    // vulkan_driver.txt are no longer read for this. Each start sets MHGU_VK_DRIVER for the runtime
+    // (runtime/nvn/vulkan/vk_driver.c) only when the chosen file's SHA-256 is still the approved one.
+    static final String DRIVER_PREFS = "drivers", DRIVER_PATH = "path", DRIVER_SHA = "sha256";
+    static final String DRIVER_MARKER = "vulkan_driver.pending";  // (vk_driver.c's startup guard: driver_recovery.h)
+
+    static File driversHome(Context c) { return new File(c.getFilesDir(), "drivers"); }
+
+    private void applyDriver() {
         unpackHooks();
-        File[] dirs = new File(visible, "drivers").listFiles();
-        java.util.Set<String> present = new java.util.HashSet<>();
-        if (dirs != null) for (File d : dirs) {
-            File[] files = d.listFiles();
-            if (!d.isDirectory() || files == null) continue;
-            present.add(d.getName());
-            for (File f : files) {
-                if (!f.isFile() || !f.getName().endsWith(".so")) continue;
-                File to = new File(new File(internal, d.getName()), f.getName());
-                // (size and time: a driver imported again under the same name is copied even when it is as large as the
-                // old one. The copy takes the original's time once it is whole.)
-                if (to.isFile() && to.length() == f.length() && to.lastModified() == f.lastModified()) continue;
-                File part = new File(to.getPath() + ".part");
-                try {
-                    to.getParentFile().mkdirs();
-                    try (InputStream in = new FileInputStream(f); OutputStream out = new FileOutputStream(part)) {
-                        byte[] buf = new byte[1 << 16];
-                        for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
-                    }
-                    if (!part.renameTo(to) && !(to.delete() && part.renameTo(to))) throw new IOException("can't replace " + to);
-                    to.setLastModified(f.lastModified());
-                    to.setReadable(true, false);
-                } catch (IOException e) {
-                    part.delete();  // (the driver stays unusable, which vk_driver.c logs)
-                }
-            }
+        String path = chosenDriver(this), want = getSharedPreferences(DRIVER_PREFS, MODE_PRIVATE).getString(DRIVER_SHA, "");
+        if (path.isEmpty()) return;
+        // The last start was on this driver and never showed a frame (the runtime's guard left its marker): forgotten
+        // here too, or it would be set again at every start. The runtime starts on the system driver and logs why.
+        File visible = FilesFolder.get(this);
+        if (visible != null && new File(visible, DRIVER_MARKER).exists()) {
+            forgetDriver(this);
+            android.util.Log.w("MHGU", "drivers: the last start on " + path + " never showed a frame: forgotten");
+            return;
+        }
+        File so = new File(path);
+        String have = "";
+        try {
+            if (so.getCanonicalPath().startsWith(driversHome(this).getCanonicalPath() + "/")) have = sha256(so);
+        } catch (IOException e) {
+            // (gone or unreadable: not used)
+        }
+        if (want.isEmpty() || !want.equals(have)) {
+            android.util.Log.w("MHGU", "drivers: " + path + " is not the file that was chosen: the system driver is used");
+            return;
         }
         try {
-            chooseDriver(visible, internal);
-        } finally {
-            pruneDrivers(visible, internal, present);
+            android.system.Os.setenv("MHGU_VK_DRIVER", so.getAbsolutePath(), true);
+        } catch (Exception e) {
+            android.util.Log.w("MHGU", "drivers: " + e);
         }
     }
 
-    // The internal copies of drivers that are no longer in the visible drivers/ folder go, unless the choice points at
-    // one (the files folder was changed and the driver didn't come along: it keeps working until another is picked).
-    private static void pruneDrivers(File visible, File internal, java.util.Set<String> present) {
-        File[] copies = internal.listFiles();
-        if (copies == null) return;
-        String choice = readDriverChoice(visible);
-        for (File c : copies) {
-            if (!c.isDirectory() || present.contains(c.getName())) continue;
-            if (!choice.isEmpty() && choice.startsWith(c.getAbsolutePath() + "/")) continue;
-            File[] files = c.listFiles();
-            if (files != null) for (File f : files) f.delete();
-            c.delete();
+    static String chosenDriver(Context c) {
+        return c.getSharedPreferences(DRIVER_PREFS, MODE_PRIVATE).getString(DRIVER_PATH, "");
+    }
+
+    // The player chose this file (in the app's drivers folder) in the Drivers screen: it is used from the next start,
+    // as long as it stays as it is now.
+    static void approveDriver(Context c, File so) throws IOException {
+        String sha = sha256(so);
+        if (!c.getSharedPreferences(DRIVER_PREFS, MODE_PRIVATE).edit()
+                .putString(DRIVER_PATH, so.getAbsolutePath()).putString(DRIVER_SHA, sha).commit())
+            throw new IOException("can't save the choice");
+        dropLegacyChoice(FilesFolder.get(c));
+    }
+
+    static void forgetDriver(Context c) {
+        c.getSharedPreferences(DRIVER_PREFS, MODE_PRIVATE).edit().remove(DRIVER_PATH).remove(DRIVER_SHA).commit();
+        dropLegacyChoice(FilesFolder.get(c));
+    }
+
+    static String sha256(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0;) md.update(buf, 0, n);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : md.digest()) hex.append(String.format("%02x", b & 0xff));
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e.toString());
         }
     }
 
-    private static void chooseDriver(File visible, File internal) {
+    // The places earlier versions kept the choice (env.txt's MHGU_VK_DRIVER line, vulkan_driver.txt) go once the player
+    // has chosen in the Drivers screen: they no longer decide anything, and the log would name the line at every start.
+    // Every other line of env.txt stays as it is. (Written to a copy and renamed: a crash can't leave half a file.)
+    private static void dropLegacyChoice(File visible) {
+        if (visible == null) return;
+        new File(visible, "vulkan_driver.txt").delete();
+        File env = new File(visible, "env.txt"), tmp = new File(visible, "env.txt.tmp");
+        if (!env.isFile()) return;
+        StringBuilder out = new StringBuilder();
+        boolean had = false;
         try {
-            // env.txt is the choice (the Drivers screen writes it); vulkan_driver.txt is a hand-editable fallback.
-            String path = readDriverChoice(visible);
-            File choice = new File(visible, "vulkan_driver.txt");
-            if (path.isEmpty() && choice.isFile()) {
-                try (BufferedReader r = new BufferedReader(new FileReader(choice))) {
-                    String l = r.readLine();
-                    path = l == null ? "" : l.trim();
+            try (BufferedReader r = new BufferedReader(new FileReader(env))) {
+                for (String line; (line = r.readLine()) != null; ) {
+                    if (line.trim().startsWith("MHGU_VK_DRIVER=")) had = true;
+                    else out.append(line).append('\n');
                 }
             }
-            if (path.isEmpty()) return;
-            File asFile = new File(path);
-            File sub = asFile.getParentFile() == null ? null : new File(asFile.getParentFile().getName(), asFile.getName());
-            File mapped = sub == null ? null : new File(internal, sub.getPath());
-            String wanted = mapped != null && mapped.isFile() ? mapped.getAbsolutePath() : path;
-            writeDriverChoice(visible, wanted);  // (every start: env.txt is what the runtime reads)
+            if (!had) return;
+            try (FileWriter w = new FileWriter(tmp)) {
+                w.write(out.toString());
+            }
+            if (!tmp.renameTo(env)) {
+                if (env.exists() && !env.delete()) throw new IOException("can't replace " + env);
+                if (!tmp.renameTo(env)) throw new IOException("can't move " + tmp + " into " + env);
+            }
         } catch (IOException e) {
-            android.util.Log.w("MHGU", "drivers: choice not written: " + e);
-        }
-    }
-
-    static String readDriverChoice(File visible) {
-        try (BufferedReader r = new BufferedReader(new FileReader(new File(visible, "env.txt")))) {
-            String v = "";
-            for (String line; (line = r.readLine()) != null; )
-                if (line.trim().startsWith("MHGU_VK_DRIVER=")) v = line.trim().substring("MHGU_VK_DRIVER=".length()).trim();
-            return v;
-        } catch (IOException e) {
-            return "";
+            android.util.Log.w("MHGU", "drivers: env.txt not tidied: " + e);
         }
     }
 
@@ -173,40 +190,6 @@ public class MHGUActivity extends SDLActivity {
             android.system.Os.setenv("MHGU_VK_HOOKDIR", dir.getAbsolutePath(), true);
         } catch (Exception e) {
             android.util.Log.w("MHGU", "drivers: hooks not unpacked: " + e);
-        }
-    }
-
-    // The choice goes into env.txt as MHGU_VK_DRIVER, which runtime/platform/android.c loads into the environment
-    // before the renderer starts (vulkan_driver.txt stays as a hand-editable fallback). Written to a copy and renamed,
-    // so a crash mid-write can't leave a half line behind.
-    static void writeDriverChoice(File visible, String path) {
-        File env = new File(visible, "env.txt"), tmp = new File(visible, "env.txt.tmp");
-        StringBuilder out = new StringBuilder();
-        boolean set = false;
-        try {
-            if (env.isFile()) {
-                try (BufferedReader r = new BufferedReader(new FileReader(env))) {
-                    for (String line; (line = r.readLine()) != null; ) {
-                        if (line.trim().startsWith("MHGU_VK_DRIVER=")) {
-                            if (set) continue;
-                            out.append("MHGU_VK_DRIVER=").append(path).append('\n');
-                            set = true;
-                        } else {
-                            out.append(line).append('\n');
-                        }
-                    }
-                }
-            }
-            if (!set) out.append("MHGU_VK_DRIVER=").append(path).append('\n');
-            try (java.io.FileWriter w = new java.io.FileWriter(tmp)) {
-                w.write(out.toString());
-            }
-            if (!tmp.renameTo(env)) {
-                if (env.exists() && !env.delete()) throw new IOException("can't replace " + env);
-                if (!tmp.renameTo(env)) throw new IOException("can't move the choice into " + env);
-            }
-        } catch (IOException e) {
-            android.util.Log.w("MHGU", "drivers: choice not written: " + e);
         }
     }
 

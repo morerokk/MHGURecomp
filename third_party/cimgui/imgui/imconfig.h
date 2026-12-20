@@ -19,6 +19,13 @@
 // - Compiling with NDEBUG will usually strip out assert() to nothing, which is NOT recommended because we use asserts to notify of programmer mistakes.
 //#define IM_ASSERT(_EXPR)  MyAssert(_EXPR)
 //#define IM_ASSERT(_EXPR)  ((void)(_EXPR))     // Disable asserts
+// MHGURecomp: assert() as before (the message names ImGui's file and line), so asserts stay fatal in release builds:
+// many stand in front of an index or a size ImGui uses next, and plugins reach ImGui. One exception: a full glyph
+// atlas (imgui_draw.cpp, "Out of texture memory."), where ImGui goes on to the replacement glyph right after the
+// assert; a long session that has met very many distinct glyphs (other players' names) carries on instead of closing.
+#include <assert.h>
+#include <string.h>
+#define IM_ASSERT(_EXPR) ((void)((_EXPR) || strstr(#_EXPR, "Out of texture memory.") || (assert(!"IM_ASSERT(" #_EXPR ")"), 0)))
 
 //---- Define attributes of all API symbols declarations, e.g. for DLL under Windows
 // Using Dear ImGui via a shared library is not recommended, because of function call overhead and because we don't guarantee backward nor forward ABI compatibility.
@@ -44,6 +51,9 @@
 //#define IMGUI_DISABLE_WIN32_FUNCTIONS                     // [Win32] Won't use and link with any Win32 function (clipboard, IME).
 //#define IMGUI_ENABLE_OSX_DEFAULT_CLIPBOARD_FUNCTIONS      // [OSX] Implement default OSX clipboard handler (need to link with '-framework ApplicationServices', this is why this is not the default).
 //#define IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS             // Don't implement default platform_io.Platform_OpenInShellFn() handler (Win32: ShellExecute(), require shell32.lib/.a, Mac/Linux: use system("")).
+// MHGURecomp: plugins draw with this ImGui, and a link they draw (TextLinkOpenURL) would have the OS open whatever it
+// names; runtime/overlay.cpp sets a handler that only logs it
+#define IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS
 //#define IMGUI_DISABLE_DEFAULT_FORMAT_FUNCTIONS            // Don't implement ImFormatString/ImFormatStringV so you can implement them yourself (e.g. if you don't want to link with vsnprintf)
 //#define IMGUI_DISABLE_DEFAULT_MATH_FUNCTIONS              // Don't implement ImFabs/ImSqrt/ImPow/ImFmod/ImCos/ImSin/ImAcos/ImAtan2 so you can implement them yourself.
 //#define IMGUI_DISABLE_FILE_FUNCTIONS                      // Don't implement ImFileOpen/ImFileClose/ImFileRead/ImFileWrite and ImFileHandle at all (replace them with dummies)

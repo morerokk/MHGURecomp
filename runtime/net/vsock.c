@@ -11,7 +11,7 @@
 void netrate_udp(uint32_t len);  // (debug, MHGU_NETRATE: runtime/hle/netrate.c)
 
 // ---- the Switch's constants
-enum { S_EBADF = 9, S_EAGAIN = 11, S_ENOMEM = 12, S_EINVAL = 22, S_EMFILE = 24, S_EPIPE = 32, S_ENOTSOCK = 88,
+enum { S_EBADF = 9, S_EAGAIN = 11, S_ENOMEM = 12, S_EFAULT = 14, S_EINVAL = 22, S_EMFILE = 24, S_EPIPE = 32, S_ENOTSOCK = 88,
        S_EDESTADDRREQ = 89, S_EMSGSIZE = 90, S_EPROTONOSUPPORT = 93, S_EOPNOTSUPP = 95, S_EAFNOSUPPORT = 97,
        S_EADDRINUSE = 98, S_ENETUNREACH = 101, S_ECONNRESET = 104, S_EISCONN = 106, S_ENOTCONN = 107,
        S_ETIMEDOUT = 110, S_ECONNREFUSED = 111, S_EALREADY = 114, S_EINPROGRESS = 115 };
@@ -374,8 +374,12 @@ static void x_connect(Cpu *c) {
     RET(r);
 }
 
+// (a buffer must end inside the guest window: G2H masks the address, not the length)
+static bool buf_ok(uint32_t buf, uint32_t len) { return (uint64_t)buf + len <= GUEST_SPACE; }
+
 static int do_send(Cpu *c, int fd, uint32_t buf, uint32_t len, int flags, uint32_t to, uint32_t tolen) {
     (void)flags;
+    if (!buf_ok(buf, len)) return fail(S_EFAULT);
     uint32_t ip = 0;
     uint16_t port = 0;
     bool has_to = to && read_addr(to, tolen, &ip, &port);
@@ -409,6 +413,7 @@ static int do_send(Cpu *c, int fd, uint32_t buf, uint32_t len, int flags, uint32
 
 static int do_recv(int fd, uint32_t buf, uint32_t len, int flags, uint32_t from, uint32_t fromlen) {
     int r;
+    if (!buf_ok(buf, len)) return fail(S_EFAULT);
     pthread_mutex_lock(&mu);
     VSock *s = get(fd);
     struct timespec ts, *dl = s ? deadline(&ts, s->rcv_timeout_ms) : NULL;

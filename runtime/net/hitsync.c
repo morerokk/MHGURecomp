@@ -63,6 +63,7 @@
 // Debug: MHGU_LOG_HITSYNC=1 logs each report and copy's hit and adds up per hunter what a report said against what the
 // hunter's copy did on the owner (how much the original game would have lost or added). MHGU_HITSYNC_DIFF=1 instead
 // logs every byte range one hit changes on the monster (for checking the list above).
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -680,16 +681,16 @@ static uint32_t rank_of(Cpu *c, uint32_t kind) {
     return c->r[0];
 }
 
+// a + d in an s16 field, held at its ends (up to QUEUE reports can land in one update: a sum must not wrap around)
+static void add16(uint32_t a, int d) {
+    int v = (int16_t)LD16(a) + d;
+    ST16(a, (uint16_t)(int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v));
+}
+
 // One report into the fields (on the game's thread, just before 0x297ddc reads them).
 static void report_apply(Cpu *c, const Report *r, uint32_t en, uint32_t info) {
-    for (int i = 0; i < N_PARTS; i++) {
-        uint32_t a = info + P_PARTS + 2u * (uint32_t)i;
-        ST16(a, (uint16_t)((int16_t)LD16(a) + r->parts[i]));
-    }
-    for (int i = 0; i < N_MORE; i++) {
-        uint32_t a = info + P_MORE + 2u * (uint32_t)i;
-        ST16(a, (uint16_t)((int16_t)LD16(a) + r->more[i]));
-    }
+    for (int i = 0; i < N_PARTS; i++) add16(info + P_PARTS + 2u * (uint32_t)i, r->parts[i]);
+    for (int i = 0; i < N_MORE; i++) add16(info + P_MORE + 2u * (uint32_t)i, r->more[i]);
     ST32(info + P_FLAGS, LD32(info + P_FLAGS) | r->flags);
     ST16(info + I_FLAGS, LD16(info + I_FLAGS) | r->info_flags);
     ST8(info + I_HIT, 1);
@@ -852,6 +853,19 @@ void hitsync_aux_received(const void *data, uint32_t len) {
     if (r.mount != 0xff && r.mount != r.slot) {
         static int said;
         if (!said++) LOG("[hitsync] slot %u reported a mount by slot %u: dropped (logged once)\n", r.slot, r.mount);
+        return;
+    }
+    // The rest within what the game's own hits write: a reaction kind its rank table has (0x267254: 0..0x4b), the
+    // attacker its own hunter (or none), f7 a flag the hit code only ever sets to 1, and finite floats (where the
+    // monster turns or is thrown to).
+    float react;
+    memcpy(&react, &r.react_f, 4);
+    bool bad = ((r.has_kind & 1) && (r.react_kind > 0x4b || (r.att != r.slot && r.att != 0xff))) || r.f7 > 1 ||
+               ((r.has_kind & 2) && !isfinite(react));
+    for (int i = 0; i < 4 && !bad; i++) bad = (r.has_kind & 1) && !isfinite(r.pos[i]);
+    if (bad) {
+        static int said;
+        if (!said++) LOG("[hitsync] slot %u sent a report with values no hit makes: dropped (logged once)\n", r.slot);
         return;
     }
     pthread_mutex_lock(&g_lock);

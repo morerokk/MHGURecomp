@@ -8,6 +8,7 @@
 // PATCHES, 0x2cb120) drops small monster messages from a player in another zone and
 // those reaching the master. A small monster holding on to a hunter (Zamite) is run by that hunter's game while it
 // does (latches below). Details: docs/research/small-monster-sync.md.
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -346,6 +347,11 @@ static void latch_received(const void *data, uint32_t len) {
     if (len < sizeof m) return;
     memcpy(&m, data, sizeof m);
     if (m.slot > 3 || m.id < ZAKO_FIRST || m.id == 0xffff || g_area < 0 || m.area != g_area) return;
+    // (the offset from the joint, in cm, and the scale go into the game's matrix maths as they are: finite and not
+    // absurd, the game's own are tens to hundreds of cm and around 1)
+    bool ok = isfinite(m.scale) && fabsf(m.scale) <= 1000.0f;
+    for (int i = 0; i < 3; i++) ok = ok && isfinite(m.off[i]) && fabsf(m.off[i]) <= 100000.0f;
+    if (!ok) return;
     uint64_t now = plat_now_ns();
     pthread_mutex_lock(&g_latch_mu);
     int i = rl_find(m.id, now);

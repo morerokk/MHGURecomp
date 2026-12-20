@@ -323,6 +323,11 @@ int g_burst_left, g_burst_index;
 volatile int g_dump_request;
 volatile int g_hudtrace_request;  // (debug) "hudtrace": nvn/vulkan/exec.c logs the next frame's HUD quads
 static void control_poll(void) {
+#ifdef __ANDROID__
+    // (not on Android: there MHGU_CONTROL could only come from env.txt, in a folder other apps may write, and the
+    // file's poke / memsave reach the game's memory. The PC test rigs are what it is for.)
+    return;
+#endif
     static const char *path = (const char *)1;
     static long done;
     static uint64_t last_ns;

@@ -88,6 +88,13 @@ static bool overflow(NvnCmdBuf *cb, uint32_t size) {
 NVN(nvnCommandBufferAddCommandMemory) {  // (cmd, pool, ptrdiff_t offset, size_t size)
     NvnCmdBuf *cb = cb_of(A(0));
     uint64_t mem = HOST(NvnPool, A(1))->storage + A(2), size = A(3);
+    // Records are written at mem + used up to size: the chunk must lie in the guest window (a top half would also name
+    // the extra room, nvn.h cmd_ptr)
+    if (mem >= GUEST_SPACE || size > GUEST_SPACE - mem) {
+        static bool logged;
+        if (!logged) { logged = true; LOG("[nvn] AddCommandMemory %llx+%llx outside the guest window: ignored (logged once)\n", (unsigned long long)mem, (unsigned long long)size); }
+        return;
+    }
     note_peak(cb);
     if (cb->recording && cb->mem) {  // chain the list being recorded into the new chunk
         CmdRec *j = raw_rec(cb->mem + cb->used, CMD_JUMP, sizeof(CmdRec));
@@ -117,6 +124,9 @@ NVN(nvnCommandBufferSetCommandMemoryCallbackEnabled) { (void)c; NVN_NOOP(); }
 
 // Reserve a record. May call back into the guest for more memory, so callers snapshot their arguments first.
 static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
+    // (extra is a guest count times a size: one near 4 GB wrapped the record's size to a few bytes, and the copy into
+    // it ran on through memory. No real record comes near the extra room's size.)
+    if (extra > CMD_OVF_SIZE) FATAL("nvn: a %u-byte command record (op %u): the game never records one\n", extra, op);
     uint32_t size = (uint32_t)((sizeof(CmdRec) + extra + 7) & ~7u);
     for (int tries = 0; !cb->mem || cb->used + size + JUMP_RESERVE > cb->size; tries++) {
         if (!cb->callback || tries == 2) {
@@ -166,7 +176,7 @@ static CmdRec *record(Cpu *c, uint32_t op, uint32_t extra, NvnArgs *s) {
 static CmdRec *record_copy(Cpu *c, NvnArgs *s, uint32_t op, int arg, uint32_t len) {
     NvnArgs keep = *s;
     CmdRec *r = record(c, op, len, &keep);
-    if (keep.x[arg] && len) memcpy(r->extra, G2H((uint32_t)keep.x[arg]), len);
+    if (keep.x[arg] && len && (uint32_t)keep.x[arg] + (uint64_t)len <= GUEST_SPACE) memcpy(r->extra, G2H((uint32_t)keep.x[arg]), len);
     return r;
 }
 #define PLAIN(name, op) NVN(name) { record(c, op, 0, na_); }
