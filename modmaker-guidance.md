@@ -72,6 +72,30 @@ I can *only* absolutely 100% guarantee full compatibility with proper Forge mods
 - **Don't make an engine module to change the game.** Engine modules run only in the recomp; game changes belong in a
   Forge plugin. See [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
 
+## Ship partial .arc files
+
+If your mod changes the game's own `.arc` files, release **partial archives**: archives that hold only the entries
+you changed, not a full copy of the game's archive with your changes in it. This *significantly* improves mod compatibility.
+
+- **Why:** a full copy also carries every entry you didn't touch, as the game has it. Two mods that change different
+  entries of the same archive then fight over the whole file. A partial archive brings only your entries, so mods that
+  change different parts of one archive work together, and your download is much smaller (one test set went from
+  237 MB of full archives to 9 MB of partial ones).
+- **How:** [ArcBarber](https://gamebanana.com/tools/24820) can make partial archives.
+- **Where:** put them at `romfs/nativeNX/partial/<YourMod>/<path under nativeNX>`. For example, a partial
+  `nativeNX/loc/arc/resident.arc` goes at `romfs/nativeNX/partial/<YourMod>/loc/arc/resident.arc`. This layout works
+  in MHGURecomp out of the box, and on emulators with the
+  [Partial Arc Support](https://gamebanana.com/mods/752016) mod (only needed on emulators; MHGURecomp ignores it).
+  Say in your mod's description that emulator players need it.
+- **Don't put a partial archive at the game's own path** (`romfs/nativeNX/loc/arc/resident.arc`). MHGURecomp completes
+  it from the game's copy, but an emulator puts your file in place of the game's, and every entry you left out is
+  missing there.
+- Entries match the game's by their internal name and type, and the archive's version must be the game's (17).
+- Only archives the game has belong in `partial/`. New archives and files that aren't archives go at their normal
+  path, as before; in `partial/` they are left out.
+- Your own mod's archives in `partial/` merge in after its other files. Several mods' partial folders apply in
+  alphabetical order of folder name, so a later one wins where two change the same entry.
+
 ## Before you release
 
 - [ ] Loads and works on Ryujinx with Forge 2.0.0.
@@ -79,3 +103,5 @@ I can *only* absolutely 100% guarantee full compatibility with proper Forge mods
 - [ ] No absolute game addresses: every one goes through `forge_mem_getMainTextAddr()`.
 - [ ] Recomp-only Forge functions, if any, are declared weak and checked before every call.
 - [ ] The description says which game version (1.4.0) and Forge version it needs.
+- [ ] Changed game archives ship as partial archives in `romfs/nativeNX/partial/<YourMod>/`, and the description
+      says emulator players need Partial Arc Support.
