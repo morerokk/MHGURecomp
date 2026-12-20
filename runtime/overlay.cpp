@@ -547,9 +547,11 @@ static void *font_file(const char *path, size_t *n) {
 // A font file checked before ImGui's stb_truetype reads it. stb_truetype follows the offsets in a font with no bounds
 // (its header says not to give it untrusted fonts), and a mod's font may be anything. Checked here: the size, the
 // table directory (every table inside the file), the tables stbtt_InitFont needs at the sizes it reads them, every
-// glyph's place in glyf (loca) and every cmap subtable's, and stbtt_InitFont itself. A mod's CFF (.otf) font is refused:
-// stb_truetype reads CFF data with no length at all (the release's own .otf and the system's are not a mod's). Not
-// checked: each glyph's own outline; ImGui gets the file with FONT_PAD zero bytes after it, which covers what
+// glyph's place in glyf (loca) and every cmap subtable's, and stbtt_InitFont itself. CFF (.otf) outlines are read
+// through stb_truetype's bounded buffers, which our copy of it (imstb_truetype.h, "MHGU") gives the CFF table's own
+// length (stock: 512 MB) and lets refuse damaged INDEXes and dicts instead of asserting: the table being inside the
+// file is what that needs. (Refused from mods for a day in 0.23.3: WishFinder and the Skill Simulator ship Noto CJK
+// .otf subsets.) Not checked: each glyph's own outline; ImGui gets the file with FONT_PAD zero bytes after it, which covers what
 // stb_truetype reads past a glyph index's metrics (hmtx) when the cmap names glyphs the font doesn't have.
 // Returns NULL if the font passes, else what is wrong with it.
 #define FONT_PAD (256u << 10)
@@ -583,8 +585,8 @@ static const char *font_problem(const unsigned char *d, size_t n, int font_no, b
     }
     for (int k : {CMAP, HEAD, HHEA, HMTX, MAXP})
         if (!t[k].found) return "a table it needs is missing";
-    if (!t[GLYF].found && t[CFF].found && from_mod) return "a CFF (.otf) font, which is not read from a mod";
     if (!t[GLYF].found && !t[CFF].found) return "no glyphs (glyf / CFF)";
+    if (!t[GLYF].found && t[CFF].len < 4) return "its CFF table is too short";
     if (t[HEAD].len < 54 || t[HHEA].len < 36 || t[MAXP].len < 6 || t[CMAP].len < 4) return "a table is too short";
     size_t glyphs = be16(d + t[MAXP].at + 4), metrics = be16(d + t[HHEA].at + 34);
     if (!metrics || metrics > glyphs || 4 * metrics + 2 * (glyphs - metrics) > t[HMTX].len)

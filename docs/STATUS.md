@@ -280,7 +280,11 @@ ryuldn and test_jit/test_lift tests.
   file is off there; a custom Vulkan driver is the app's own choice, kept in its private preferences with the file's
   SHA-256 (docs/CUSTOM-DRIVERS.md: players re-pick once); a game import refuses a document name with `/` or `..`.
 - Files: forge_imgui.ini is read by the overlay itself and only [Window]/[Table] sections in range reach ImGui; mod
-  and plugin fonts are checked (sizes, tables, no CFF) before ImGui; the updater takes https only and asks GitHub again
+  and plugin fonts are checked (sizes, tables) before ImGui, and stb_truetype reads a CFF (.otf) font only within its
+  CFF table (imstb_truetype.h "MHGU": the table's length instead of 512 MB, damaged INDEXes and dicts give empty
+  buffers instead of asserts; 0.23.3 had refused mods' CFF fonts outright, which broke WishFinder and the Skill
+  Simulator, Noto CJK .otf subsets: with 1200 byte-mangled copies of their fonts under ASan, stock stb made 4 memory
+  errors and 52 asserts, the patched one none, scratch-sec/linux/stbcff); the updater takes https only and asks GitHub again
   before trusting a saved release that says there is something to install; movies only mov/H.264/AAC in range; the
   NSO loader's LZ4 bounded; temporary files created exclusively; UNC and device paths refused as save folders.
 - Mod code reaching the host: a 4 GB guard is reserved after the guest window (PLAT_GUEST_GUARD); IPC counts and
