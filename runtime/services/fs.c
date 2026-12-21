@@ -259,27 +259,34 @@ static bool in_path(IpcReq *req, int i, char *out, size_t n) {
     return true;
 }
 
-// The mount's host path for a guest path that in_path accepted. False for a path this runtime would not keep whole
-// or would name two ways: an empty or "." component (the save journal keys its pending changes by the path's text),
-// or a host path too long for the smallest record that stores it (HostDir, HostFs root), which would cut it short.
+// The mount's host path for a guest path that in_path accepted, normalized as the Switch's file system (and Ryujinx's
+// LibHac) does: empty and "." components go, so "./slot", "//slot", "a/./b/" are "slot", "slot", "a/b". One file then
+// has one name, which the save journal needs (it keys its pending changes by the path's text). False for a host path
+// too long for the smallest record that stores it (HostDir, HostFs root), which would cut it short.
 static bool host_path(HostFs *fs, const char *p, char *out, size_t n) {
-    const char *rel = p + (p[0] == '/');  // (a leading slash is the mount's root, never the host's)
-    for (const char *part = rel; *part;) {
+    char rel[1024];
+    size_t r = 0;
+    for (const char *part = p; *part;) {
         size_t len = strcspn(part, "/");
-        if (!len || (len == 1 && part[0] == '.')) return false;
+        if (len && !(len == 1 && part[0] == '.')) {
+            if (r) rel[r++] = '/';
+            if (r + len >= sizeof rel) return false;
+            memcpy(rel + r, part, len);
+            r += len;
+        }
         part += len;
-        if (*part) part++;  // (one trailing separator is valid)
+        if (*part) part++;
     }
-    size_t root_len = strnlen(fs->root, sizeof fs->root);
-    size_t size = root_len + 1 + strlen(rel);
+    rel[r] = 0;
+    size_t size = strnlen(fs->root, sizeof fs->root) + 1 + r;
     if (size >= n || size >= sizeof fs->root) return false;
     snprintf(out, n, "%s/%s", fs->root, rel);
     return true;
 }
 
-static void unusable_path(const char *p) {
+static void long_path(const char *p) {
     static bool logged;
-    if (!logged) { logged = true; LOG("[fs] path refused (empty or \".\" component, or too long): %s (logged once)\n", p); }
+    if (!logged) { logged = true; LOG("[fs] path refused (too long): %s (logged once)\n", p); }
 }
 
 static void bad_path(const char *p) {
@@ -726,7 +733,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048], gp[1024];
     if (!in_path(req, 0, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
-    if (!host_path(fs, gp, p, sizeof p)) { unusable_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
+    if (!host_path(fs, gp, p, sizeof p)) { long_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
     if (ENV("MHGU_LOG_FILES")) LOG("[fs] IFileSystem cmd %u %s\n", req->cmd, p);
     Pending *q = fs->journal ? pending(fs, p) : NULL;  // (save mounts: changes not committed yet)
     struct stat sb;
@@ -770,7 +777,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
     case 5: case 6:  // RenameFile, RenameDirectory
         if (!in_path(req, 1, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
-        if (!host_path(fs, gp, p2, sizeof p2)) { unusable_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
+        if (!host_path(fs, gp, p2, sizeof p2)) { long_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
         if (fs->journal && req->cmd == 5) { resp->result = journal_rename(fs, p, p2); break; }
         if (rename(p, p2)) resp->result = errno_result();
         break;
