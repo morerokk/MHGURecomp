@@ -122,7 +122,7 @@ func TestHostMods(t *testing.T) {
 // MODS on a protocol 5 hub's connection replaces its list (one that isn't fit: none, and the hub stays); a protocol 4
 // host's MODS is a frame it doesn't know, which ends its listing as before.
 func TestModsUpdate(t *testing.T) {
-	s := start(t, nil)
+	s := start(t, func(c *Config) { c.UpdateEvery = 10 * time.Millisecond }) // (TestUpdateEvery: the held ones)
 	h, hosted := hostMods(t, s, infoWith(1), "QQQQ5555", []byte("first"))
 	id := binary.LittleEndian.Uint64(hosted)
 	modsNow := func() string {
@@ -160,6 +160,52 @@ func TestModsUpdate(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if _, ok := hubsBy(t, s, 5)[id4]; ok {
 		t.Fatal("the protocol 4 hub stays listed")
+	}
+}
+
+// UPDATE and MODS are applied at most once per UpdateEvery each: the first at once, then the latest of the ones sent
+// sooner when its turn comes (none lost: each is the whole state); a hub that goes down drops what it held.
+func TestUpdateEvery(t *testing.T) {
+	s := start(t, func(c *Config) { c.UpdateEvery = 400 * time.Millisecond })
+	h, hosted := hostMods(t, s, infoWith(1), "WWWW5555", []byte("first"))
+	id := binary.LittleEndian.Uint64(hosted)
+	now := func() (string, byte) {
+		t.Helper()
+		hb, ok := hubsBy(t, s, 5)[id]
+		if !ok {
+			t.Fatal("the hub is gone")
+		}
+		return string(hb.mods), hb.info[niNodeCount]
+	}
+	players := func(n byte) []byte {
+		i := infoWith(1)
+		i[niNodeCount] = n
+		return i
+	}
+	send(t, h, tMods, modsField([]byte("a")))
+	send(t, h, tUpdate, players(2))
+	for _, m := range []string{"b", "c", "d"} { // (sooner than UpdateEvery: held, each replacing the last)
+		send(t, h, tMods, modsField([]byte(m)))
+	}
+	send(t, h, tUpdate, players(3))
+	send(t, h, tUpdate, players(4))
+	time.Sleep(100 * time.Millisecond)
+	if m, n := now(); m != "a" || n != 2 {
+		t.Fatalf("before UpdateEvery: mods %q, %d players; want the first ones (a, 2)", m, n)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if m, n := now(); m != "d" || n != 4 {
+		t.Fatalf("after UpdateEvery: mods %q, %d players; want the latest (d, 4)", m, n)
+	}
+	// a bad UPDATE still ends the listing at once, held frames or not
+	send(t, h, tMods, modsField([]byte("e")))
+	send(t, h, tUpdate, infoWith(9))
+	if !closedByServer(h) {
+		t.Fatal("an UPDATE to another network was taken")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if _, ok := hubsBy(t, s, 5)[id]; ok {
+		t.Fatal("the hub stays listed")
 	}
 }
 

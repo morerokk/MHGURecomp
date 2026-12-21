@@ -375,7 +375,8 @@ void act_format_binding(const ActBinding *b, char *buf, size_t size) {
     size_t n = 0;
     buf[0] = 0;
     if (!b->n) return (void)snprintf(buf, size, "None");
-    for (int a = 0; a < b->n; a++) {
+    // (snprintf answers the length it wanted: n stops at the end of buf, or size - n would wrap)
+    for (int a = 0; a < b->n && n < size; a++) {
         if (a) n += (size_t)snprintf(buf + n, size - n, " | ");
         for (int i = 0; i < b->alt[a].n && n < size; i++) {
             char one[64];
@@ -494,7 +495,7 @@ static char *read_file(const char *path) {
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char *buf = malloc((size_t)n + 1);
+    char *buf = n >= 0 ? malloc((size_t)n + 1) : NULL;  // (ftell's -1: no size to read)
     if (!buf) return fclose(f), NULL;
     n = (long)fread(buf, 1, (size_t)n, f);
     buf[n] = 0;
@@ -583,7 +584,9 @@ bool act_save(const char *path, const ActProfile *p) {
     free(old);
     char tmp[1200];
     snprintf(tmp, sizeof tmp, "%s.actions.tmp", path);
-    FILE *f = fopen(tmp, "wb");
+    // ("x": a file made here, never one or a link left there, which is removed first: not written through)
+    FILE *f = fopen(tmp, "wbx");
+    if (!f && remove(tmp) == 0) f = fopen(tmp, "wbx");
     if (!f) return free(out), false;
     bool ok = fwrite(out, 1, n, f) == n && fflush(f) == 0;
 #ifdef _WIN32

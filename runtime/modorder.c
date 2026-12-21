@@ -81,6 +81,10 @@ int mods_installed(ModEntry *out, int max) {
         while (n < max && (e = readdir(d))) {
             char path[1100];
             if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof out->name) continue;
+            // (a name with a line break or other control byte in it is left out: load_order.txt has one name a line)
+            bool plain = true;
+            for (const char *c = e->d_name; *c && plain; c++) plain = (unsigned char)*c >= 0x20 && *c != 0x7f;
+            if (!plain) continue;
             snprintf(path, sizeof path, "%s/%s", mods_dir(), e->d_name);
             if (!is_dir(path)) continue;
             snprintf(out[n].name, sizeof out[n].name, "%s", e->d_name);
@@ -139,7 +143,9 @@ bool mods_save_order(const ModEntry *e, int n, char *err, size_t errsz) {
     char path[1200], tmp[1300];
     snprintf(path, sizeof path, "%s/load_order.txt", mods_dir());
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
+    // ("x": a file made here, never one or a link left there, which is removed first: not written through)
+    FILE *f = fopen(tmp, "wx");
+    if (!f && remove(tmp) == 0) f = fopen(tmp, "wx");
     if (!f) {
         snprintf(err, errsz, "Could not write mods/load_order.txt");
         return false;

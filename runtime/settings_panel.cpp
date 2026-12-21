@@ -389,6 +389,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(fix_walk_cycle);
     SAME(bold_text);
     SAME(compat_mode);
+    SAME(deck_fixes);
     SAME(hdr);
     SAME(hdr_peak);
     SAME(hdr_game);
@@ -2247,6 +2248,7 @@ void reset_section() {
         c.fix_walk_cycle = f.fix_walk_cycle;
         c.bold_text = f.bold_text;
         c.compat_mode = f.compat_mode;
+        c.deck_fixes = f.deck_fixes;
         c.hdr = f.hdr;
         c.hdr_peak = f.hdr_peak;
         c.hdr_game = f.hdr_game;
@@ -2872,6 +2874,10 @@ std::vector<Row> main_rows() {
         r.back().help = tr("Evens out the lurch forward the village walk makes once every stride. Takes effect after a restart.");
         add_bool(r, "boldtext", "Bold text", &c.bold_text, ini("BoldText"));
         add_bool(r, "compat", "Compatibility mode", &c.compat_mode, ini("CompatibilityMode"));
+#if defined(__linux__) && !defined(__ANDROID__)  // (RADV, the Steam Deck's driver: Linux only)
+        add_choice(r, "deckfixes", "Steam Deck fixes (Experimental)", c.deck_fixes, {tr("Off"), tr("On"), tr("Auto")},
+                   [](int v) { c.deck_fixes = v; }, ini("SteamDeckFixes"));
+#endif
         add_bool(r, "fsr", "FSR", &c.fsr, ini("FSR"));
         if (c.hdr) {  // (FSR's input stays 8-bit: with HDR it is off, config.c)
             r.back().enabled = false;

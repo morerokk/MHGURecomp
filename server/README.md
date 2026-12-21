@@ -164,7 +164,8 @@ A game asking under 4 also gets:
   game drops them too, so an old listing doesn't come back as a request). Accepting a request is listing that player
   back. A friend code is the first 10 bytes of
   SHA-256(`MHGURecomp friend:` + secret). The server keeps only who was online in the last 90 seconds, in memory.
-  It never tells a player's state to anyone the player doesn't list.
+  It never tells a player's state to anyone the player doesn't list, and while a player appears offline (state 4) no
+  answer mentions it at all: not as a friend, a friend request or a player who removed the asker.
 - Hunter Search networks are told from hubs by room for 2 and 0xFF at advertise byte 0x1C. The 8 bytes at 0x14 are
   the host's account id: the same for every game before protocol 4, each install's own since.
 
@@ -189,5 +190,7 @@ PRESENCE takes what is over its limits as far as they go instead of refusing it.
 without a new server, as long as it copes with this one ignoring the addition.
 
 Safety: sizes capped, every NetworkInfo checked before it is listed, LIST / JOIN / FIND / PRESENCE rate limited per IP address,
-connections and hubs per IP address limited, handshakes time out, the relay only forwards between the two ends of a
+connections and hubs per IP address limited (an IPv6 address counts as its /64 for all of these), at most 2 joins per
+address and hub waiting for the host, a hub's UPDATE and MODS applied at most once a second each (the latest one sent:
+none is lost, the last may come up to a second late), handshakes time out, the relay only forwards between the two ends of a
 pair it made (never to an address a client names) and a relayed datagram is always smaller than the one received.

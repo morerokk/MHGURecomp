@@ -742,6 +742,61 @@ func TestRateLimit(t *testing.T) {
 	}
 }
 
+// One address has at most maxUnconfirmed joins of a hub waiting for its host; one the host took (ATTACH) frees its
+// place.
+func TestUnconfirmedJoinsPerAddress(t *testing.T) {
+	s := start(t, nil)
+	hc, id := host(t, s, 0, 1)
+	var waiting []*net.TCPConn
+	var tickets [][]byte
+	for i := 0; i < maxUnconfirmed; i++ {
+		pc := dial(t, s)
+		send(t, pc, tJoin, header(2, 0), u64(id))
+		tickets = append(tickets, expect(t, hc, tIncoming))
+		waiting = append(waiting, pc)
+	}
+	extra := func() *net.TCPConn {
+		pc := dial(t, s)
+		send(t, pc, tJoin, header(2, 0), u64(id))
+		return pc
+	}
+	pc := extra()
+	begun := time.Now()
+	if code := binary.LittleEndian.Uint32(expect(t, pc, tError)); code != errBusy || time.Since(begun) > time.Second {
+		t.Fatalf("join over the address's share: error %d after %v, want busy at once", code, time.Since(begun))
+	}
+	ac := dial(t, s) // the host takes the first: a place is free again
+	send(t, ac, tAttach, header(2, 0), tickets[0])
+	expect(t, ac, tSpliced)
+	expect(t, waiting[0], tSpliced)
+	extra()
+	expect(t, hc, tIncoming)
+}
+
+// The per-address limits count an IPv6 address by its /64 (IPv4, mapped or not, as it is).
+func TestIPKey(t *testing.T) {
+	key := func(a string) string { return ipKey(net.ParseIP(a)) }
+	if k := key("192.0.2.7"); k != "192.0.2.7" || key("::ffff:192.0.2.7") != k || key("192.0.2.8") == k {
+		t.Fatalf("IPv4 keys: %q", k)
+	}
+	k := key("2001:db8:1:2:aaaa::1")
+	if k != "2001:db8:1:2::/64" || key("2001:db8:1:2:ffff:ffff:ffff:ffff") != k || key("2001:db8:1:3::1") == k {
+		t.Fatalf("IPv6 keys: %q", k)
+	}
+	cfg := DefaultConfig()
+	cfg.MaxConnsPerIP = 2
+	s := NewServer(cfg)
+	if !s.admit(key("2001:db8:1:2::1")) || !s.admit(key("2001:db8:1:2::2")) {
+		t.Fatal("first connections refused")
+	}
+	if s.admit(key("2001:db8:1:2:abcd::3")) {
+		t.Fatal("a third address of the same /64 got past MaxConnsPerIP")
+	}
+	if !s.admit(key("2001:db8:1:3::1")) {
+		t.Fatal("another /64 refused")
+	}
+}
+
 func TestHubLimitPerIP(t *testing.T) {
 	s := start(t, func(c *Config) { c.MaxHubsPerIP = 2 })
 	host(t, s, 0, 1)

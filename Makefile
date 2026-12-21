@@ -272,7 +272,7 @@ ENET_SRC  := $(addprefix $(ENET)/,callbacks.c compress.c host.c list.c packet.c 
              $(ENET)/$(if $(filter windows,$(PLATFORM)),win32.c,unix.c)
 ENET_OBJ  := $(patsubst $(ENET)/%.c,$(O)/enet/%.o,$(ENET_SRC))
 ENETFLAGS := -O2 -g -w -I$(ENET)/include $(MINFLAG) $(if $(filter windows,$(PLATFORM)),,-DHAS_FCNTL -DHAS_POLL -DHAS_GETADDRINFO -DHAS_GETNAMEINFO -DHAS_INET_PTON -DHAS_INET_NTOP -DHAS_MSGHDR_FLAGS -DHAS_SOCKLEN_T)
-$(O)/enet/%.o: $(ENET)/%.c
+$(O)/enet/%.o: $(ENET)/%.c $(ENET)/include/enet/enet.h
 	@mkdir -p $(dir $@)
 	$(CC) $(ENETFLAGS) -c $< -o $@
 # (updater/sha256.c: runtime/net/ldn.c hashes the matchmaking key with it)
@@ -460,19 +460,19 @@ $(O)/rt/%.o: runtime/%.m $(RT_HDRS)
 $(O)/rt/forge_imgui.o: runtime/forge_imgui_thunks.inc $(IMGUI)/cimgui.h
 $(O)/rt/forge_imgui.o: RTFLAGS += -DCIMGUI_NO_EXPORT -Wno-unused-variable
 
-$(O)/rt/overlay.o: runtime/overlay.cpp runtime/overlay.h runtime/forge.h
+$(O)/rt/overlay.o: runtime/overlay.cpp runtime/overlay.h runtime/forge.h $(IMGUI)/imgui/imconfig.h $(IMGUI)/imgui/imstb_truetype.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) $(if $(filter 1,$(NULL_GPU)),-DMHGU_NULL_BACKEND) -Wall -Iruntime $(OSFLAGS) -c $< -o $@
 
-$(O)/rt/settings_panel.o: runtime/settings_panel.cpp runtime/settings_panel.h runtime/modorder.h runtime/config.h runtime/settings_locale.h runtime/settings_icons.h runtime/app_actions.h runtime/overlay.h runtime/net/net.h
+$(O)/rt/settings_panel.o: runtime/settings_panel.cpp runtime/settings_panel.h runtime/modorder.h runtime/config.h runtime/settings_locale.h runtime/settings_icons.h runtime/app_actions.h runtime/overlay.h runtime/net/net.h $(IMGUI)/imgui/imconfig.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) -Wall -Iruntime $(OSFLAGS) -c $< -o $@
 
-$(O)/rt/binding_view.o: runtime/binding_view.cpp runtime/binding_view.h runtime/config.h runtime/keymap.h
+$(O)/rt/binding_view.o: runtime/binding_view.cpp runtime/binding_view.h runtime/config.h runtime/keymap.h $(IMGUI)/imgui/imconfig.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) -Wall -Iruntime $(OSFLAGS) -c $< -o $@
 
-$(O)/imgui/%.o: $(IMGUI)/%.cpp
+$(O)/imgui/%.o: $(IMGUI)/%.cpp $(IMGUI)/imgui/imconfig.h $(IMGUI)/imgui/imstb_truetype.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) $(OSFLAGS) -w -c $< -o $@
 

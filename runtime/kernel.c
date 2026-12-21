@@ -51,6 +51,12 @@ KObject *handle_get(uint32_t h) {
     return handles[h - 0x100];
 }
 
+// A handle that must name a thread (the thread svcs read and write KThread fields through it)
+static KThread *thread_get(uint32_t h) {
+    KObject *o = handle_get(h);
+    return o && o->type == KOBJ_THREAD ? (KThread *)o : NULL;
+}
+
 uint32_t kernel_new_handle(KObject *o) {
     pthread_mutex_lock(&g_klock);
     uint32_t h = handle_alloc(o);
@@ -114,6 +120,15 @@ static int nregions;
 static uint32_t heap_size;
 static uint32_t tls_next = TLS_BASE;
 uint32_t kernel_heap_size(void) { return heap_size; }
+
+// A range the guest names must end inside the 4 GB window (G2H masks the address, never the size): system calls that
+// copy, clear or back a range refuse one that does not (the first is logged)
+static bool span_ok(uint32_t addr, uint32_t size, const char *what) {
+    if ((uint64_t)addr + size <= GUEST_SPACE) return true;
+    static bool logged;
+    if (!logged) { logged = true; LOG("[kernel] %s: range %x+%x leaves the guest window, refused (logged once)\n", what, addr, size); }
+    return false;
+}
 
 static void region_add(uint32_t addr, uint32_t size, uint32_t type, uint32_t perm) {
     if (nregions == 1024) FATAL("too many regions\n");
@@ -490,6 +505,7 @@ out:
 
 // ------------------------------------------------------------------ SVC dispatch
 static void debug_string(uint32_t p, uint32_t len) {
+    if ((uint64_t)p + len > GUEST_SPACE) len = (uint32_t)(GUEST_SPACE - p);  // (the log reads len bytes from p)
     LOG("[guest] %.*s%s", (int)len, gstr(p), len && gstr(p)[len - 1] != '\n' ? "\n" : "");
 }
 
@@ -593,32 +609,42 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         uint32_t size = r[1];
         if (size > HEAP_MAX) { r[0] = R_OUT_OF_RESOURCE; break; }
         LOG("[kernel] SetHeapSize %#x\n", size);
+        pthread_mutex_lock(&g_klock);  // (the region table is read by kernel_mapped on other threads)
         if (size > heap_size) plat_commit(GUEST_BASE + HEAP_BASE + heap_size, 0);  // (backed lazily)
-        heap_size = size;
         region_remove(HEAP_BASE);
+        if (size && nregions == 1024) { pthread_mutex_unlock(&g_klock); r[0] = R_OUT_OF_RESOURCE; break; }
+        heap_size = size;
         if (size) {
             int i = nregions++;
             while (i > 0 && regions[i - 1].addr > HEAP_BASE) { regions[i] = regions[i - 1]; i--; }
             regions[i] = (Region){HEAP_BASE, size, 5, 3};
         }
+        pthread_mutex_unlock(&g_klock);
         r[0] = R_OK_;
         r[1] = HEAP_BASE;
         break;
     }
     case 0x02: case 0x03: r[0] = R_OK_; break;  // SetMemoryPermission / SetMemoryAttribute
     case 0x04:  // MapMemory(dst, src, size): src is inaccessible while mapped, so copying is equivalent
+        if (!span_ok(r[0], r[2], "MapMemory") || !span_ok(r[1], r[2], "MapMemory")) { r[0] = R_INVALID_ADDRESS; break; }
         plat_commit(GUEST_BASE + r[0], r[2]);
         memcpy(G2H(r[0]), G2H(r[1]), r[2]);
-        region_add(r[0], r[2], 0xB, 3);
+        kernel_map_region(r[0], r[2], 0xB, 3);
         r[0] = R_OK_;
         break;
     case 0x05:  // UnmapMemory(dst, src, size): copy back
+        if (!span_ok(r[0], r[2], "UnmapMemory") || !span_ok(r[1], r[2], "UnmapMemory")) { r[0] = R_INVALID_ADDRESS; break; }
         memcpy(G2H(r[1]), G2H(r[0]), r[2]);
+        pthread_mutex_lock(&g_klock);
         region_remove(r[0]);
+        pthread_mutex_unlock(&g_klock);
         r[0] = R_OK_;
         break;
     case 0x06:  // QueryMemory(info r0, _, addr r2) -> r1 page info
+        if (!span_ok(r[0], 0x28, "QueryMemory")) { r[0] = R_INVALID_ADDRESS; break; }
+        pthread_mutex_lock(&g_klock);
         query_memory(r[2], r[0]);
+        pthread_mutex_unlock(&g_klock);
         r[0] = R_OK_;
         r[1] = 0;
         break;
@@ -649,21 +675,21 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         break;
     }
     case 0x0C: {  // GetThreadPriority(_, handle r1) -> r1
-        KObject *o = handle_get(r[1]);
-        r[0] = o ? R_OK_ : R_INVALID_HANDLE;
-        r[1] = o ? (uint32_t)((KThread *)o)->prio : 0;
+        KThread *t = thread_get(r[1]);
+        r[0] = t ? R_OK_ : R_INVALID_HANDLE;
+        r[1] = t ? (uint32_t)t->prio : 0;
         break;
     }
     case 0x0D: {  // SetThreadPriority(handle, prio)
-        KObject *o = handle_get(r[0]);
-        if (o) ((KThread *)o)->prio = (int)r[1];
-        r[0] = o ? R_OK_ : R_INVALID_HANDLE;
+        KThread *t = thread_get(r[0]);
+        if (t) t->prio = (int)r[1];
+        r[0] = t ? R_OK_ : R_INVALID_HANDLE;
         break;
     }
     case 0x0E: {  // GetThreadCoreMask(_, _, handle r2) -> r1 core, r2:r3 mask
-        KObject *o = handle_get(r[2]);
-        r[0] = o ? R_OK_ : R_INVALID_HANDLE;
-        r[1] = o ? (uint32_t)((KThread *)o)->core : 0;
+        KThread *t = thread_get(r[2]);
+        r[0] = t ? R_OK_ : R_INVALID_HANDLE;
+        r[1] = t ? (uint32_t)t->core : 0;
         r[2] = 0xF;
         r[3] = 0;
         break;
@@ -684,15 +710,23 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         KObject *o = handle_get(r[0]);
         if (!o || o->type != KOBJ_SHMEM) { r[0] = R_INVALID_HANDLE; break; }
         KSharedMem *s = (KSharedMem *)o;
-        region_add(r[1], r[2], 6, 3);
+        if (!span_ok(r[1], r[2], "MapSharedMemory")) { r[0] = R_INVALID_ADDRESS; break; }
+        kernel_map_region(r[1], r[2], 6, 3);
         memset(G2H(r[1]), 0, r[2]);
         s->guest_addr = r[1];
         if (s->on_map) s->on_map(s);
         r[0] = R_OK_;
         break;
     }
-    case 0x14: region_remove(r[1]); r[0] = R_OK_; break;  // UnmapSharedMemory
+    case 0x14: case 0x2D:  // UnmapSharedMemory(handle, addr) / UnmapPhysicalMemory(addr)
+        pthread_mutex_lock(&g_klock);
+        region_remove(imm == 0x14 ? r[1] : r[0]);
+        pthread_mutex_unlock(&g_klock);
+        r[0] = R_OK_;
+        break;
     case 0x15: {  // CreateTransferMemory(_, addr r1, size r2, perm r3) -> r1 handle
+        // (services read and write the memory through addr + size: it must stay in the window)
+        if (!span_ok(r[1], r[2], "CreateTransferMemory")) { r[0] = R_INVALID_ADDRESS; break; }
         KTransferMem *t = calloc(1, sizeof *t);
         t->obj.type = KOBJ_TMEM;
         t->addr = r[1];
@@ -711,6 +745,8 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     case 0x18: {  // WaitSynchronization(timeout lo r0, handles r1, count r2, timeout hi r3) -> r1 index
         int32_t idx = -1;
         int64_t timeout = (int64_t)(((uint64_t)r[3] << 32) | r[0]);
+        // (Horizon takes at most 0x40 handles: a larger count read the handle list past the window)
+        if (r[2] > 0x40 || !span_ok(r[1], r[2] * 4, "WaitSynchronization")) { r[0] = 0xEE01; break; }  // out of range
         r[0] = svc_wait_synchronization(r[1], (int32_t)r[2], timeout, &idx);
         r[1] = (uint32_t)idx;
         break;
@@ -751,9 +787,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     }
     case 0x24: r[0] = R_OK_; r[1] = 0x81; r[2] = 0; break;  // GetProcessId
     case 0x25: {  // GetThreadId(_, handle r1) -> r1:r2
-        KObject *o = handle_get(r[1]);
-        r[0] = o ? R_OK_ : R_INVALID_HANDLE;
-        uint64_t id = o ? ((KThread *)o)->id : 0;
+        KThread *t = thread_get(r[1]);
+        r[0] = t ? R_OK_ : R_INVALID_HANDLE;
+        uint64_t id = t ? t->id : 0;
         r[1] = (uint32_t)id;
         r[2] = (uint32_t)(id >> 32);
         break;
@@ -773,11 +809,11 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
     }
     case 0x2A: case 0x5F: r[0] = R_OK_; break;  // FlushEntireDataCache / FlushProcessDataCache
     case 0x2C:  // MapPhysicalMemory(addr, size)
-        region_add(r[0], r[1], 0x7, 3);
+        if (!span_ok(r[0], r[1], "MapPhysicalMemory")) { r[0] = R_INVALID_ADDRESS; break; }
+        kernel_map_region(r[0], r[1], 0x7, 3);
         memset(G2H(r[0]), 0, r[1]);
         r[0] = R_OK_;
         break;
-    case 0x2D: region_remove(r[0]); r[0] = R_OK_; break;
     case 0x34: {  // WaitForAddress(addr, type, value, timeout r3:r4)
         int64_t timeout = (int64_t)(((uint64_t)r[4] << 32) | r[3]);
         r[0] = svc_wait_for_address(r[0], r[1], (int32_t)r[2], timeout);

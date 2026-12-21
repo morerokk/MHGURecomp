@@ -20,8 +20,10 @@ extern "C" {
 #endif
 
 // ---- guest address space
-// Claim the 4 GB guest window at GUEST_BASE (pages are backed lazily, on first touch).
+// Claim the 4 GB guest window at GUEST_BASE (pages are backed lazily, on first touch), and PLAT_GUEST_GUARD after it
+// that is never backed (a length run past the window's end faults there).
 bool plat_reserve_guest(uint64_t base, uint64_t size);
+#define PLAT_GUEST_GUARD 0x100000000ull
 // Make sure host [p, p+size) inside the window is backed before the OS itself writes there (file reads).
 void plat_commit(uint64_t host_addr, uint64_t size);
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };

@@ -132,8 +132,10 @@ static bool locked_village_quest(Cpu *c, uint32_t q) {
     return !(call4(c, FN_QUEST_UNLOCKED, q, 0xff, 0, 0) & 0xff);
 }
 
+static uint32_t g_list_also;  // (debug) MHGU_VQ_LIST, see villagehub_init
 static void quest_filter(Cpu *c) {
     uint32_t q = c->r[1], type = c->r[2];
+    if (g_list_also && q == g_list_also) { RET(1); return; }
     if (!village_active()) { fnhook_call_original(c, FN_QUEST_FILTER); return; }
     if (g_village && hub_area((uint8_t)type)) c->r[2] = AREA_VILLAGE;
     fnhook_call_original(c, FN_QUEST_FILTER);
@@ -515,6 +517,10 @@ void villagehub_init(void) {
         fnhook_set(FN_QUEST_UNLOCKED, hle_register("villagehub:quest_unlocked", quest_unlocked));
         LOG("[vqhub] MHGU_VQ_ANY: every Village quest counts as unlocked\n");
     }
+    // (debug) MHGU_VQ_LIST=<quest number>: that quest is in every counter's list (its data loaded), whatever the save
+    // has reached, so MHGU_QUICKHUNT can depart on it (e.g. a G-rank Pub quest from the offline Hub).
+    const char *lst = getenv("MHGU_VQ_LIST");
+    if (lst && *lst) g_list_also = (uint32_t)strtoul(lst, NULL, 10);
     g_trace = getenv("MHGU_VQ_TRACE") != NULL;
     g_demo_test = getenv("MHGU_VQ_DEMO_TEST") != NULL;
     g_path = hle_alloc(64);

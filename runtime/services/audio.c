@@ -22,6 +22,7 @@
 #define WB_COUNT 4
 #define MIXBUF_MAX 24
 #define HIST 4
+#define AUDIO_MAX_FRAME 4096  // samples per frame: the mixer's stack buffers (render_frame); OpenAudioRenderer refuses more
 
 typedef struct {
     uint64_t addr, size, ctx;
@@ -820,7 +821,9 @@ static uint32_t aux_ring(uint32_t info, uint32_t base, uint32_t count_max, int32
     if (pos > count_max) return 0;
     for (uint32_t done = 0; done < n;) {
         uint32_t k = count_max - pos < n - done ? count_max - pos : n - done;
-        int32_t *ring = (int32_t *)G2H(base + pos * 4);
+        uint32_t at = base + pos * 4;
+        if ((uint64_t)at + k * 4 > GUEST_SPACE) return 0;  // (the ring's place and size are the game's: stay in the window)
+        int32_t *ring = (int32_t *)G2H(at);
         if (write) memcpy(ring, smp + done, k * 4);
         else memcpy(smp + done, ring, k * 4);
         pos = (pos + k) % count_max;
@@ -992,7 +995,7 @@ static void fx_order(Renderer *r) {
 }
 
 static void apply_effects(Renderer *r, int32_t mix_id, Mix *m) {
-    uint32_t N = r->sample_count;
+    uint32_t N = r->sample_count > AUDIO_MAX_FRAME ? AUDIO_MAX_FRAME : r->sample_count;
     static int no_aux = -1, no_reverb = -1, toggle = -1;
     if (no_aux < 0) no_aux = getenv("MHGU_NO_AUX") ? 1 : 0;
     if (no_reverb < 0) no_reverb = getenv("MHGU_NO_REVERB") ? 1 : 0;
@@ -1042,13 +1045,14 @@ static double hf[1024];
 // (not clamped: to_device does that after the stereo fold)
 static void render_frame(Renderer *r, float *sink) {
     if (hf_log < 0) hf_log = getenv("MHGU_AUDIO_HF") ? 1 : 0;
-    uint32_t N = r->sample_count;
+    // (OpenAudioRenderer refuses more than the stack buffers below hold: this keeps them safe all the same)
+    uint32_t N = r->sample_count > AUDIO_MAX_FRAME ? AUDIO_MAX_FRAME : r->sample_count;
     if (r->fx_dirty) fx_order(r), r->fx_dirty = false;
     for (uint32_t m = 0; m < r->nmix; m++)
         if (r->mix[m].buf)  // (a mix's own buffers only: nothing reads or writes past m->bufs)
             memset(r->mix[m].buf, 0, sizeof(float) * (r->mix[m].bufs < MIXBUF_MAX ? r->mix[m].bufs : MIXBUF_MAX) * N);
-    int16_t tmp[HIST + 4096];
-    float smp[4096];
+    int16_t tmp[HIST + AUDIO_MAX_FRAME];
+    float smp[AUDIO_MAX_FRAME];
     uint32_t playing = 0;
     for (uint32_t vi = 0; vi < r->voices; vi++) {
         Voice *v = &r->voice[vi];
@@ -1331,7 +1335,7 @@ static void wav_header(FILE *f, uint32_t bytes, int ch) {
 
 static void *renderer_tick(void *arg) {
     Renderer *r = arg;
-    uint32_t N = r->sample_count > 4096 ? 4096 : r->sample_count;
+    uint32_t N = r->sample_count > AUDIO_MAX_FRAME ? AUDIO_MAX_FRAME : r->sample_count;
     float *sink = calloc((size_t)N * 6, sizeof(float)), *out = calloc((size_t)N * 6, sizeof(float));
     uint64_t next = 0;
     Pacing p = pacing(r, N);
@@ -1812,8 +1816,15 @@ SERVICE("audren:u", audren_u) {
     (void)s;
     switch (req->cmd) {
     case 0: {  // OpenAudioRenderer(params, work size, aruid, pid, transfer mem, process)
-        Renderer *r = calloc(1, sizeof *r);
         const uint32_t *p = (const uint32_t *)req->data;
+        // Samples per frame: the mixer works a frame on the stack, 4096 samples at most (the game asks for 240). A
+        // renderer that asks for more, or none, is refused.
+        if (!p[1] || p[1] > AUDIO_MAX_FRAME) {
+            LOG("[audren] OpenAudioRenderer with %u samples per frame refused\n", p[1]);
+            resp->result = 0xCA01;  // (an invalid-size error: the game never sees it)
+            break;
+        }
+        Renderer *r = calloc(1, sizeof *r);
         r->sample_rate = p[0]; r->sample_count = p[1]; r->mix_buffers = p[2]; r->submixes = p[3];
         r->voices = p[4]; r->sinks = p[5]; r->effects = p[6]; r->perf_frames = p[7];
         r->splitters = p[9];

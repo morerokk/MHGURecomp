@@ -62,24 +62,55 @@ static void memcpy_watch(Cpu *c) {
     if (state && ARG(1) >= lo && ARG(1) < hi && n++ < 200)
         LOG("[memcpy] %x <- %x size %x lr %x\n", ARG(0), ARG(1), ARG(2), c->r[14]);
 }
-HLE_SDK("memcpy", memcpy) { memcpy_watch(c); memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("memmove", memmove) { memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("memset", memset) { memset(ARGP(0), (int)ARG(1), ARG(2)); }
-HLE_SDK("memcmp", memcmp) { int r = memcmp(ARGP(0), ARGP(1), ARG(2)); RET(r < 0 ? -1 : r > 0); }
-HLE_SDK("strlen", strlen) { RET(strlen(gstr(ARG(0)))); }
+// Each range must end inside the 4 GB window: G2H masks an address, never a size, so a copy or fill near the top would
+// run on into host memory. One compare per pointer; a call that fails it is refused (does nothing) and logged once.
+#define IN_WINDOW(a, n) ((uint64_t)(a) + (n) <= GUEST_SPACE)
+static __attribute__((noinline, cold)) void libc_refuse(Cpu *c, const char *fn) {
+    static bool logged;
+    if (!logged) {
+        logged = true;
+        LOG("[libc] %s(%x, %x, %x) runs past the guest window: refused (lr %x; logged once)\n", fn, ARG(0), ARG(1), ARG(2),
+            c->r[14]);
+    }
+}
+// (argument numbers: AEABI memset is (dest, n, value), the C one (dest, value, n))
+#define COPY(fn, d, s, n)                                                                                              \
+    do {                                                                                                               \
+        if (IN_WINDOW(ARG(d), ARG(n)) && IN_WINDOW(ARG(s), ARG(n))) memmove(ARGP(d), ARGP(s), ARG(n));                 \
+        else libc_refuse(c, fn);                                                                                       \
+    } while (0)
+#define FILL(fn, d, v, n)                                                                                              \
+    do {                                                                                                               \
+        if (IN_WINDOW(ARG(d), ARG(n))) memset(ARGP(d), (int)(v), ARG(n));                                              \
+        else libc_refuse(c, fn);                                                                                       \
+    } while (0)
+HLE_SDK("memcpy", memcpy) { memcpy_watch(c); COPY("memcpy", 0, 1, 2); }
+HLE_SDK("memmove", memmove) { COPY("memmove", 0, 1, 2); }
+HLE_SDK("memset", memset) { FILL("memset", 0, ARG(1), 2); }
+HLE_SDK("memcmp", memcmp) {
+    if (!IN_WINDOW(ARG(0), ARG(2)) || !IN_WINDOW(ARG(1), ARG(2))) { libc_refuse(c, "memcmp"); RET(0); return; }
+    int r = memcmp(ARGP(0), ARGP(1), ARG(2));
+    RET(r < 0 ? -1 : r > 0);
+}
+// (strings are read up to the window's end at most)
+HLE_SDK("strlen", strlen) { RET(strnlen(gstr(ARG(0)), (size_t)(GUEST_SPACE - ARG(0)))); }
 HLE_SDK("strcmp", strcmp) { int r = strcmp(gstr(ARG(0)), gstr(ARG(1))); RET(r < 0 ? -1 : r > 0); }
 HLE_SDK("strncmp", strncmp) { int r = strncmp(gstr(ARG(0)), gstr(ARG(1)), ARG(2)); RET(r < 0 ? -1 : r > 0); }
-HLE_SDK("strcpy", strcpy) { strcpy((char *)ARGP(0), gstr(ARG(1))); }
+HLE_SDK("strcpy", strcpy) {
+    size_t n = strnlen(gstr(ARG(1)), (size_t)(GUEST_SPACE - ARG(1)));
+    if (IN_WINDOW(ARG(1), n + 1) && IN_WINDOW(ARG(0), n + 1)) memmove(ARGP(0), gstr(ARG(1)), n + 1);
+    else libc_refuse(c, "strcpy");
+}
 // AEABI forms: (dest, src, n), memset is (dest, n, value), memclr (dest, n); no return value
-HLE_SDK("__aeabi_memcpy", __aeabi_memcpy) { memcpy_watch(c); memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("__aeabi_memcpy4", __aeabi_memcpy4) { memcpy_watch(c); memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("__aeabi_memcpy8", __aeabi_memcpy8) { memcpy_watch(c); memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("__aeabi_memmove", __aeabi_memmove) { memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("__aeabi_memmove4", __aeabi_memmove4) { memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("__aeabi_memmove8", __aeabi_memmove8) { memmove(ARGP(0), ARGP(1), ARG(2)); }
-HLE_SDK("__aeabi_memset", __aeabi_memset) { memset(ARGP(0), (int)ARG(2), ARG(1)); }
-HLE_SDK("__aeabi_memset4", __aeabi_memset4) { memset(ARGP(0), (int)ARG(2), ARG(1)); }
-HLE_SDK("__aeabi_memset8", __aeabi_memset8) { memset(ARGP(0), (int)ARG(2), ARG(1)); }
-HLE_SDK("__aeabi_memclr", __aeabi_memclr) { memset(ARGP(0), 0, ARG(1)); }
-HLE_SDK("__aeabi_memclr4", __aeabi_memclr4) { memset(ARGP(0), 0, ARG(1)); }
-HLE_SDK("__aeabi_memclr8", __aeabi_memclr8) { memset(ARGP(0), 0, ARG(1)); }
+HLE_SDK("__aeabi_memcpy", __aeabi_memcpy) { memcpy_watch(c); COPY("__aeabi_memcpy", 0, 1, 2); }
+HLE_SDK("__aeabi_memcpy4", __aeabi_memcpy4) { memcpy_watch(c); COPY("__aeabi_memcpy4", 0, 1, 2); }
+HLE_SDK("__aeabi_memcpy8", __aeabi_memcpy8) { memcpy_watch(c); COPY("__aeabi_memcpy8", 0, 1, 2); }
+HLE_SDK("__aeabi_memmove", __aeabi_memmove) { COPY("__aeabi_memmove", 0, 1, 2); }
+HLE_SDK("__aeabi_memmove4", __aeabi_memmove4) { COPY("__aeabi_memmove4", 0, 1, 2); }
+HLE_SDK("__aeabi_memmove8", __aeabi_memmove8) { COPY("__aeabi_memmove8", 0, 1, 2); }
+HLE_SDK("__aeabi_memset", __aeabi_memset) { FILL("__aeabi_memset", 0, ARG(2), 1); }
+HLE_SDK("__aeabi_memset4", __aeabi_memset4) { FILL("__aeabi_memset4", 0, ARG(2), 1); }
+HLE_SDK("__aeabi_memset8", __aeabi_memset8) { FILL("__aeabi_memset8", 0, ARG(2), 1); }
+HLE_SDK("__aeabi_memclr", __aeabi_memclr) { FILL("__aeabi_memclr", 0, 0, 1); }
+HLE_SDK("__aeabi_memclr4", __aeabi_memclr4) { FILL("__aeabi_memclr4", 0, 0, 1); }
+HLE_SDK("__aeabi_memclr8", __aeabi_memclr8) { FILL("__aeabi_memclr8", 0, 0, 1); }

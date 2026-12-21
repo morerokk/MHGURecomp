@@ -529,6 +529,18 @@ static void save_changelog(const char *tag) {
     free(out);
 }
 
+// Only https: a release or a download over plain http could be swapped on the way. (http to this machine itself too,
+// for a test release server: MHGU_UPDATE_API.)
+static bool secure_url(const char *u) {
+    if (!strncasecmp(u, "https://", 8)) return true;
+    const char *loop[] = {"http://127.0.0.1", "http://localhost"};
+    for (size_t i = 0; i < sizeof loop / sizeof *loop; i++) {
+        size_t n = strlen(loop[i]);
+        if (!strncasecmp(u, loop[i], n) && (u[n] == ':' || u[n] == '/' || !u[n])) return true;
+    }
+    return false;
+}
+
 static int SDLCALL worker(void *arg) {
     (void)arg;
     no_launch = false;
@@ -536,19 +548,28 @@ static int SDLCALL worker(void *arg) {
     path(p, sizeof p, "update/latest.json");
     path(etag_path, sizeof etag_path, "update/latest.etag");
     char *etag = SDL_LoadFile(etag_path, NULL);
-    bool cached = etag && *etag && exists(p);
+    bool cached = etag && *etag && exists(p), asked_again = false;
     const char *url = SDL_getenv("MHGU_UPDATE_API");
     if (!url || !*url) url = LATEST_URL;
-    Buf body = {0};
+    if (!secure_url(url)) {
+        SDL_free(etag);
+        return quietly("the release address isn't https");
+    }
+    Buf body;
     HttpResult r;
-    bool ok = http_get(url, "application/vnd.github+json", cached ? etag : NULL, 5, to_buf, &body, &r);
+    bool ok;
+fetch:
+    body = (Buf){0};
+    ok = http_get(url, "application/vnd.github+json", cached ? etag : NULL, 5, to_buf, &body, &r);
     SDL_free(etag);
+    etag = NULL;
     if (!ok) return quietly(r.error[0] ? r.error : "no answer");
     ulog("[update] %s: %d%s (rate limit: %ld left)\n", url, r.status, r.status == 304 ? " unchanged" : "",
          r.rate_remaining);
     if (r.status == 304) {  // (unchanged since the last check: the release saved then)
         size_t n;
         free(body.data);
+        if (asked_again) return quietly("GitHub answered 304 to a plain request");  // (not to be trusted either)
         body.data = SDL_LoadFile(p, &n), body.size = n;
         if (!body.data) return quietly("the saved release is gone");
     } else if (r.status == 200) {
@@ -572,8 +593,16 @@ static int SDLCALL worker(void *arg) {
     version(MHGU_VERSION, have, NULL);
     ulog("[update] this build %s, latest release %s\n", MHGU_VERSION, rel.tag);
     if (version_cmp(want, have) <= 0) return quietly("up to date");
+    if (r.status == 304 && !asked_again) {
+        // (the saved release says there is something to install, and it was read from the game folder, where anything
+        // could have written it, its download's address and digest too: GitHub is asked for it again, whole, first)
+        ulog("[update] the saved release is newer than this build: fetching it again before using it\n");
+        cached = false, asked_again = true;
+        goto fetch;
+    }
     const Asset *a = pick_asset(&rel);
     if (!a) return quietly("no download for this system in the release");
+    if (!secure_url(a->url)) return quietly("the release's download address isn't https: not installed");
     if (strncmp(a->digest, "sha256:", 7) || strlen(a->digest) != 7 + 64)
         return quietly("the release's download has no SHA-256 digest: not installed");
     if (a->size < (1 << 20) || a->size > ((int64_t)2 << 30)) return quietly("the release's download has an odd size");

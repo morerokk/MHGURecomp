@@ -71,9 +71,11 @@ void (*plat_touch_hook)(uint64_t guest_addr, int write);
 static void fault_handler(int sig, siginfo_t *si, void *uc);
 
 bool plat_reserve_guest(uint64_t base, uint64_t size) {
-    void *p = mmap((void *)(uintptr_t)base, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    // Reserve the guard with the window; g_hi excludes it so lazy_commit never backs it.
+    uint64_t reserved = size + PLAT_GUEST_GUARD;
+    void *p = mmap((void *)(uintptr_t)base, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return false;
-    if (p != (void *)(uintptr_t)base) { munmap(p, size); return false; }  // (the hint was taken: not ours to use)
+    if (p != (void *)(uintptr_t)base) { munmap(p, reserved); return false; }  // (the hint was taken: not ours to use)
     g_lo = base;
     g_hi = base + size;
     struct sigaction sa = {0};

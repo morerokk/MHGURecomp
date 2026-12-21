@@ -692,6 +692,15 @@ bool plat_reserve_guest(uint64_t base, uint64_t size) {
     if (p != (void *)(uintptr_t)base) return false;
     g_lo = base;
     g_hi = base + size;
+    // A guard after the window (outside g_lo..g_hi: the fault handler never backs it): G2H keeps an address inside the
+    // window, but a length or a step from there can run up to 4 GB past its end, where something else of ours could
+    // otherwise be mapped. Not having it is not fatal.
+    void *g = mmap((void *)(uintptr_t)(base + size), PLAT_GUEST_GUARD, PROT_NONE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE, -1, 0);
+    if (g != (void *)(uintptr_t)(base + size)) {
+        if (g != MAP_FAILED) munmap(g, PLAT_GUEST_GUARD);  // (an older kernel without NOREPLACE put it elsewhere)
+        rt_log("[plat] no guard reserved after the guest window\n");
+    }
 #ifndef __ANDROID__
     ww_init();  // (Android: ww_start_late, in plat_init)
     wt_decide();

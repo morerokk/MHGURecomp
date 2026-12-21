@@ -44,6 +44,46 @@
 
 typedef struct { uint8_t op, bits; uint16_t val; } Code;  // zlib's `code`
 
+// The stream and its state are guest memory, which the game's zlib keeps sound but a plugin can write. inflate_fast
+// below trusts them as zlib's does, so they are checked first: every buffer it reads or writes inside the 4 GB window
+// (nothing of the guest's comes after it, and the host's memory may), the window and code tables at zlib's sizes. A
+// state that fails goes to the game's own function, which can't reach past guest memory. (Logged once.)
+static bool in_window(uint32_t a, uint64_t n) { return (uint64_t)a + n <= 0x100000000ull; }
+static bool state_ok(uint32_t strm, unsigned start) {
+    if (!in_window(strm, ZS_STATE + 4)) return false;
+    uint32_t st = LD32(strm + ZS_STATE);
+    if (!st || !in_window(st, ST_DISTBITS + 4)) return false;
+    uint32_t in = LD32(strm + ZS_NEXT_IN), avail_in = LD32(strm + ZS_AVAIL_IN);
+    uint32_t out = LD32(strm + ZS_NEXT_OUT), avail_out = LD32(strm + ZS_AVAIL_OUT);
+    uint32_t wsize = LD32(st + ST_WSIZE), whave = LD32(st + ST_WHAVE), wnext = LD32(st + ST_WNEXT);
+    uint32_t window = LD32(st + ST_WINDOW), lenbits = LD32(st + ST_LENBITS), distbits = LD32(st + ST_DISTBITS);
+    return avail_in >= 6 && in_window(in, avail_in) && avail_out >= 258 && in_window(out, avail_out) &&
+           start >= avail_out && start - avail_out <= out &&                  // (beg: the output written so far)
+           // (whave 0: no window yet, wnext not set or used; seen: wsize 0 with wnext 20)
+           wsize <= 32768 && (!whave || (whave <= wsize && wnext <= wsize && window && in_window(window, wsize))) &&
+           LD32(st + ST_BITS) < 32 && lenbits <= 15 && distbits <= 15 &&
+           // (a code's index: up to 2^bits, or a 2nd-level table's base (16 bits) plus up to 2^15)
+           in_window(LD32(st + ST_LENCODE), (65536 + 32768) * sizeof(Code)) &&
+           in_window(LD32(st + ST_DISTCODE), (65536 + 32768) * sizeof(Code));
+}
+static bool checked(Cpu *c) {
+    if (state_ok(c->r[0], c->r[1])) return true;
+    static bool told;
+    if (!told) {
+        told = true;
+        uint32_t s = c->r[0], st = in_window(s, ZS_STATE + 4) ? LD32(s + ZS_STATE) : 0;
+        LOG("[inflate] a stream's state out of range (strm %08x: in %08x+%u out %08x+%u start %u; state %08x", s,
+            LD32(s + ZS_NEXT_IN), LD32(s + ZS_AVAIL_IN), LD32(s + ZS_NEXT_OUT), LD32(s + ZS_AVAIL_OUT), c->r[1], st);
+        if (st && in_window(st, ST_DISTBITS + 4))
+            LOG(" wsize %u whave %u wnext %u window %08x bits %u lenbits %u distbits %u lencode %08x distcode %08x",
+                LD32(st + ST_WSIZE), LD32(st + ST_WHAVE), LD32(st + ST_WNEXT), LD32(st + ST_WINDOW), LD32(st + ST_BITS),
+                LD32(st + ST_LENBITS), LD32(st + ST_DISTBITS), LD32(st + ST_LENCODE), LD32(st + ST_DISTCODE));
+        LOG("): the game's inflate_fast\n");
+    }
+    fnhook_call_original(c, FN_INFLATE_FAST);
+    return false;
+}
+
 static void inflate_fast(uint32_t strm, unsigned start) {
     uint32_t st = LD32(strm + ZS_STATE);
     const uint8_t *in = G2H(LD32(strm + ZS_NEXT_IN));
@@ -176,16 +216,16 @@ static void inflate_fast(uint32_t strm, unsigned start) {
                         if (len > 1) *out++ = *from++;
                     }
                 }
-            } else if ((op & 64) == 0) {  // 2nd level distance code
-                here = dcode[here.val + (hold & ((1u << op) - 1))];
+            } else if ((op & 64) == 0) {  // 2nd level distance code (op: its bits, below 16 as zlib makes them)
+                here = dcode[here.val + (hold & ((1u << (op & 15)) - 1))];
                 goto dodist;
             } else {
                 ST32(strm + ZS_MSG, MSG_DISTCODE);
                 ST32(st + ST_MODE, MODE_BAD);
                 break;
             }
-        } else if ((op & 64) == 0) {  // 2nd level length code
-            here = lcode[here.val + (hold & ((1u << op) - 1))];
+        } else if ((op & 64) == 0) {  // 2nd level length code (as above)
+            here = lcode[here.val + (hold & ((1u << (op & 15)) - 1))];
             goto dolen;
         } else if (op & 32) {  // end-of-block
             ST32(st + ST_MODE, MODE_TYPE);
@@ -226,12 +266,18 @@ static uint32_t adler32(uint32_t adler, uint32_t buf, uint32_t len) {
     return b << 16 | a;
 }
 
-static void hook(Cpu *c) { inflate_fast(c->r[0], c->r[1]); }
-static void hook_adler(Cpu *c) { c->r[0] = adler32(c->r[0], c->r[1], c->r[2]); }
+static void hook(Cpu *c) {
+    if (checked(c)) inflate_fast(c->r[0], c->r[1]);
+}
+static void hook_adler(Cpu *c) {
+    if (c->r[1] && !in_window(c->r[1], c->r[2])) fnhook_call_original(c, FN_ADLER32);  // (a buffer past guest memory)
+    else c->r[0] = adler32(c->r[0], c->r[1], c->r[2]);
+}
 
 // MHGU_INFLATE=check: the host version, then the game's on the same input; what they wrote compared
 static void hook_check(Cpu *c) {
     static uint64_t calls, bad;
+    if (!checked(c)) return;
     uint32_t strm = c->r[0], start = c->r[1], st = LD32(strm + ZS_STATE);
     uint32_t out = LD32(strm + ZS_NEXT_OUT), n = LD32(strm + ZS_AVAIL_OUT);
     uint8_t zs0[0x20], st0[0x38], zs1[0x20], st1[0x38];
@@ -255,6 +301,10 @@ static void hook_check(Cpu *c) {
 }
 static void hook_adler_check(Cpu *c) {
     static uint64_t calls, bad;
+    if (c->r[1] && !in_window(c->r[1], c->r[2])) {
+        fnhook_call_original(c, FN_ADLER32);
+        return;
+    }
     uint32_t in[3] = {c->r[0], c->r[1], c->r[2]}, mine = adler32(in[0], in[1], in[2]);
     fnhook_call_original(c, FN_ADLER32);
     calls++;

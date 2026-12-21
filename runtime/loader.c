@@ -67,21 +67,24 @@ static bool parse_dynamic(Module *m, uint32_t mod0) {
 static size_t lz4_decompress(const uint8_t *src, size_t srclen, uint8_t *dst, size_t dstlen) {
     const uint8_t *s = src, *se = src + srclen;
     uint8_t *d = dst, *de = dst + dstlen;
+    // (every byte read is checked against se first, sizes against what is left: a damaged or made-up module stops
+    // the copy short, which the caller sees in the size returned)
     while (s < se) {
         uint8_t tok = *s++;
         size_t lit = tok >> 4;
-        if (lit == 15) { uint8_t b; do { b = *s++; lit += b; } while (b == 255); }
-        if (d + lit > de || s + lit > se) break;
+        if (lit == 15) { uint8_t b; do { if (s >= se) return d - dst; b = *s++; lit += b; } while (b == 255); }
+        if (lit > (size_t)(de - d) || lit > (size_t)(se - s)) break;
         memcpy(d, s, lit);
         d += lit; s += lit;
         if (s >= se) break;
+        if (se - s < 2) break;
         size_t off = s[0] | (s[1] << 8);
         s += 2;
         size_t ml = tok & 15;
-        if (ml == 15) { uint8_t b; do { b = *s++; ml += b; } while (b == 255); }
+        if (ml == 15) { uint8_t b; do { if (s >= se) return d - dst; b = *s++; ml += b; } while (b == 255); }
         ml += 4;
+        if (!off || off > (size_t)(d - dst) || ml > (size_t)(de - d)) break;  // (offset 0 isn't LZ4's)
         uint8_t *m = d - off;
-        if (m < dst || d + ml > de) break;
         while (ml--) *d++ = *m++;
     }
     return d - dst;
@@ -91,10 +94,11 @@ static uint8_t *read_file(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
-    *len = ftell(f);
+    long n = ftell(f);  // (-1: no size, not read)
     fseek(f, 0, SEEK_SET);
-    uint8_t *p = malloc(*len);
-    if (fread(p, 1, *len, f) != *len) { fclose(f); free(p); return NULL; }
+    *len = n > 0 ? (size_t)n : 0;
+    uint8_t *p = n > 0 ? malloc(*len) : NULL;
+    if (!p || fread(p, 1, *len, f) != *len) { fclose(f); free(p); return NULL; }
     fclose(f);
     return p;
 }
@@ -152,12 +156,16 @@ static void load_nso(Module *m, const char *path, uint32_t base) {
     uint32_t bss = *(uint32_t *)(raw + 0x3C);
     uint8_t build_id[32];
     memcpy(build_id, raw + 0x40, 32);
+    if ((uint64_t)seg[2][1] + seg[2][2] + bss + 0xFFF >= 0x10000000u)  // (as nso_size: past it, the sum below wraps)
+        FATAL("%s: an image of %llu bytes\n", path, (unsigned long long)seg[2][1] + seg[2][2] + bss);
     uint32_t size = (seg[2][1] + seg[2][2] + bss + 0xFFF) & ~0xFFFu;
     plat_commit(GUEST_BASE + base, size);
     memset(G2H(base), 0, size);
     for (int i = 0; i < 3; i++) {
         uint32_t csize = *(uint32_t *)(raw + 0x60 + i * 4);
-        if ((uint64_t)seg[i][0] + csize > len || (uint64_t)seg[i][1] + seg[i][2] > size)
+        // (an uncompressed segment's copy is its memory size: that has to be in the file too)
+        if ((uint64_t)seg[i][0] + csize > len || (uint64_t)seg[i][1] + seg[i][2] > size ||
+            (!(flags & (1 << i)) && (uint64_t)seg[i][0] + seg[i][2] > len))
             FATAL("%s: segment %d is outside the file or the image\n", path, i);
         uint8_t *dst = (uint8_t *)G2H(base + seg[i][1]);
         if (flags & (1 << i)) {

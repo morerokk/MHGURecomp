@@ -217,6 +217,9 @@ static void parse_text(char *s, const char *file, bool *stray_out) {
             if (!e) { LOG("[cheats] %s: a name without its '%c'\n", file, close); break; }
             if (open) add_cheat(file, name, master, words, n, bad);
             snprintf(name, sizeof name, "%.*s", (int)(e - p - 1), p + 1);
+            // (a name runs to its bracket, line breaks and all: control bytes become spaces, or a name could make lines of
+            // its own in the file of cheats turned off)
+            for (char *c = name; *c; c++) if ((unsigned char)*c < 0x20 || *c == 0x7f) *c = ' ';
             master = *p == '{', open = true, n = 0, bad = NULL;
             p = e + 1;
             continue;
@@ -247,8 +250,9 @@ static void load_file(const char *path, const char *file) {
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char *s = malloc(len + 1);
-    len = (long)fread(s, 1, len, f);
+    char *s = len >= 0 ? malloc((size_t)len + 1) : NULL;  // (-1: not a file that has a size)
+    if (!s) { fclose(f); return; }
+    len = (long)fread(s, 1, (size_t)len, f);
     s[len] = 0;
     fclose(f);
     bool stray;
@@ -640,9 +644,11 @@ bool cheats_on(int i) { return i >= 0 && i < count() && (cheats[i]->master || __
 bool cheats_set(const bool *on, int n, char *err, size_t errsz) {
     char path[1024], tmp[1040];
     off_path(path, sizeof path);
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
     cheats_make_dir();
-    FILE *f = fopen(tmp, "wb");
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    // ("x": a file made here, never one or a link left there, which is removed first: not written through)
+    FILE *f = fopen(tmp, "wbx");
+    if (!f && remove(tmp) == 0) f = fopen(tmp, "wbx");
     if (!f) { snprintf(err, errsz, "Could not write %s", path); return false; }
     fputs("# Cheats turned off in the settings (the Cheats tab writes this file): <file><tab><cheat name>\n", f);
     int total = count();
@@ -696,7 +702,9 @@ static void load_dir(void) {
     struct dirent *e;
     while ((e = readdir(d)) && n < 256) {
         size_t l = strlen(e->d_name);
-        if (e->d_name[0] != '_' && e->d_name[0] != '.' && l > 4 && !strcasecmp(e->d_name + l - 4, ".txt"))
+        bool plain = true;  // (no tab, line break or other control byte: the file of cheats turned off is one a line)
+        for (const char *c = e->d_name; *c && plain; c++) plain = (unsigned char)*c >= 0x20 && *c != 0x7f;
+        if (plain && e->d_name[0] != '_' && e->d_name[0] != '.' && l > 4 && !strcasecmp(e->d_name + l - 4, ".txt"))
             names[n++] = strdup(e->d_name);
     }
     closedir(d);

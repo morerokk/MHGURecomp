@@ -91,24 +91,28 @@ static void generic_ok(Service *s, IpcReq *req, IpcResp *resp) {
 
 // ------------------------------------------------------------------ IStorage / IStorageAccessor
 typedef struct { uint8_t *data; uint64_t size; } AmStorage;
+#define AM_OUT_OF_RANGE 0x1F680  // (am: an access outside the storage)
 
 static void storage_accessor(Service *s, IpcReq *req, IpcResp *resp) {
     AmStorage *st = s->state;
     switch (req->cmd) {
     case 0: OUT(int64_t, 0) = (int64_t)st->size; resp_size(resp, 8); break;  // GetSize
+    // (the offset is the caller's: one below 0 or past the end reached host memory before or after the storage)
     case 10: {  // Write(offset, A)
         int64_t off = IN(int64_t, 0);
         IpcBuf *a = in_buf(req, 0);
+        if (!a || off < 0 || (uint64_t)off > st->size) { resp->result = AM_OUT_OF_RANGE; break; }
         uint64_t n = a->size;
-        if ((uint64_t)off + n > st->size) n = st->size - (uint64_t)off;
+        if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
         memcpy(st->data + off, BUFP(a), n);
         break;
     }
     case 11: {  // Read(offset, B)
         int64_t off = IN(int64_t, 0);
         IpcBuf *b = out_buf(req, 0);
+        if (!b || off < 0 || (uint64_t)off > st->size) { resp->result = AM_OUT_OF_RANGE; break; }
         uint64_t n = b->size;
-        if ((uint64_t)off + n > st->size) n = st->size - (uint64_t)off;
+        if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
         memcpy(BUFP(b), st->data + off, n);
         break;
     }

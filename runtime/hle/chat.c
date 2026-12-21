@@ -114,7 +114,13 @@ static void send_text(Cpu *c, const char *text) {
     memcpy(c->r, saved, sizeof saved);
 }
 
-static int utf8_len(const char *s) { return (*s & 0x80) == 0 ? 1 : (*s & 0xE0) == 0xC0 ? 2 : (*s & 0xF0) == 0xE0 ? 3 : 4; }
+// A character's bytes: the first and the continuation bytes actually there after it (up to 3), so a broken one at the end
+// of the line never steps over the 0
+static int utf8_len(const char *s) {
+    int k = 1;
+    while (k < 4 && ((unsigned char)s[k] & 0xC0) == 0x80) k++;
+    return k;
+}
 
 // The next row of a line: up to ROW_WIDTH wide (kana and kanji, 3 bytes or more, count as two letters), ending before
 // a space if there is one (a word longer than that is cut); `*rest` is where the next one starts (spaces skipped)
@@ -315,7 +321,7 @@ void chat_tick(Cpu *c) {
         atomic_store(&g_composing, false);
         return;
     }
-    char text[512];
+    char text[512] = {0};
     int chars, ev = textinput_poll(text, sizeof text, &chars);
     if (ev != TI_ENTER && ev != TI_CANCEL) return;
     textinput_end();

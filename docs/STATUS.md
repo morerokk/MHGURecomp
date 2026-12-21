@@ -210,6 +210,96 @@ APIs are HLE'd at the function level, so no Switch service (ldn:u, bsd:u) is inv
   on a mutex it owned - forever. Single player rarely times out (a thread or two hung unnoticed); the network
   threads do it constantly. MHGU_DUMP_THREADS dumps now show mutex owners and a heuristic list of callers.
 
+## Reported security issues (2026-12-19, five private advisories, after the 2026-12-17 fixes)
+
+A review of the port's network code (reported privately on GitHub, checked against 0.23.1) found these; each was
+confirmed in the code and fixed, and each fix tested in two hidden instances on scratch saves (scratch-sec rig:
+two.sh / hubflow.sh into a local play Hub, forger.py as a hand-made station: flood, slow hello, probes, claims,
+a station that never reads; temporary test hooks fed messages to the handlers, then removed).
+- A part-break pack's count is only checked to be above the game's (partsync.c), and the game's own receive
+  (0x2cb22c, netEmAction too) breaks the part again until the count is reached: a break (0x299d64) stops at 14, and
+  raises nothing at all while the global flag 0x800 (*(*0x1a38d28)+0xb8, 0x24994c) is up, so a count of 15 held the
+  game's thread in that loop for good (seen: "no frame for 10 s"). Now partsync drops a message with a count above 14,
+  and a hook on 0x2cb22c (always on, so the game's own netEmAction too) turns a count the part can't reach into its
+  own. A count of 1 still breaks the part.
+- A hit report's mount byte (who mounted) went into the monster unchecked, and the game indexes its four player slots
+  with it and calls through the result (0x476748 from 0x2c7318): it must be 0xff or the reporting slot (hitsync.c).
+  A small monster latch's kind is a joint of the bitten hunter (vtable +0xd0 = 0x73aad8: the low byte through the
+  model's joint map +0x498, 0xff none, then the joint's matrix is read; a missing joint gives a null matrix): only a
+  joint the hunter's map has is followed (emsync.c joint_ok; Zamite's 2 maps to 8).
+- Sockets: FD_SET with a socket numbered past FD_SETSIZE writes outside the fd_set on the stack (Linux / Android, not
+  Windows' socket lists), and a host took any number of connections, each holding a socket and a thread until its
+  hello. Now poll() outside Windows (ldn.c hwait, ryuldn.c), at most 16 connections waiting for their hello (4 from
+  one address; the hub server's count only toward the 16), and the hello must come whole within 5 s (a byte now and
+  then held a place for ever) and be at most 256 bytes. A Linux test with sockets numbered 1503-1505 (ASan) works.
+- LAN search probes were answered with 1,160 bytes to any source address (a 6-byte probe): 4 answers to an address,
+  then one every 0.5 s, and 32 a second in all.
+- Link sends: the 2 s send timeout was per send() call (a peer that read slowly kept the sender in the loop), and
+  sends ran on the game's thread and under L.mu. Now each link has a writer thread and a queue (link_send only
+  queues): more than 4 MB waiting ends the link; a goodbye (F_DESTROY) still goes out first, for up to 1 s
+  (link_close_flush). Tested with a station that never reads and a small queue: the link was cut, the host's frames
+  never stopped.
+- Slot claims: a station's UDP datagram to port 47318 went to hitsync in every hub (only crossplay sends reports
+  that way) and past aux_from, and aux_from let a who-it-is message move a link to any free slot at any time. Now:
+  hitsync takes port 47318 only in crossplay, and there a slot belongs to the address whose Hello named it first
+  while it keeps saying so (the Ryujinx and room servers set the sender's address); a link's slot is set once and
+  never moves, in the Hub (town 0 or 7) only to a slot our game has a hunter in, never ours or another link's.
+- Autokick: bans matched the MAC each station declares (shown to the whole hub) or the account id (worked out from
+  the friend code), so a player kicked while saying another's could get that one refused. The hello now carries an
+  id made from the friend secret (ldn_ban_id; nobody else can say it); bans match it, and a MAC only between builds
+  without one; a hello with a MAC already in the hub is refused; the kick by elimination skips a link that said
+  another's slot.
+Not done: the host still can't tell which station has which player slot from the game itself (Pia's station table;
+the game's own Kick Players reaches the station through a Pia message, not Reject): a station that says a
+newcomer's slot before the newcomer does keeps it (two claims: neither is kicked by elimination). Before / after:
+the same forged hello, probes, flood and slow hello against the 0.23.1 build reached both games, got 20 of 20
+answers, held 20 connections for 5 s, and let a 32 s hello through.
+
+## The rest of that review (2026-12-20, the overview report and the Android one)
+
+Every row that needed no design decision, checked against the code first (some were narrower than reported, a few
+wider), then fixed. Tested: a hidden game with the user's mods (six Forge plugins, HD packs) to a hunt and hits on the
+dummy, the Insert menu and its ini; two instances in a local play Hub with the forged station (scratch-sec), the host
+leaving; the Linux build in WSL to a quest; the Android APK built, not run; `go test -race` for server/; the room,
+ryuldn and test_jit/test_lift tests.
+- Other players and servers: room server ENet memory comes cleared and no message goes back to its sender (it echoed
+  uninitialised heap), its unreliable command kinds are refused (ENetHost.refusedCommands, set by roomsrv.c only),
+  unreliable fragments get the reliable path's checks, its loop gives way to stopping and to the reaper; the crossplay
+  connection is held with a use count while sent on (a send and a leave freed it under each other) and its reader
+  stops on a flag; the bundled Ryujinx server checks the passphrase on connect, takes ids from the OS and hands out no
+  MAC still in use; hit report values within what the game's own hits write (reaction kind <= 0x4b, the rank table;
+  attacker its own slot; f7 0/1; finite floats; sums held at the s16 ends); latch offsets and scale finite; a link's
+  socket is closed by its own reader outside Windows (a number closed under a reader could be the next socket's;
+  Windows' shutdown doesn't wake a blocked recv, tested, so there the closer still closes it) and a station thread of
+  a network already replaced leaves the new one's slot alone (L.netgen); mod lists 3 at once then one a second per
+  link; the welcome's own address must be in the host's /24; room member names terminated; a destroy reason 0-6;
+  friend names without control bytes; chat UTF-8 stepped by the bytes actually there. server/: 2 unconfirmed joins
+  per address per hub, IPv6 limits per /64, UPDATE/MODS the latest one a second, hidden players out of every list
+  (the deployed server is ldn-server-custom: not ported there yet).
+- Android: env.txt takes only a list of switches (android.c env_allowed), not MHGU_GAME_LIB, and the debug command
+  file is off there; a custom Vulkan driver is the app's own choice, kept in its private preferences with the file's
+  SHA-256 (docs/CUSTOM-DRIVERS.md: players re-pick once); a game import refuses a document name with `/` or `..`.
+- Files: forge_imgui.ini is read by the overlay itself and only [Window]/[Table] sections in range reach ImGui; mod
+  and plugin fonts are checked (sizes, tables) before ImGui, and stb_truetype reads a CFF (.otf) font only within its
+  CFF table (imstb_truetype.h "MHGU": the table's length instead of 512 MB, damaged INDEXes and dicts give empty
+  buffers instead of asserts; 0.23.3 had refused mods' CFF fonts outright, which broke WishFinder and the Skill
+  Simulator, Noto CJK .otf subsets: with 1200 byte-mangled copies of their fonts under ASan, stock stb made 4 memory
+  errors and 52 asserts, the patched one none, scratch-sec/linux/stbcff); the updater takes https only and asks GitHub again
+  before trusting a saved release that says there is something to install; movies only mov/H.264/AAC in range; the
+  NSO loader's LZ4 bounded; temporary files created exclusively; UNC and device paths refused as save folders.
+- Mod code reaching the host: a 4 GB guard is reserved after the guest window (PLAT_GUEST_GUARD); IPC counts and
+  buffers, svc handle types, map lengths and SetHeapSize (under g_klock) checked; VLDM/VSTM and odd Q registers bounded
+  in the interpreter (the JIT calls the same ops); libc thunks' spans in the window; texel, texture upload, audio
+  sample count, vsock, am storage and fs paths (no `..`, `\`, `:`) and writes bounded; cmd_ptr only for an allocated
+  extra slot; plugin ImGui: pointer, size and internal fields read-only, enums, buffers and counts range-checked, number
+  formats filtered, no file writes, shell opens or ini/log files, an unknown texture id draws nothing; Forge's thread
+  blocks kept on the host; inflate's state checked first (its first version refused a real stream: wnext is unset while
+  there is no window, seen at the title).
+Not done (decisions): the friend secret sent in plain to the hub server, passcodes enforced by the joiner only, direct
+UDP's address exchange on by default, mod/cheat lists shared without a setting, NVN host pointers in guest memory (a
+handle table), the remaining imgui_internal thunks, hardening flags and release builds without the debug switches,
+zstd's version (the reported CVE couldn't be checked), the station <-> player slot map from the game.
+
 ## Internet hubs through a hub server (2026-10-29, branch feat/ldn-server)
 
 Local Play over the internet without port forwarding, for friends (matchmaking key) and strangers (public), through
@@ -1255,6 +1345,26 @@ the poke (the Lance's key function 0x137731c). With the plugin 6 of 6, without 0
 input of two or more doesn't repeat until it goes up: 0 of 6. Not fixed, the original game's: with R held, A a whole
 update before X sets X's tap bit with X+A and pokes, with or without the plugin. That save copy's Lance starts no charge
 from R+X+A or guard + X+A even without mods (its style not checked), so the charge itself wasn't seen.
+R+X and R+A at high frame rates (2026-12-18, issue #557, 0.22.2, 120 fps, no mods, Lenient): the Charge Blade's R+X,
+sword to axe, often gave a guard; R+A and axe R+X fine. The guard (and every other R-hold: f_47e774's timer, the weapon
+mappers' "R held + X new" = R+X) reads R in the held word, so it starts in the update R goes down; the window doesn't
+cover it. Measured (scratch-i557: Guild Charge Blade from testsave/ninja/save_guild, quest 101, R / X tapped 80 ms from
+the control file, MHGU_LOG_MOVES, three tries each): 240 fps, R 8, 17, 25 or 33 ms before X gave the guard, then the
+guard's morph 0010:011 (R and X in one update gives the Morph Slash 0010:006), X 8 or 17 ms before R a guard with no
+morph at all; 30 fps, R one update (33 ms) before X the guard morph, X one or two updates before R the Morph Slash. The
+second was the 11-08 fix: its wait for A kept R's press from the window while R was already held. Fix (combowin_pad,
+tools/gen.py PATCH at 0x4a7b68, where f_4a79cc has copied cur / prev / trig into the player; Lenient, local player,
+step < 2.0): a new R / ZR (and the split WeaponR bit) is held back from all three words for one 30 fps update at most,
+X or A pressed meanwhile with it; shown when X and A are both held, a held-back button goes up (a tap: shown for that
+update), another button goes down, or the time is up; a running window is stopped meanwhile. The wait for a third
+button in combowin_begin now applies only to X+A. Measured the same way: 240 fps, all of R 0-33 ms before X and X 8-33
+ms before R gave the Morph Slash (27 of 27); a lone R (held 1 s, or a 20 ms tap) the guard, R held then X 0.5 s later
+the guard morph, R+A either order the phial load 0010:036, axe R+X back to sword; 30 fps unchanged (layer off). Rolled
+R/X/A at 240 fps, 8 ms apart, every order and together: R+X+A resolved every time (MHGU_LOG_COMBOWIN=1 logs held-back
+R and each input resolved); X first then R+A one update later also sets R's and A's tap bits, as the game does for that
+timing (at 30 fps those come in one update). Cost: a lone R comes 33 ms late (guard, HBG aim, R dash), within what the
+Switch's update gave. Not checked: a Lance charge seen in game (save edits and the `weapon` command left the hunter on
+the Charge Blade), ZR as the R role (second Control Type), Better Inputs, online, a physical controller.
 
 Mashing out of a stun and the frame rate (2026-10-30): fixed. Reported: at high frame rates mashing buttons and
 turning the stick ends a stun far sooner than at 30 fps. The stun (dizzy) is act 0x40:026 (update 0x4bcfd0, motion
@@ -2245,6 +2355,23 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
 - Checked (RTX 5070 Ti; MHGU_GPU_LOST_TEST=<frame>,<step> makes a loss up, no real one was tried): the report names the
   step the test stopped in, and "finished everything" for step 0; no new validation messages; GPU time 2.9 ms a frame off,
   3.1 ms on (as much as runs differ). Not checked: a real device loss, and an Intel GPU.
+
+## Steam Deck fixes: [Graphics] SteamDeckFixes (2026-12-18)
+
+- Missing triangles on the Steam Deck (RADV, Van Gogh), with the depth-pass barriers above already in: a triangle in the
+  Ruined Pinnacle sky, a dark patch on a rock in Desert area 7. A player's RenderDoc work on the Deck (0.22.0 fork,
+  not merged): both are indexed uint16 triangle strips with primitive restart (the sky 99 indices, the rock `k01m01`
+  270 indices with 13 restarts) losing coverage at random in full replays of one captured frame; drawing the strips
+  apart, or splitting the rock's draw at its last restart, gave the clean picture every time, and so did bypassing
+  RADV's NGG culling; turning hierarchical depth off didn't. Their fix matched those two meshes by index hash.
+- Instead, the setting turns NGG culling off for the whole game: RADV_DEBUG=nonggc ("disable NGG culling for GFX10 and
+  GFX10.3", Mesa's envvars page), added to whatever RADV_DEBUG the player has, before the Vulkan instance is created
+  (device.c deck_fixes). MHGU's meshes are light, so the culling saved little. Linux builds only (the menu row and
+  the ini key too). Off / On / Auto (default): Auto = on when the DMI identity is a Steam Deck (board_vendor Valve,
+  product_name Jupiter or Galileo). MHGU_DECK_FIXES=0|1|2 overrides it. A restart; the log says "[vk] Steam Deck
+  fixes: ...". Other drivers ignore the variable.
+- Not checked on a Deck yet (no Deck here): that it hides the sky and rock triangles, its GPU cost, and whether the
+  shadow flicker (bias_sync above) goes with it too, which would let those barriers go (MHGU_VK_BIAS_SYNC=0 to try).
 
 ## Stick camera smoothing: [Controls] StickCameraSmoothing (2026-12-11, issue #443)
 

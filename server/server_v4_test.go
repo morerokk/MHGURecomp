@@ -589,6 +589,28 @@ func TestPresenceHidden(t *testing.T) {
 	}
 }
 
+// Appearing offline hides a player from the friend requests and the removed-you list too, not only from its friends'
+// list: no answer tells anyone it is online. Once it shows again, both come back.
+func TestPresenceHiddenEverywhere(t *testing.T) {
+	s := start(t, func(c *Config) { c.ReqRate, c.ReqBurst = 1000, 1000 })
+	a, b, c := idOf(1), idOf(2), idOf(3)
+	askPresence(t, s, named(presenceBody(1, stateHidden, "", b), "Hidden")) // a lists b, b doesn't list a: a request
+	if _, reqs := askPresence2(t, s, presenceBody(2, stateOnline, "")); len(reqs) != 0 {
+		t.Fatalf("b sees a hidden player's request: %v", reqs)
+	}
+	askPresence(t, s, withRemoved(presenceBody(1, stateHidden, "", b), "Hidden", c)) // a removed c, who lists a
+	if g := askGone(t, s, presenceBody(3, stateOnline, "", a)); g != nil {
+		t.Fatalf("c told a hidden player removed it: %x", g)
+	}
+	askPresence(t, s, withRemoved(presenceBody(1, stateOnline, "", b), "Hidden", c)) // a shows again
+	if _, reqs := askPresence2(t, s, presenceBody(2, stateOnline, "")); len(reqs) != 1 || reqs[0] != (friendRequest{a, "Hidden"}) {
+		t.Fatalf("b's requests once a shows: %v", reqs)
+	}
+	if g := askGone(t, s, presenceBody(3, stateOnline, "", a)); len(g) != 1 || g[0] != a {
+		t.Fatalf("c not told once a shows: %x", g)
+	}
+}
+
 // A full presence table refuses new players (busy) but keeps answering the ones in it.
 func TestPresenceFull(t *testing.T) {
 	s := start(t, func(c *Config) { c.MaxPresence = 2 })

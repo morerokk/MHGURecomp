@@ -63,6 +63,7 @@
 // Debug: MHGU_LOG_HITSYNC=1 logs each report and copy's hit and adds up per hunter what a report said against what the
 // hunter's copy did on the owner (how much the original game would have lost or added). MHGU_HITSYNC_DIFF=1 instead
 // logs every byte range one hit changes on the monster (for checking the list above).
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -680,16 +681,16 @@ static uint32_t rank_of(Cpu *c, uint32_t kind) {
     return c->r[0];
 }
 
+// a + d in an s16 field, held at its ends (up to QUEUE reports can land in one update: a sum must not wrap around)
+static void add16(uint32_t a, int d) {
+    int v = (int16_t)LD16(a) + d;
+    ST16(a, (uint16_t)(int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v));
+}
+
 // One report into the fields (on the game's thread, just before 0x297ddc reads them).
 static void report_apply(Cpu *c, const Report *r, uint32_t en, uint32_t info) {
-    for (int i = 0; i < N_PARTS; i++) {
-        uint32_t a = info + P_PARTS + 2u * (uint32_t)i;
-        ST16(a, (uint16_t)((int16_t)LD16(a) + r->parts[i]));
-    }
-    for (int i = 0; i < N_MORE; i++) {
-        uint32_t a = info + P_MORE + 2u * (uint32_t)i;
-        ST16(a, (uint16_t)((int16_t)LD16(a) + r->more[i]));
-    }
+    for (int i = 0; i < N_PARTS; i++) add16(info + P_PARTS + 2u * (uint32_t)i, r->parts[i]);
+    for (int i = 0; i < N_MORE; i++) add16(info + P_MORE + 2u * (uint32_t)i, r->more[i]);
     ST32(info + P_FLAGS, LD32(info + P_FLAGS) | r->flags);
     ST16(info + I_FLAGS, LD16(info + I_FLAGS) | r->info_flags);
     ST8(info + I_HIT, 1);
@@ -797,6 +798,37 @@ void hitsync_tick(void) {
     }
 }
 
+// Crossplay: a datagram to UDP_PORT. Nothing vouches for the slot it names (in our own hubs the host lets a station's
+// F_AUX through only for that station's slot: ldn.c aux_from), so here a slot belongs to the address whose Hello named
+// it first (the servers set the sender's address: nobody can send as another's), for as long as it keeps saying so;
+// a Hello or report for that slot from any other address is dropped, and an address has one slot. Outside crossplay
+// such a datagram (a station's, which the host passes on like any other) is no report at all.
+static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];
+void hitsync_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
+    const uint8_t *m = data;
+    if (!ldn_crossplay() || len < 4 || m[0] != MAGIC || m[2] > 3 || !src_ip) return;
+    int slot = m[2];
+    uint64_t now = plat_now_ns();
+    bool ok;
+    pthread_mutex_lock(&g_lock);
+    if (m[1] == M_HELLO) {
+        bool other = false;  // (this address holds another slot)
+        for (int i = 0; i < 4; i++)
+            other |= i != slot && g_udp_slot[i].ip == src_ip && now - g_udp_slot[i].seen < HELLO_STALE;
+        ok = !other && (g_udp_slot[slot].ip == src_ip || now - g_udp_slot[slot].seen >= HELLO_STALE);
+        if (ok) g_udp_slot[slot].ip = src_ip, g_udp_slot[slot].seen = now;
+    } else {
+        ok = g_udp_slot[slot].ip == src_ip && now - g_udp_slot[slot].seen < HELLO_STALE;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!ok) {
+        static int said;
+        if (!said++) LOG("[hitsync] a crossplay message for slot %d from an address that isn't that slot's: dropped (logged once)\n", slot);
+        return;
+    }
+    hitsync_aux_received(data, len);
+}
+
 void hitsync_aux_received(const void *data, uint32_t len) {
     const uint8_t *m = data;
     if (len < 2 || m[0] != MAGIC) return;
@@ -816,6 +848,26 @@ void hitsync_aux_received(const void *data, uint32_t len) {
     for (int i = 0; i < N_PARTS; i++) if (r.parts[i] > MAX_ADD || r.parts[i] < -MAX_ADD) return;
     for (int i = 0; i < N_MORE; i++) if (r.more[i] > MAX_ADD || r.more[i] < -MAX_ADD) return;
     if (r.aggro < 0 || r.aggro > MAX_ADD) return;
+    // Who mounted (0x29dbf8, 0x29dc98): the hunter whose hit it was, else 0xff. The game indexes its four player slots
+    // with it and calls through what it finds there (0x476748 from 0x2c7318), so no other value may reach it.
+    if (r.mount != 0xff && r.mount != r.slot) {
+        static int said;
+        if (!said++) LOG("[hitsync] slot %u reported a mount by slot %u: dropped (logged once)\n", r.slot, r.mount);
+        return;
+    }
+    // The rest within what the game's own hits write: a reaction kind its rank table has (0x267254: 0..0x4b), the
+    // attacker its own hunter (or none), f7 a flag the hit code only ever sets to 1, and finite floats (where the
+    // monster turns or is thrown to).
+    float react;
+    memcpy(&react, &r.react_f, 4);
+    bool bad = ((r.has_kind & 1) && (r.react_kind > 0x4b || (r.att != r.slot && r.att != 0xff))) || r.f7 > 1 ||
+               ((r.has_kind & 2) && !isfinite(react));
+    for (int i = 0; i < 4 && !bad; i++) bad = (r.has_kind & 1) && !isfinite(r.pos[i]);
+    if (bad) {
+        static int said;
+        if (!said++) LOG("[hitsync] slot %u sent a report with values no hit makes: dropped (logged once)\n", r.slot);
+        return;
+    }
     pthread_mutex_lock(&g_lock);
     if (g_nq < QUEUE) {
         g_q[g_nq].r = r, g_q[g_nq].at = plat_now_ns();

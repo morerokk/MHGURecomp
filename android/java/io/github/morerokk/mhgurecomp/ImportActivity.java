@@ -275,6 +275,11 @@ public class ImportActivity extends Activity {
     private void walk(Uri tree, String id, String path, List<Entry> out) throws IOException {
         for (Item i : children(tree, id)) {
             if (stop) throw new IOException("stopped");
+            // (a name is the document provider's say: one that would step out of the folder it is copied into is refused,
+            // as clean() does for a mod's)
+            if (i.name == null || i.name.isEmpty() || i.name.equals(".") || i.name.equals("..") || i.name.indexOf('/') >= 0
+                || i.name.indexOf('\\') >= 0 || i.name.indexOf('\0') >= 0)
+                throw new IOException("a file in it has a name that can't be used: \"" + i.name + "\"");
             String p = path + "/" + i.name;
             if (Document.MIME_TYPE_DIR.equals(i.mime)) walk(tree, i.id, p, out);
             else out.add(new Entry(i.id, p, i.size));
@@ -1050,20 +1055,15 @@ public class ImportActivity extends Activity {
 
     private static String gb(long n) { return String.format(Locale.ROOT, "%.1f GB", n / 1e9); }
 
-    // The Vulkan driver screen (mode DRIVERS, the settings' Android tab): the system driver or one of the folders in
-    // <the app's folder>/drivers, and importing a driver from a .zip. The choice is written to env.txt (MHGU_VK_DRIVER),
-    // which runtime/nvn/vulkan/vk_driver.c reads at the next start; the app then restarts (RestartActivity).
+    // The Vulkan driver screen (mode DRIVERS, the settings' Android tab): the system driver or one of the drivers in the
+    // app's internal drivers/ folder, and importing a driver from a .zip the player picks (unpacked straight into that
+    // folder). The choice and its file's SHA-256 go into the app's private preferences (MHGUActivity.approveDriver),
+    // checked at the next start; the app then restarts (RestartActivity). The visible files folder is not used for
+    // drivers: other apps can write it, and a driver is native code the game runs.
     private File driversDir() {
-        File d = new File(new File(dest), "drivers");
+        File d = MHGUActivity.driversHome(this);
         if (!d.isDirectory()) d.mkdirs();
         return d;
-    }
-
-    private File driverFile() { return new File(dest, "vulkan_driver.txt"); }
-
-    private String currentDriverPath() {
-        String p = MHGUActivity.readDriverChoice(new File(dest));
-        return p;
     }
 
     private static String firstSo(File dir) {
@@ -1076,29 +1076,22 @@ public class ImportActivity extends Activity {
     private List<File> driverDirs() {
         List<File> out = new ArrayList<>();
         File[] f = driversDir().listFiles();
-        if (f != null) for (File x : f) if (x.isDirectory() && firstSo(x) != null) out.add(x);
+        if (f != null) for (File x : f) if (x.isDirectory() && !x.getName().startsWith(".") && firstSo(x) != null) out.add(x);
         java.util.Collections.sort(out, new java.util.Comparator<File>() {
             @Override public int compare(File a, File b) { return a.getName().compareToIgnoreCase(b.getName()); }
         });
         return out;
     }
 
-    private void writeDriver(String path) {
-        MHGUActivity.writeDriverChoice(new File(dest), path == null ? "" : path);
-        if (path == null || path.isEmpty()) driverFile().delete();  // (no stale fallback over the system choice)
-    }
-
     private void driversDialog() {
         final List<File> dirs = driverDirs();
-        final String current = currentDriverPath();
+        final String current = MHGUActivity.chosenDriver(this);
         final String[] items = new String[dirs.size() + 2];
         items[0] = "System driver (default)";
         int checked = 0;
         for (int i = 0; i < dirs.size(); i++) {
             items[i + 1] = dirs.get(i).getName();
-            String so = firstSo(dirs.get(i));
-            // (the choice may point at the internal copy: same folder name, other parent)
-            if (so != null && !current.isEmpty() && new File(current).getParentFile() != null
+            if (!current.isEmpty() && new File(current).getParentFile() != null
                 && new File(current).getParentFile().getName().equals(dirs.get(i).getName())) checked = i + 1;
         }
         items[items.length - 1] = "Import driver (.zip)...";
@@ -1107,9 +1100,11 @@ public class ImportActivity extends Activity {
                 @Override public void onClick(DialogInterface dialog, int which) {
                     if (which == items.length - 1) { dialog.dismiss(); pickDriverZip(); return; }
                     try {
-                        writeDriver(which == 0 ? "" : firstSo(dirs.get(which - 1)));
+                        if (which == 0) MHGUActivity.forgetDriver(ImportActivity.this);
+                        else MHGUActivity.approveDriver(ImportActivity.this, new File(firstSo(dirs.get(which - 1))));
                         dialog.dismiss();
-                        dialog().setTitle("Vulkan driver").setMessage("The driver is set. The app restarts now to use it.")
+                        dialog().setTitle("Vulkan driver").setMessage((which == 0 ? "The system driver is set." : "The driver "
+                                + items[which] + " is set.") + " The app restarts now to use it.")
                             .setCancelable(false).setPositiveButton("OK", new DialogInterface.OnClickListener() {
                                 @Override public void onClick(DialogInterface d2, int w2) { restartApp(); }
                             }).show();
@@ -1143,9 +1138,9 @@ public class ImportActivity extends Activity {
         });
         new Thread(new Runnable() {
             @Override public void run() {
-                String error = null, so = null;
+                String error = null, so = null, name = "driver";
                 try {
-                    String name = safeName(displayName(src).replaceAll("(?i)\\.zip$", ""));
+                    name = safeName(displayName(src).replaceAll("(?i)\\.zip$", ""));
                     if (name.isEmpty()) name = "driver";
                     File dir = new File(driversDir(), name);
                     File part = new File(driversDir(), ".import.part");
@@ -1168,16 +1163,19 @@ public class ImportActivity extends Activity {
                     delete(dir);
                     if (!part.renameTo(dir)) throw new IOException("can't move the driver into " + driversDir());
                     so = firstSo(dir);
+                    new File(so).setReadable(true, false);  // (as the copies made at each start before were)
+                    MHGUActivity.approveDriver(ImportActivity.this, new File(so));
                 } catch (Exception e) {
                     error = stop ? "stopped" : "The driver could not be unpacked: " + e.getMessage();
+                } finally {
+                    delete(new File(driversDir(), ".import.part"));
                 }
-                final String err = error, path = so;
+                final String err = error, shown = name;
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         progress.dismiss();
                         if (err != null) { fail(err); return; }
-                        writeDriver(path);
-                        done("The driver is in and set. The app closes: start it again to use it.");
+                        done("The driver " + shown + " is in and set. The app closes: start it again to use it.");
                     }
                 });
             }

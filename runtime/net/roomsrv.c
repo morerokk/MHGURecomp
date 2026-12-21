@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "room.h"
 #include "roomsrv.h"
 
 enum {  // message ids (room.c has the same list from the member's side)
@@ -202,7 +203,8 @@ static void relay(ENetPeer *from, const uint8_t *d, uint32_t n, uint32_t off, ui
         Member *h = gateway();
         if (h && h->peer != from) to = h;
     }
-    if (to) send_to(to->peer, d, n);
+    // (never back to its sender: a message addressed to oneself would only echo what the room put together, gaps included)
+    if (to && to->peer != from) send_to(to->peer, d, n);
 }
 
 static void on_message(ENetPeer *peer, const uint8_t *d, uint32_t n) {
@@ -232,9 +234,12 @@ static void on_leave(ENetPeer *peer) {
 
 static void *loop(void *arg) {
     (void)arg;
+    enet_uint32 reaped = enet_time_get();
     while (S.run) {
         ENetEvent ev;
-        while (enet_host_service(S.host, &ev, 5) > 0) {
+        // (steady traffic must not keep roomsrv_stop waiting, nor the reaper below from running: the inner loop gives way to
+        // both at least once a second)
+        while (S.run && (enet_uint32)(enet_time_get() - reaped) < 1000 && enet_host_service(S.host, &ev, 5) > 0) {
             if (ev.type == ENET_EVENT_TYPE_CONNECT) {
                 ev.peer->data = (void *)(uintptr_t)(enet_time_get() | 1);  // (when it came: it has JOIN_MS to join)
             } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
@@ -245,6 +250,7 @@ static void *loop(void *arg) {
                 on_leave(ev.peer);
             }
         }
+        reaped = enet_time_get();
         for (size_t i = 0; i < S.host->peerCount; i++) {  // (connections that never joined)
             ENetPeer *p = &S.host->peers[i];
             enet_uint32 since = (enet_uint32)(uintptr_t)p->data;
@@ -261,13 +267,9 @@ static void *loop(void *arg) {
 
 bool roomsrv_start(int port, const char *name, const char *password, const char *host_nick, char *err, int err_size) {
     if (S.up) return true;
-    static bool inited;
-    if (!inited) {
-        if (enet_initialize() != 0) {
-            if (err && err_size > 0) snprintf(err, (size_t)err_size, "ENet did not start");
-            return false;
-        }
-        inited = true;
+    if (!room_enet_init()) {
+        if (err && err_size > 0) snprintf(err, (size_t)err_size, "ENet did not start");
+        return false;
     }
     memset(&S.m, 0, sizeof S.m);
     S.n = 0;
@@ -276,7 +278,9 @@ bool roomsrv_start(int port, const char *name, const char *password, const char 
     snprintf(S.host_nick, sizeof S.host_nick, "%s", host_nick ? host_nick : "");
     S.port = (uint16_t)port;
     ENetAddress addr = {ENET_HOST_ANY, (enet_uint16)port};
-    S.host = enet_host_create(&addr, MAX_MEMBERS + 1, 1, 0, 0);  // (one more than the room takes, so a full room can say so)
+    // (twice the room's places: a full room can say so, and connections that never join, held until JOIN_MS, don't lock out
+    // the players who would)
+    S.host = enet_host_create(&addr, 2 * MAX_MEMBERS, 1, 0, 0);
     if (!S.host) {
         if (err && err_size > 0) snprintf(err, (size_t)err_size, "the port may be in use");
         return false;
@@ -284,6 +288,11 @@ bool roomsrv_start(int port, const char *name, const char *password, const char 
     // (ENet's own limits are 32 MB, and a message is put together whole before the room sees its size)
     S.host->maximumPacketSize = MAX_MESSAGE;
     S.host->maximumWaitingData = 4 * MAX_MESSAGE;
+    S.host->duplicatePeers = 3;  // (one address can't take every place; a few players behind one router still fit)
+    // The emulators' members send every message reliably: the unreliable kinds are refused (each ends its datagram), which
+    // keeps ENet's unreliable queues and fragments out of a stranger's reach. (Not DISCONNECT, which ENet sends unsequenced.)
+    S.host->refusedCommands = 1u << ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE | 1u << ENET_PROTOCOL_COMMAND_SEND_UNSEQUENCED |
+                              1u << ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE_FRAGMENT;
     S.run = true;
     if (pthread_create(&S.th, NULL, loop, NULL) != 0) {
         enet_host_destroy(S.host);

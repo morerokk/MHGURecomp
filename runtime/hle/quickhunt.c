@@ -30,8 +30,14 @@ static uint32_t g_quest;          // the quest to start (0: off)
 static volatile bool g_in_town;   // set by the game thread at the first town update
 static bool g_done;
 
+// MHGU_QUICKHUNT_TOWN=<n>: order the quest only in that town (sGameControl +0x4c: 0 Hub, 1-6 villages, 7 Hunters' Pub),
+// e.g. 7 for an offline Hub quest: A presses stop at the first town, the way there is up to the control file.
+static int g_wait_town = -1;
 static void town_idle(Cpu *c) {
-    if (g_quest && !g_done) {
+    uint32_t gc = LD32(0x1a8ca48u);
+    if (g_quest && !g_done && g_wait_town >= 0 && (!gc || LD8(gc + 0x4c) != (uint32_t)g_wait_town)) {
+        g_in_town = true;
+    } else if (g_quest && !g_done) {
         g_done = true;
         g_in_town = true;
         uint32_t sel = LD32(G_SELECTOR);
@@ -150,6 +156,8 @@ void quickhunt_init(void) {
     if (!e || !*e) return;
     g_quest = !strcmp(e, "town") ? TOWN_ONLY : (uint32_t)strtoul(e, NULL, 10);
     if (!g_quest) return;
+    const char *wt = getenv("MHGU_QUICKHUNT_TOWN");
+    if (wt && *wt) g_wait_town = atoi(wt);
     fnhook_set(FN_TOWN_IDLE, hle_register("quickhunt:town_idle", town_idle));
     if (g_quest == TOWN_ONLY) LOG("[quickhunt] pressing A to the town\n");
     else LOG("[quickhunt] quest %u: pressing A to the town, then departing\n", g_quest);

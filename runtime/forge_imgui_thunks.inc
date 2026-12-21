@@ -3,451 +3,466 @@
 // (IG_ENTER / IG_LEAVE, GP, m_in / m_out...).
 #ifdef FORGE_IMGUI_TABLES
 static const MField mf_ImColor[] = {
-    {0, 0, 16, MF_RAW, 0},
+    {0, 0, 16, MF_RAW, 0, 0},
 };
 static const MField mf_ImDrawChannel[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
-    {12, 16, 8, MF_RAW, 0},
-    {20, 24, 0, MF_DATA, 0},
+    {0, 0, 8, MF_RAW, 1, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
+    {12, 16, 8, MF_RAW, 1, 0},
+    {20, 24, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImDrawCmd[] = {
-    {0, 0, 16, MF_RAW, 0},
-    {16, 16, 0, MF_OBJ, 112},
-    {24, 24, 20, MF_RAW, 0},
-    {44, 48, 0, MF_FN, 0},
-    {48, 56, 0, MF_DATA, 0},
-    {52, 64, 8, MF_RAW, 0},
+    {0, 0, 16, MF_RAW, 0, 0},
+    {16, 16, 0, MF_OBJ, 1, 112},
+    {24, 24, 8, MF_RAW, 1, 0},
+    {32, 32, 12, MF_RAW, 0, 0},
+    {44, 48, 0, MF_FN, 1, 0},
+    {48, 56, 0, MF_DATA, 1, 0},
+    {52, 64, 4, MF_RAW, 0, 0},
+    {56, 68, 4, MF_RAW, 1, 0},
 };
 static const MField mf_ImDrawCmdHeader[] = {
-    {0, 0, 16, MF_RAW, 0},
-    {16, 16, 0, MF_OBJ, 112},
-    {24, 24, 12, MF_RAW, 0},
+    {0, 0, 16, MF_RAW, 0, 0},
+    {16, 16, 0, MF_OBJ, 1, 112},
+    {24, 24, 8, MF_RAW, 1, 0},
+    {32, 32, 4, MF_RAW, 0, 0},
 };
 static const MField mf_ImDrawData[] = {
-    {0, 0, 1, MF_RAW, 0},
-    {4, 4, 20, MF_RAW, 0},
-    {24, 24, 0, MF_DATA, 0},
-    {28, 32, 24, MF_RAW, 0},
-    {52, 56, 0, MF_OBJ, 105},
-    {56, 64, 0, MF_DATA, 0},
+    {0, 0, 1, MF_RAW, 0, 0},
+    {4, 4, 12, MF_RAW, 0, 0},
+    {16, 16, 8, MF_RAW, 1, 0},
+    {24, 24, 0, MF_DATA, 1, 0},
+    {28, 32, 24, MF_RAW, 0, 0},
+    {52, 56, 0, MF_OBJ, 1, 105},
+    {56, 64, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImDrawList[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
-    {12, 16, 8, MF_RAW, 0},
-    {20, 24, 0, MF_DATA, 0},
-    {24, 32, 8, MF_RAW, 0},
-    {32, 40, 0, MF_DATA, 0},
-    {36, 48, 8, MF_RAW, 0},
-    {44, 56, 0, MF_OBJ, 8},
-    {48, 64, 0, MF_DATA, 0},
-    {52, 72, 0, MF_DATA, 0},
-    {56, 80, 8, MF_RAW, 0},
-    {64, 88, 0, MF_DATA, 0},
-    {72, 96, 16, MF_RAW, 0},
-    {88, 112, 0, MF_OBJ, 112},
-    {96, 120, 12, MF_RAW, 0},
-    {112, 136, 16, MF_RAW, 0},
-    {128, 152, 0, MF_DATA, 0},
-    {132, 160, 8, MF_RAW, 0},
-    {140, 168, 0, MF_DATA, 0},
-    {144, 176, 8, MF_RAW, 0},
-    {152, 184, 0, MF_DATA, 0},
-    {156, 192, 8, MF_RAW, 0},
-    {164, 200, 0, MF_DATA, 0},
-    {168, 208, 4, MF_RAW, 0},
-    {172, 216, 0, MF_STR, 0},
+    {0, 0, 8, MF_RAW, 1, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
+    {12, 16, 8, MF_RAW, 1, 0},
+    {20, 24, 0, MF_DATA, 1, 0},
+    {24, 32, 8, MF_RAW, 1, 0},
+    {32, 40, 0, MF_DATA, 1, 0},
+    {36, 48, 4, MF_RAW, 0, 0},
+    {40, 52, 4, MF_RAW, 1, 0},
+    {44, 56, 0, MF_OBJ, 1, 8},
+    {48, 64, 0, MF_DATA, 1, 0},
+    {52, 72, 0, MF_DATA, 1, 0},
+    {56, 80, 8, MF_RAW, 1, 0},
+    {64, 88, 0, MF_DATA, 1, 0},
+    {72, 96, 16, MF_RAW, 1, 0},
+    {88, 112, 0, MF_OBJ, 1, 112},
+    {96, 120, 12, MF_RAW, 1, 0},
+    {112, 136, 16, MF_RAW, 1, 0},
+    {128, 152, 0, MF_DATA, 1, 0},
+    {132, 160, 8, MF_RAW, 1, 0},
+    {140, 168, 0, MF_DATA, 1, 0},
+    {144, 176, 8, MF_RAW, 1, 0},
+    {152, 184, 0, MF_DATA, 1, 0},
+    {156, 192, 8, MF_RAW, 1, 0},
+    {164, 200, 0, MF_DATA, 1, 0},
+    {168, 208, 4, MF_RAW, 1, 0},
+    {172, 216, 0, MF_STR, 1, 0},
 };
 static const MField mf_ImDrawListSplitter[] = {
-    {0, 0, 16, MF_RAW, 0},
-    {16, 16, 0, MF_DATA, 0},
+    {0, 0, 16, MF_RAW, 1, 0},
+    {16, 16, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImDrawVert[] = {
-    {0, 0, 20, MF_RAW, 0},
+    {0, 0, 20, MF_RAW, 0, 0},
 };
 static const MField mf_ImFont[] = {
-    {0, 0, 0, MF_OBJ, 17},
-    {4, 8, 0, MF_OBJ, 12},
-    {8, 16, 24, MF_RAW, 0},
-    {32, 40, 0, MF_DATA, 0},
-    {36, 48, 6, MF_RAW, 0},
-    {44, 56, 8, MF_RAW, 0},
-    {52, 64, 0, MF_DATA, 0},
+    {0, 0, 0, MF_OBJ, 1, 17},
+    {4, 8, 0, MF_OBJ, 1, 12},
+    {8, 16, 24, MF_RAW, 1, 0},
+    {32, 40, 0, MF_DATA, 1, 0},
+    {36, 48, 6, MF_RAW, 1, 0},
+    {44, 56, 8, MF_RAW, 1, 0},
+    {52, 64, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImFontAtlas[] = {
-    {0, 0, 28, MF_RAW, 0},
-    {28, 32, 0, MF_DATA, 0},
-    {32, 40, 0, MF_OBJ, 112},
-    {40, 48, 8, MF_RAW, 0},
-    {48, 56, 0, MF_OBJ, 112},
-    {52, 64, 8, MF_RAW, 0},
-    {60, 72, 0, MF_DATA, 0},
-    {64, 80, 20, MF_RAW, 0},
-    {84, 104, 8, MF_RAW, 0},
-    {92, 112, 0, MF_DATA, 0},
-    {96, 120, 8, MF_RAW, 0},
-    {104, 128, 0, MF_DATA, 0},
-    {108, 136, 544, MF_RAW, 0},
-    {652, 680, 0, MF_DATA, 0},
-    {656, 688, 0, MF_OBJ, 13},
-    {660, 696, 0, MF_OBJ, 21},
-    {664, 704, 0, MF_STR, 0},
-    {668, 712, 0, MF_DATA, 0},
-    {672, 720, 8, MF_RAW, 0},
-    {680, 728, 0, MF_OBJ, 26},
+    {0, 0, 28, MF_RAW, 0, 0},
+    {28, 32, 0, MF_DATA, 0, 0},
+    {32, 40, 0, MF_OBJ, 1, 112},
+    {40, 48, 8, MF_RAW, 1, 0},
+    {48, 56, 0, MF_OBJ, 1, 112},
+    {52, 64, 8, MF_RAW, 1, 0},
+    {60, 72, 0, MF_DATA, 1, 0},
+    {64, 80, 20, MF_RAW, 1, 0},
+    {84, 104, 8, MF_RAW, 1, 0},
+    {92, 112, 0, MF_DATA, 1, 0},
+    {96, 120, 8, MF_RAW, 1, 0},
+    {104, 128, 0, MF_DATA, 1, 0},
+    {108, 136, 544, MF_RAW, 1, 0},
+    {652, 680, 0, MF_DATA, 1, 0},
+    {656, 688, 0, MF_OBJ, 1, 13},
+    {660, 696, 0, MF_OBJ, 1, 21},
+    {664, 704, 0, MF_STR, 1, 0},
+    {668, 712, 0, MF_DATA, 1, 0},
+    {672, 720, 8, MF_RAW, 1, 0},
+    {680, 728, 0, MF_OBJ, 1, 26},
 };
 static const MField mf_ImFontAtlasRect[] = {
-    {0, 0, 24, MF_RAW, 0},
+    {0, 0, 24, MF_RAW, 0, 0},
 };
 static const MField mf_ImFontBaked[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
-    {12, 16, 12, MF_RAW, 0},
-    {24, 32, 8, MF_RAW, 0},
-    {32, 40, 0, MF_DATA, 0},
-    {36, 48, 8, MF_RAW, 0},
-    {44, 56, 0, MF_DATA, 0},
-    {48, 64, 24, MF_RAW, 0},
-    {72, 88, 0, MF_OBJ, 11},
-    {76, 96, 0, MF_DATA, 0},
+    {0, 0, 8, MF_RAW, 1, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
+    {12, 16, 12, MF_RAW, 1, 0},
+    {24, 32, 8, MF_RAW, 1, 0},
+    {32, 40, 0, MF_DATA, 1, 0},
+    {36, 48, 8, MF_RAW, 1, 0},
+    {44, 56, 0, MF_DATA, 1, 0},
+    {48, 64, 24, MF_RAW, 1, 0},
+    {72, 88, 0, MF_OBJ, 1, 11},
+    {76, 96, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImFontConfig[] = {
-    {0, 0, 40, MF_RAW, 0},
-    {40, 40, 0, MF_DATA, 0},
-    {44, 48, 9, MF_RAW, 0},
-    {54, 58, 6, MF_RAW, 0},
-    {60, 64, 0, MF_DATA, 0},
-    {64, 72, 0, MF_DATA, 0},
-    {68, 80, 44, MF_RAW, 0},
-    {112, 128, 0, MF_OBJ, 11},
-    {116, 136, 0, MF_OBJ, 21},
-    {120, 144, 0, MF_DATA, 0},
+    {0, 0, 40, MF_RAW, 0, 0},
+    {40, 40, 0, MF_DATA, 1, 0},
+    {44, 48, 9, MF_RAW, 0, 0},
+    {54, 58, 6, MF_RAW, 0, 0},
+    {60, 64, 0, MF_DATA, 0, 0},
+    {64, 72, 0, MF_DATA, 0, 0},
+    {68, 80, 40, MF_RAW, 0, 0},
+    {108, 120, 4, MF_RAW, 1, 0},
+    {112, 128, 0, MF_OBJ, 1, 11},
+    {116, 136, 0, MF_OBJ, 1, 21},
+    {120, 144, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImFontGlyph[] = {
-    {0, 0, 44, MF_RAW, 0},
+    {0, 0, 40, MF_RAW, 0, 0},
+    {40, 40, 4, MF_RAW, 1, 0},
 };
 static const MField mf_ImFontGlyphRangesBuilder[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
+    {0, 0, 8, MF_RAW, 1, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImGuiIO[] = {
-    {0, 0, 32, MF_RAW, 0},
-    {32, 32, 0, MF_STR, 0},
-    {36, 40, 0, MF_STR, 0},
-    {40, 48, 0, MF_DATA, 0},
-    {44, 56, 0, MF_OBJ, 12},
-    {48, 64, 0, MF_OBJ, 11},
-    {52, 72, 18, MF_RAW, 0},
-    {72, 92, 35, MF_RAW, 0},
-    {108, 128, 0, MF_STR, 0},
-    {112, 136, 0, MF_STR, 0},
-    {116, 144, 0, MF_DATA, 0},
-    {120, 152, 0, MF_DATA, 0},
-    {124, 160, 0, MF_DATA, 0},
-    {128, 168, 7, MF_RAW, 0},
-    {136, 176, 28, MF_RAW, 0},
-    {164, 208, 0, MF_OBJ, 26},
-    {168, 216, 13, MF_RAW, 0},
-    {184, 232, 21, MF_RAW, 0},
-    {208, 256, 13, MF_RAW, 0},
-    {224, 272, 13, MF_RAW, 0},
-    {240, 288, 13, MF_RAW, 0},
-    {256, 304, 13, MF_RAW, 0},
-    {272, 320, 13, MF_RAW, 0},
-    {288, 336, 13, MF_RAW, 0},
-    {304, 352, 13, MF_RAW, 0},
-    {320, 368, 13, MF_RAW, 0},
-    {336, 384, 13, MF_RAW, 0},
-    {352, 400, 13, MF_RAW, 0},
-    {368, 416, 13, MF_RAW, 0},
-    {384, 432, 13, MF_RAW, 0},
-    {400, 448, 13, MF_RAW, 0},
-    {416, 464, 13, MF_RAW, 0},
-    {432, 480, 13, MF_RAW, 0},
-    {448, 496, 13, MF_RAW, 0},
-    {464, 512, 13, MF_RAW, 0},
-    {480, 528, 13, MF_RAW, 0},
-    {496, 544, 13, MF_RAW, 0},
-    {512, 560, 13, MF_RAW, 0},
-    {528, 576, 13, MF_RAW, 0},
-    {544, 592, 13, MF_RAW, 0},
-    {560, 608, 13, MF_RAW, 0},
-    {576, 624, 13, MF_RAW, 0},
-    {592, 640, 13, MF_RAW, 0},
-    {608, 656, 13, MF_RAW, 0},
-    {624, 672, 13, MF_RAW, 0},
-    {640, 688, 13, MF_RAW, 0},
-    {656, 704, 13, MF_RAW, 0},
-    {672, 720, 13, MF_RAW, 0},
-    {688, 736, 13, MF_RAW, 0},
-    {704, 752, 13, MF_RAW, 0},
-    {720, 768, 13, MF_RAW, 0},
-    {736, 784, 13, MF_RAW, 0},
-    {752, 800, 13, MF_RAW, 0},
-    {768, 816, 13, MF_RAW, 0},
-    {784, 832, 13, MF_RAW, 0},
-    {800, 848, 13, MF_RAW, 0},
-    {816, 864, 13, MF_RAW, 0},
-    {832, 880, 13, MF_RAW, 0},
-    {848, 896, 13, MF_RAW, 0},
-    {864, 912, 13, MF_RAW, 0},
-    {880, 928, 13, MF_RAW, 0},
-    {896, 944, 13, MF_RAW, 0},
-    {912, 960, 13, MF_RAW, 0},
-    {928, 976, 13, MF_RAW, 0},
-    {944, 992, 13, MF_RAW, 0},
-    {960, 1008, 13, MF_RAW, 0},
-    {976, 1024, 13, MF_RAW, 0},
-    {992, 1040, 13, MF_RAW, 0},
-    {1008, 1056, 13, MF_RAW, 0},
-    {1024, 1072, 13, MF_RAW, 0},
-    {1040, 1088, 13, MF_RAW, 0},
-    {1056, 1104, 13, MF_RAW, 0},
-    {1072, 1120, 13, MF_RAW, 0},
-    {1088, 1136, 13, MF_RAW, 0},
-    {1104, 1152, 13, MF_RAW, 0},
-    {1120, 1168, 13, MF_RAW, 0},
-    {1136, 1184, 13, MF_RAW, 0},
-    {1152, 1200, 13, MF_RAW, 0},
-    {1168, 1216, 13, MF_RAW, 0},
-    {1184, 1232, 13, MF_RAW, 0},
-    {1200, 1248, 13, MF_RAW, 0},
-    {1216, 1264, 13, MF_RAW, 0},
-    {1232, 1280, 13, MF_RAW, 0},
-    {1248, 1296, 13, MF_RAW, 0},
-    {1264, 1312, 13, MF_RAW, 0},
-    {1280, 1328, 13, MF_RAW, 0},
-    {1296, 1344, 13, MF_RAW, 0},
-    {1312, 1360, 13, MF_RAW, 0},
-    {1328, 1376, 13, MF_RAW, 0},
-    {1344, 1392, 13, MF_RAW, 0},
-    {1360, 1408, 13, MF_RAW, 0},
-    {1376, 1424, 13, MF_RAW, 0},
-    {1392, 1440, 13, MF_RAW, 0},
-    {1408, 1456, 13, MF_RAW, 0},
-    {1424, 1472, 13, MF_RAW, 0},
-    {1440, 1488, 13, MF_RAW, 0},
-    {1456, 1504, 13, MF_RAW, 0},
-    {1472, 1520, 13, MF_RAW, 0},
-    {1488, 1536, 13, MF_RAW, 0},
-    {1504, 1552, 13, MF_RAW, 0},
-    {1520, 1568, 13, MF_RAW, 0},
-    {1536, 1584, 13, MF_RAW, 0},
-    {1552, 1600, 13, MF_RAW, 0},
-    {1568, 1616, 13, MF_RAW, 0},
-    {1584, 1632, 13, MF_RAW, 0},
-    {1600, 1648, 13, MF_RAW, 0},
-    {1616, 1664, 13, MF_RAW, 0},
-    {1632, 1680, 13, MF_RAW, 0},
-    {1648, 1696, 13, MF_RAW, 0},
-    {1664, 1712, 13, MF_RAW, 0},
-    {1680, 1728, 13, MF_RAW, 0},
-    {1696, 1744, 13, MF_RAW, 0},
-    {1712, 1760, 13, MF_RAW, 0},
-    {1728, 1776, 13, MF_RAW, 0},
-    {1744, 1792, 13, MF_RAW, 0},
-    {1760, 1808, 13, MF_RAW, 0},
-    {1776, 1824, 13, MF_RAW, 0},
-    {1792, 1840, 13, MF_RAW, 0},
-    {1808, 1856, 13, MF_RAW, 0},
-    {1824, 1872, 13, MF_RAW, 0},
-    {1840, 1888, 13, MF_RAW, 0},
-    {1856, 1904, 13, MF_RAW, 0},
-    {1872, 1920, 13, MF_RAW, 0},
-    {1888, 1936, 13, MF_RAW, 0},
-    {1904, 1952, 13, MF_RAW, 0},
-    {1920, 1968, 13, MF_RAW, 0},
-    {1936, 1984, 13, MF_RAW, 0},
-    {1952, 2000, 13, MF_RAW, 0},
-    {1968, 2016, 13, MF_RAW, 0},
-    {1984, 2032, 13, MF_RAW, 0},
-    {2000, 2048, 13, MF_RAW, 0},
-    {2016, 2064, 13, MF_RAW, 0},
-    {2032, 2080, 13, MF_RAW, 0},
-    {2048, 2096, 13, MF_RAW, 0},
-    {2064, 2112, 13, MF_RAW, 0},
-    {2080, 2128, 13, MF_RAW, 0},
-    {2096, 2144, 13, MF_RAW, 0},
-    {2112, 2160, 13, MF_RAW, 0},
-    {2128, 2176, 13, MF_RAW, 0},
-    {2144, 2192, 13, MF_RAW, 0},
-    {2160, 2208, 13, MF_RAW, 0},
-    {2176, 2224, 13, MF_RAW, 0},
-    {2192, 2240, 13, MF_RAW, 0},
-    {2208, 2256, 13, MF_RAW, 0},
-    {2224, 2272, 13, MF_RAW, 0},
-    {2240, 2288, 13, MF_RAW, 0},
-    {2256, 2304, 13, MF_RAW, 0},
-    {2272, 2320, 13, MF_RAW, 0},
-    {2288, 2336, 13, MF_RAW, 0},
-    {2304, 2352, 13, MF_RAW, 0},
-    {2320, 2368, 13, MF_RAW, 0},
-    {2336, 2384, 13, MF_RAW, 0},
-    {2352, 2400, 13, MF_RAW, 0},
-    {2368, 2416, 13, MF_RAW, 0},
-    {2384, 2432, 13, MF_RAW, 0},
-    {2400, 2448, 13, MF_RAW, 0},
-    {2416, 2464, 13, MF_RAW, 0},
-    {2432, 2480, 13, MF_RAW, 0},
-    {2448, 2496, 13, MF_RAW, 0},
-    {2464, 2512, 13, MF_RAW, 0},
-    {2480, 2528, 13, MF_RAW, 0},
-    {2496, 2544, 13, MF_RAW, 0},
-    {2512, 2560, 13, MF_RAW, 0},
-    {2528, 2576, 13, MF_RAW, 0},
-    {2544, 2592, 13, MF_RAW, 0},
-    {2560, 2608, 13, MF_RAW, 0},
-    {2576, 2624, 13, MF_RAW, 0},
-    {2592, 2640, 13, MF_RAW, 0},
-    {2608, 2656, 13, MF_RAW, 0},
-    {2624, 2672, 13, MF_RAW, 0},
-    {2640, 2688, 13, MF_RAW, 0},
-    {2656, 2704, 13, MF_RAW, 0},
-    {2672, 2720, 13, MF_RAW, 0},
-    {2688, 2736, 123, MF_RAW, 0},
-    {2816, 2864, 128, MF_RAW, 0},
-    {2944, 2992, 0, MF_DATA, 0},
+    {0, 0, 32, MF_RAW, 0, 0},
+    {32, 32, 0, MF_STR, 1, 0},
+    {36, 40, 0, MF_STR, 1, 0},
+    {40, 48, 0, MF_DATA, 0, 0},
+    {44, 56, 0, MF_OBJ, 1, 12},
+    {48, 64, 0, MF_OBJ, 0, 11},
+    {52, 72, 18, MF_RAW, 0, 0},
+    {72, 92, 35, MF_RAW, 0, 0},
+    {108, 128, 0, MF_STR, 1, 0},
+    {112, 136, 0, MF_STR, 1, 0},
+    {116, 144, 0, MF_DATA, 1, 0},
+    {120, 152, 0, MF_DATA, 1, 0},
+    {124, 160, 0, MF_DATA, 1, 0},
+    {128, 168, 7, MF_RAW, 0, 0},
+    {136, 176, 28, MF_RAW, 0, 0},
+    {164, 208, 0, MF_OBJ, 1, 26},
+    {168, 216, 13, MF_RAW, 0, 0},
+    {184, 232, 21, MF_RAW, 0, 0},
+    {208, 256, 13, MF_RAW, 0, 0},
+    {224, 272, 13, MF_RAW, 0, 0},
+    {240, 288, 13, MF_RAW, 0, 0},
+    {256, 304, 13, MF_RAW, 0, 0},
+    {272, 320, 13, MF_RAW, 0, 0},
+    {288, 336, 13, MF_RAW, 0, 0},
+    {304, 352, 13, MF_RAW, 0, 0},
+    {320, 368, 13, MF_RAW, 0, 0},
+    {336, 384, 13, MF_RAW, 0, 0},
+    {352, 400, 13, MF_RAW, 0, 0},
+    {368, 416, 13, MF_RAW, 0, 0},
+    {384, 432, 13, MF_RAW, 0, 0},
+    {400, 448, 13, MF_RAW, 0, 0},
+    {416, 464, 13, MF_RAW, 0, 0},
+    {432, 480, 13, MF_RAW, 0, 0},
+    {448, 496, 13, MF_RAW, 0, 0},
+    {464, 512, 13, MF_RAW, 0, 0},
+    {480, 528, 13, MF_RAW, 0, 0},
+    {496, 544, 13, MF_RAW, 0, 0},
+    {512, 560, 13, MF_RAW, 0, 0},
+    {528, 576, 13, MF_RAW, 0, 0},
+    {544, 592, 13, MF_RAW, 0, 0},
+    {560, 608, 13, MF_RAW, 0, 0},
+    {576, 624, 13, MF_RAW, 0, 0},
+    {592, 640, 13, MF_RAW, 0, 0},
+    {608, 656, 13, MF_RAW, 0, 0},
+    {624, 672, 13, MF_RAW, 0, 0},
+    {640, 688, 13, MF_RAW, 0, 0},
+    {656, 704, 13, MF_RAW, 0, 0},
+    {672, 720, 13, MF_RAW, 0, 0},
+    {688, 736, 13, MF_RAW, 0, 0},
+    {704, 752, 13, MF_RAW, 0, 0},
+    {720, 768, 13, MF_RAW, 0, 0},
+    {736, 784, 13, MF_RAW, 0, 0},
+    {752, 800, 13, MF_RAW, 0, 0},
+    {768, 816, 13, MF_RAW, 0, 0},
+    {784, 832, 13, MF_RAW, 0, 0},
+    {800, 848, 13, MF_RAW, 0, 0},
+    {816, 864, 13, MF_RAW, 0, 0},
+    {832, 880, 13, MF_RAW, 0, 0},
+    {848, 896, 13, MF_RAW, 0, 0},
+    {864, 912, 13, MF_RAW, 0, 0},
+    {880, 928, 13, MF_RAW, 0, 0},
+    {896, 944, 13, MF_RAW, 0, 0},
+    {912, 960, 13, MF_RAW, 0, 0},
+    {928, 976, 13, MF_RAW, 0, 0},
+    {944, 992, 13, MF_RAW, 0, 0},
+    {960, 1008, 13, MF_RAW, 0, 0},
+    {976, 1024, 13, MF_RAW, 0, 0},
+    {992, 1040, 13, MF_RAW, 0, 0},
+    {1008, 1056, 13, MF_RAW, 0, 0},
+    {1024, 1072, 13, MF_RAW, 0, 0},
+    {1040, 1088, 13, MF_RAW, 0, 0},
+    {1056, 1104, 13, MF_RAW, 0, 0},
+    {1072, 1120, 13, MF_RAW, 0, 0},
+    {1088, 1136, 13, MF_RAW, 0, 0},
+    {1104, 1152, 13, MF_RAW, 0, 0},
+    {1120, 1168, 13, MF_RAW, 0, 0},
+    {1136, 1184, 13, MF_RAW, 0, 0},
+    {1152, 1200, 13, MF_RAW, 0, 0},
+    {1168, 1216, 13, MF_RAW, 0, 0},
+    {1184, 1232, 13, MF_RAW, 0, 0},
+    {1200, 1248, 13, MF_RAW, 0, 0},
+    {1216, 1264, 13, MF_RAW, 0, 0},
+    {1232, 1280, 13, MF_RAW, 0, 0},
+    {1248, 1296, 13, MF_RAW, 0, 0},
+    {1264, 1312, 13, MF_RAW, 0, 0},
+    {1280, 1328, 13, MF_RAW, 0, 0},
+    {1296, 1344, 13, MF_RAW, 0, 0},
+    {1312, 1360, 13, MF_RAW, 0, 0},
+    {1328, 1376, 13, MF_RAW, 0, 0},
+    {1344, 1392, 13, MF_RAW, 0, 0},
+    {1360, 1408, 13, MF_RAW, 0, 0},
+    {1376, 1424, 13, MF_RAW, 0, 0},
+    {1392, 1440, 13, MF_RAW, 0, 0},
+    {1408, 1456, 13, MF_RAW, 0, 0},
+    {1424, 1472, 13, MF_RAW, 0, 0},
+    {1440, 1488, 13, MF_RAW, 0, 0},
+    {1456, 1504, 13, MF_RAW, 0, 0},
+    {1472, 1520, 13, MF_RAW, 0, 0},
+    {1488, 1536, 13, MF_RAW, 0, 0},
+    {1504, 1552, 13, MF_RAW, 0, 0},
+    {1520, 1568, 13, MF_RAW, 0, 0},
+    {1536, 1584, 13, MF_RAW, 0, 0},
+    {1552, 1600, 13, MF_RAW, 0, 0},
+    {1568, 1616, 13, MF_RAW, 0, 0},
+    {1584, 1632, 13, MF_RAW, 0, 0},
+    {1600, 1648, 13, MF_RAW, 0, 0},
+    {1616, 1664, 13, MF_RAW, 0, 0},
+    {1632, 1680, 13, MF_RAW, 0, 0},
+    {1648, 1696, 13, MF_RAW, 0, 0},
+    {1664, 1712, 13, MF_RAW, 0, 0},
+    {1680, 1728, 13, MF_RAW, 0, 0},
+    {1696, 1744, 13, MF_RAW, 0, 0},
+    {1712, 1760, 13, MF_RAW, 0, 0},
+    {1728, 1776, 13, MF_RAW, 0, 0},
+    {1744, 1792, 13, MF_RAW, 0, 0},
+    {1760, 1808, 13, MF_RAW, 0, 0},
+    {1776, 1824, 13, MF_RAW, 0, 0},
+    {1792, 1840, 13, MF_RAW, 0, 0},
+    {1808, 1856, 13, MF_RAW, 0, 0},
+    {1824, 1872, 13, MF_RAW, 0, 0},
+    {1840, 1888, 13, MF_RAW, 0, 0},
+    {1856, 1904, 13, MF_RAW, 0, 0},
+    {1872, 1920, 13, MF_RAW, 0, 0},
+    {1888, 1936, 13, MF_RAW, 0, 0},
+    {1904, 1952, 13, MF_RAW, 0, 0},
+    {1920, 1968, 13, MF_RAW, 0, 0},
+    {1936, 1984, 13, MF_RAW, 0, 0},
+    {1952, 2000, 13, MF_RAW, 0, 0},
+    {1968, 2016, 13, MF_RAW, 0, 0},
+    {1984, 2032, 13, MF_RAW, 0, 0},
+    {2000, 2048, 13, MF_RAW, 0, 0},
+    {2016, 2064, 13, MF_RAW, 0, 0},
+    {2032, 2080, 13, MF_RAW, 0, 0},
+    {2048, 2096, 13, MF_RAW, 0, 0},
+    {2064, 2112, 13, MF_RAW, 0, 0},
+    {2080, 2128, 13, MF_RAW, 0, 0},
+    {2096, 2144, 13, MF_RAW, 0, 0},
+    {2112, 2160, 13, MF_RAW, 0, 0},
+    {2128, 2176, 13, MF_RAW, 0, 0},
+    {2144, 2192, 13, MF_RAW, 0, 0},
+    {2160, 2208, 13, MF_RAW, 0, 0},
+    {2176, 2224, 13, MF_RAW, 0, 0},
+    {2192, 2240, 13, MF_RAW, 0, 0},
+    {2208, 2256, 13, MF_RAW, 0, 0},
+    {2224, 2272, 13, MF_RAW, 0, 0},
+    {2240, 2288, 13, MF_RAW, 0, 0},
+    {2256, 2304, 13, MF_RAW, 0, 0},
+    {2272, 2320, 13, MF_RAW, 0, 0},
+    {2288, 2336, 13, MF_RAW, 0, 0},
+    {2304, 2352, 13, MF_RAW, 0, 0},
+    {2320, 2368, 13, MF_RAW, 0, 0},
+    {2336, 2384, 13, MF_RAW, 0, 0},
+    {2352, 2400, 13, MF_RAW, 0, 0},
+    {2368, 2416, 13, MF_RAW, 0, 0},
+    {2384, 2432, 13, MF_RAW, 0, 0},
+    {2400, 2448, 13, MF_RAW, 0, 0},
+    {2416, 2464, 13, MF_RAW, 0, 0},
+    {2432, 2480, 13, MF_RAW, 0, 0},
+    {2448, 2496, 13, MF_RAW, 0, 0},
+    {2464, 2512, 13, MF_RAW, 0, 0},
+    {2480, 2528, 13, MF_RAW, 0, 0},
+    {2496, 2544, 13, MF_RAW, 0, 0},
+    {2512, 2560, 13, MF_RAW, 0, 0},
+    {2528, 2576, 13, MF_RAW, 0, 0},
+    {2544, 2592, 13, MF_RAW, 0, 0},
+    {2560, 2608, 13, MF_RAW, 0, 0},
+    {2576, 2624, 13, MF_RAW, 0, 0},
+    {2592, 2640, 13, MF_RAW, 0, 0},
+    {2608, 2656, 13, MF_RAW, 0, 0},
+    {2624, 2672, 13, MF_RAW, 0, 0},
+    {2640, 2688, 13, MF_RAW, 0, 0},
+    {2656, 2704, 13, MF_RAW, 0, 0},
+    {2672, 2720, 13, MF_RAW, 0, 0},
+    {2688, 2736, 123, MF_RAW, 0, 0},
+    {2816, 2864, 120, MF_RAW, 0, 0},
+    {2936, 2984, 8, MF_RAW, 1, 0},
+    {2944, 2992, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImGuiInputTextCallbackData[] = {
-    {0, 0, 0, MF_OBJ, 26},
-    {4, 8, 8, MF_RAW, 0},
-    {12, 16, 0, MF_DATA, 0},
-    {16, 24, 12, MF_RAW, 0},
-    {28, 40, 0, MF_STR, 0},
-    {32, 48, 20, MF_RAW, 0},
+    {0, 0, 0, MF_OBJ, 1, 26},
+    {4, 8, 8, MF_RAW, 0, 0},
+    {12, 16, 0, MF_DATA, 1, 0},
+    {16, 24, 12, MF_RAW, 0, 0},
+    {28, 40, 0, MF_STR, 1, 0},
+    {32, 48, 8, MF_RAW, 1, 0},
+    {40, 56, 12, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiKeyData[] = {
-    {0, 0, 1, MF_RAW, 0},
-    {4, 4, 12, MF_RAW, 0},
+    {0, 0, 1, MF_RAW, 0, 0},
+    {4, 4, 12, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiListClipper[] = {
-    {0, 0, 40, MF_RAW, 0},
-    {40, 40, 0, MF_OBJ, 26},
-    {44, 48, 0, MF_DATA, 0},
+    {0, 0, 12, MF_RAW, 0, 0},
+    {12, 12, 28, MF_RAW, 1, 0},
+    {40, 40, 0, MF_OBJ, 1, 26},
+    {44, 48, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImGuiMultiSelectIO[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
-    {16, 16, 18, MF_RAW, 0},
-    {36, 36, 4, MF_RAW, 0},
+    {0, 0, 8, MF_RAW, 1, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
+    {16, 16, 18, MF_RAW, 0, 0},
+    {36, 36, 4, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiOnceUponAFrame[] = {
-    {0, 0, 4, MF_RAW, 0},
+    {0, 0, 4, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiPayload[] = {
-    {0, 0, 0, MF_DATA, 0},
-    {4, 8, 51, MF_RAW, 0},
+    {0, 0, 0, MF_DATA, 1, 0},
+    {4, 8, 4, MF_RAW, 0, 0},
+    {8, 12, 47, MF_RAW, 1, 0},
 };
 static const MField mf_ImGuiPlatformIO[] = {
-    {0, 0, 0, MF_FN, 0},
-    {4, 8, 0, MF_FN, 0},
-    {8, 16, 0, MF_DATA, 0},
-    {12, 24, 0, MF_FN, 0},
-    {16, 32, 0, MF_DATA, 0},
-    {20, 40, 0, MF_FN, 0},
-    {24, 48, 0, MF_DATA, 0},
-    {28, 56, 2, MF_RAW, 0},
-    {32, 60, 8, MF_RAW, 0},
-    {40, 72, 0, MF_DATA, 0},
-    {44, 80, 0, MF_FN, 0},
-    {48, 88, 0, MF_FN, 0},
-    {52, 96, 0, MF_FN, 0},
-    {56, 104, 8, MF_RAW, 0},
-    {64, 112, 0, MF_DATA, 0},
+    {0, 0, 0, MF_FN, 1, 0},
+    {4, 8, 0, MF_FN, 1, 0},
+    {8, 16, 0, MF_DATA, 1, 0},
+    {12, 24, 0, MF_FN, 1, 0},
+    {16, 32, 0, MF_DATA, 1, 0},
+    {20, 40, 0, MF_FN, 1, 0},
+    {24, 48, 0, MF_DATA, 1, 0},
+    {28, 56, 2, MF_RAW, 0, 0},
+    {32, 60, 8, MF_RAW, 0, 0},
+    {40, 72, 0, MF_DATA, 1, 0},
+    {44, 80, 0, MF_FN, 1, 0},
+    {48, 88, 0, MF_FN, 1, 0},
+    {52, 96, 0, MF_FN, 1, 0},
+    {56, 104, 8, MF_RAW, 1, 0},
+    {64, 112, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImGuiPlatformImeData[] = {
-    {0, 0, 2, MF_RAW, 0},
-    {4, 4, 16, MF_RAW, 0},
+    {0, 0, 2, MF_RAW, 0, 0},
+    {4, 4, 16, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiSelectionBasicStorage[] = {
-    {0, 0, 5, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
-    {12, 16, 0, MF_FN, 0},
-    {16, 24, 4, MF_RAW, 0},
-    {20, 32, 8, MF_RAW, 0},
-    {28, 40, 0, MF_DATA, 0},
+    {0, 0, 5, MF_RAW, 0, 0},
+    {8, 8, 0, MF_DATA, 0, 0},
+    {12, 16, 0, MF_FN, 1, 0},
+    {16, 24, 4, MF_RAW, 1, 0},
+    {20, 32, 8, MF_RAW, 1, 0},
+    {28, 40, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImGuiSelectionExternalStorage[] = {
-    {0, 0, 0, MF_DATA, 0},
-    {4, 8, 0, MF_FN, 0},
+    {0, 0, 0, MF_DATA, 0, 0},
+    {4, 8, 0, MF_FN, 1, 0},
 };
 static const MField mf_ImGuiSelectionRequest[] = {
-    {0, 0, 6, MF_RAW, 0},
-    {8, 8, 16, MF_RAW, 0},
+    {0, 0, 6, MF_RAW, 0, 0},
+    {8, 8, 16, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiSizeCallbackData[] = {
-    {0, 0, 0, MF_DATA, 0},
-    {4, 8, 24, MF_RAW, 0},
+    {0, 0, 0, MF_DATA, 1, 0},
+    {4, 8, 24, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiStorage[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
+    {0, 0, 8, MF_RAW, 1, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImGuiStoragePair[] = {
-    {0, 0, 4, MF_RAW, 0},
-    {4, 8, 4, MF_RAW, 0},
+    {0, 0, 4, MF_RAW, 0, 0},
+    {4, 8, 4, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiStyle[] = {
-    {0, 0, 303, MF_RAW, 0},
-    {304, 304, 1012, MF_RAW, 0},
+    {0, 0, 303, MF_RAW, 0, 0},
+    {304, 304, 1004, MF_RAW, 0, 0},
+    {1308, 1308, 8, MF_RAW, 1, 0},
 };
 static const MField mf_ImGuiTableColumnSortSpecs[] = {
-    {0, 0, 9, MF_RAW, 0},
+    {0, 0, 9, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiTableSortSpecs[] = {
-    {0, 0, 0, MF_OBJ, 92},
-    {4, 8, 5, MF_RAW, 0},
+    {0, 0, 0, MF_OBJ, 1, 92},
+    {4, 8, 5, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiTextBuffer[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
+    {0, 0, 8, MF_RAW, 1, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImGuiTextFilter[] = {
-    {0, 0, 264, MF_RAW, 0},
-    {264, 264, 0, MF_DATA, 0},
-    {268, 272, 4, MF_RAW, 0},
+    {0, 0, 256, MF_RAW, 0, 0},
+    {256, 256, 8, MF_RAW, 1, 0},
+    {264, 264, 0, MF_DATA, 1, 0},
+    {268, 272, 4, MF_RAW, 0, 0},
 };
 static const MField mf_ImGuiTextRange[] = {
-    {0, 0, 0, MF_STR, 0},
-    {4, 8, 0, MF_STR, 0},
+    {0, 0, 0, MF_STR, 1, 0},
+    {4, 8, 0, MF_STR, 1, 0},
 };
 static const MField mf_ImGuiViewport[] = {
-    {0, 0, 48, MF_RAW, 0},
-    {48, 48, 0, MF_DATA, 0},
-    {52, 56, 0, MF_DATA, 0},
+    {0, 0, 48, MF_RAW, 0, 0},
+    {48, 48, 0, MF_DATA, 1, 0},
+    {52, 56, 0, MF_DATA, 1, 0},
 };
 static const MField mf_ImTextureData[] = {
-    {0, 0, 8, MF_RAW, 0},
-    {8, 8, 0, MF_DATA, 0},
-    {16, 16, 24, MF_RAW, 0},
-    {40, 40, 0, MF_DATA, 0},
-    {44, 48, 24, MF_RAW, 0},
-    {68, 72, 0, MF_DATA, 0},
-    {72, 80, 8, MF_RAW, 0},
+    {0, 0, 8, MF_RAW, 0, 0},
+    {8, 8, 0, MF_DATA, 1, 0},
+    {16, 16, 24, MF_RAW, 1, 0},
+    {40, 40, 0, MF_DATA, 1, 0},
+    {44, 48, 16, MF_RAW, 0, 0},
+    {60, 64, 8, MF_RAW, 1, 0},
+    {68, 72, 0, MF_DATA, 1, 0},
+    {72, 80, 7, MF_RAW, 0, 0},
+    {79, 87, 1, MF_RAW, 1, 0},
 };
 static const MField mf_ImTextureRect[] = {
-    {0, 0, 8, MF_RAW, 0},
+    {0, 0, 8, MF_RAW, 0, 0},
 };
 static const MField mf_ImTextureRef[] = {
-    {0, 0, 0, MF_OBJ, 112},
-    {8, 8, 8, MF_RAW, 0},
+    {0, 0, 0, MF_OBJ, 1, 112},
+    {8, 8, 8, MF_RAW, 1, 0},
 };
 static const MField mf_ImVec2[] = {
-    {0, 0, 8, MF_RAW, 0},
+    {0, 0, 8, MF_RAW, 0, 0},
 };
 static const MField mf_ImVec4[] = {
-    {0, 0, 16, MF_RAW, 0},
+    {0, 0, 16, MF_RAW, 0, 0},
 };
 static const MType mtypes[] = {
     {"ImBitVector", 0, 0, NULL, 0, 0},
     {"ImColor", 16, 16, mf_ImColor, 1, 0},
     {"ImDrawChannel", 24, 32, mf_ImDrawChannel, 4, 0},
-    {"ImDrawCmd", 64, 72, mf_ImDrawCmd, 6, 0},
-    {"ImDrawCmdHeader", 40, 40, mf_ImDrawCmdHeader, 3, 0},
-    {"ImDrawData", 60, 72, mf_ImDrawData, 6, 0},
+    {"ImDrawCmd", 64, 72, mf_ImDrawCmd, 8, 0},
+    {"ImDrawCmdHeader", 40, 40, mf_ImDrawCmdHeader, 4, 0},
+    {"ImDrawData", 60, 72, mf_ImDrawData, 7, 0},
     {"ImDrawDataBuilder", 0, 0, NULL, 0, 0},
-    {"ImDrawList", 176, 224, mf_ImDrawList, 25, 0},
+    {"ImDrawList", 176, 224, mf_ImDrawList, 26, 0},
     {"ImDrawListSharedData", 0, 0, NULL, 0, 0},
     {"ImDrawListSplitter", 20, 24, mf_ImDrawListSplitter, 2, 0},
     {"ImDrawVert", 20, 20, mf_ImDrawVert, 1, 0},
@@ -458,8 +473,8 @@ static const MType mtypes[] = {
     {"ImFontAtlasRect", 24, 24, mf_ImFontAtlasRect, 1, 0},
     {"ImFontAtlasRectEntry", 0, 0, NULL, 0, 0},
     {"ImFontBaked", 80, 104, mf_ImFontBaked, 10, 0},
-    {"ImFontConfig", 124, 152, mf_ImFontConfig, 10, 0},
-    {"ImFontGlyph", 44, 44, mf_ImFontGlyph, 1, 0},
+    {"ImFontConfig", 124, 152, mf_ImFontConfig, 11, 0},
+    {"ImFontGlyph", 44, 44, mf_ImFontGlyph, 2, 0},
     {"ImFontGlyphRangesBuilder", 12, 16, mf_ImFontGlyphRangesBuilder, 2, 0},
     {"ImFontLoader", 0, 0, NULL, 0, 0},
     {"ImFontStackData", 0, 0, NULL, 0, 0},
@@ -478,7 +493,7 @@ static const MType mtypes[] = {
     {"ImGuiFocusScopeData", 0, 0, NULL, 0, 0},
     {"ImGuiGroupData", 0, 0, NULL, 0, 0},
     {"ImGuiIDStackTool", 0, 0, NULL, 0, 0},
-    {"ImGuiIO", 2952, 3000, mf_ImGuiIO, 176, 1},
+    {"ImGuiIO", 2952, 3000, mf_ImGuiIO, 177, 1},
     {"ImGuiInputEvent", 0, 0, NULL, 0, 0},
     {"ImGuiInputEventAppFocused", 0, 0, NULL, 0, 0},
     {"ImGuiInputEventKey", 0, 0, NULL, 0, 0},
@@ -486,7 +501,7 @@ static const MType mtypes[] = {
     {"ImGuiInputEventMousePos", 0, 0, NULL, 0, 0},
     {"ImGuiInputEventMouseWheel", 0, 0, NULL, 0, 0},
     {"ImGuiInputEventText", 0, 0, NULL, 0, 0},
-    {"ImGuiInputTextCallbackData", 52, 72, mf_ImGuiInputTextCallbackData, 6, 0},
+    {"ImGuiInputTextCallbackData", 52, 72, mf_ImGuiInputTextCallbackData, 7, 0},
     {"ImGuiInputTextDeactivatedState", 0, 0, NULL, 0, 0},
     {"ImGuiInputTextState", 0, 0, NULL, 0, 0},
     {"ImGuiKeyData", 16, 16, mf_ImGuiKeyData, 2, 0},
@@ -494,7 +509,7 @@ static const MType mtypes[] = {
     {"ImGuiKeyRoutingData", 0, 0, NULL, 0, 0},
     {"ImGuiKeyRoutingTable", 0, 0, NULL, 0, 0},
     {"ImGuiLastItemData", 0, 0, NULL, 0, 0},
-    {"ImGuiListClipper", 48, 56, mf_ImGuiListClipper, 3, 0},
+    {"ImGuiListClipper", 48, 56, mf_ImGuiListClipper, 4, 0},
     {"ImGuiListClipperData", 0, 0, NULL, 0, 0},
     {"ImGuiListClipperRange", 0, 0, NULL, 0, 0},
     {"ImGuiLocEntry", 0, 0, NULL, 0, 0},
@@ -509,7 +524,7 @@ static const MType mtypes[] = {
     {"ImGuiOldColumnData", 0, 0, NULL, 0, 0},
     {"ImGuiOldColumns", 0, 0, NULL, 0, 0},
     {"ImGuiOnceUponAFrame", 4, 4, mf_ImGuiOnceUponAFrame, 1, 0},
-    {"ImGuiPayload", 56, 64, mf_ImGuiPayload, 2, 0},
+    {"ImGuiPayload", 56, 64, mf_ImGuiPayload, 3, 0},
     {"ImGuiPlatformIO", 68, 120, mf_ImGuiPlatformIO, 15, 1},
     {"ImGuiPlatformImeData", 20, 20, mf_ImGuiPlatformImeData, 2, 0},
     {"ImGuiPopupData", 0, 0, NULL, 0, 0},
@@ -523,7 +538,7 @@ static const MType mtypes[] = {
     {"ImGuiStackLevelInfo", 0, 0, NULL, 0, 0},
     {"ImGuiStorage", 12, 16, mf_ImGuiStorage, 2, 0},
     {"ImGuiStoragePair", 8, 16, mf_ImGuiStoragePair, 2, 0},
-    {"ImGuiStyle", 1316, 1316, mf_ImGuiStyle, 2, 1},
+    {"ImGuiStyle", 1316, 1316, mf_ImGuiStyle, 3, 1},
     {"ImGuiStyleMod", 0, 0, NULL, 0, 0},
     {"ImGuiStyleVarInfo", 0, 0, NULL, 0, 0},
     {"ImGuiTabBar", 0, 0, NULL, 0, 0},
@@ -539,7 +554,7 @@ static const MType mtypes[] = {
     {"ImGuiTableSortSpecs", 12, 16, mf_ImGuiTableSortSpecs, 2, 0},
     {"ImGuiTableTempData", 0, 0, NULL, 0, 0},
     {"ImGuiTextBuffer", 12, 16, mf_ImGuiTextBuffer, 2, 0},
-    {"ImGuiTextFilter", 272, 280, mf_ImGuiTextFilter, 3, 0},
+    {"ImGuiTextFilter", 272, 280, mf_ImGuiTextFilter, 4, 0},
     {"ImGuiTextIndex", 0, 0, NULL, 0, 0},
     {"ImGuiTextRange", 8, 16, mf_ImGuiTextRange, 2, 0},
     {"ImGuiTreeNodeStackData", 0, 0, NULL, 0, 0},
@@ -552,7 +567,7 @@ static const MType mtypes[] = {
     {"ImGuiWindowStackData", 0, 0, NULL, 0, 0},
     {"ImGuiWindowTempData", 0, 0, NULL, 0, 0},
     {"ImRect", 0, 0, NULL, 0, 0},
-    {"ImTextureData", 80, 88, mf_ImTextureData, 7, 0},
+    {"ImTextureData", 80, 88, mf_ImTextureData, 9, 0},
     {"ImTextureRect", 8, 8, mf_ImTextureRect, 1, 0},
     {"ImTextureRef", 16, 16, mf_ImTextureRef, 2, 0},
     {"ImVec1", 0, 0, NULL, 0, 0},
@@ -684,6 +699,21 @@ enum { MTYPES = 121 };
 #define T_ImVec2ih 118
 #define T_ImVec4 119
 #define T_stbrp_context_opaque 120
+#define GOFF_ImGuiInputTextCallbackData_Ctx 0
+#define GOFF_ImGuiInputTextCallbackData_EventFlag 4
+#define GOFF_ImGuiInputTextCallbackData_Flags 8
+#define GOFF_ImGuiInputTextCallbackData_UserData 12
+#define GOFF_ImGuiInputTextCallbackData_ID 16
+#define GOFF_ImGuiInputTextCallbackData_EventKey 20
+#define GOFF_ImGuiInputTextCallbackData_EventChar 24
+#define GOFF_ImGuiInputTextCallbackData_EventActivated 26
+#define GOFF_ImGuiInputTextCallbackData_BufDirty 27
+#define GOFF_ImGuiInputTextCallbackData_Buf 28
+#define GOFF_ImGuiInputTextCallbackData_BufTextLen 32
+#define GOFF_ImGuiInputTextCallbackData_BufSize 36
+#define GOFF_ImGuiInputTextCallbackData_CursorPos 40
+#define GOFF_ImGuiInputTextCallbackData_SelectionStart 44
+#define GOFF_ImGuiInputTextCallbackData_SelectionEnd 48
 _Static_assert(sizeof(ImColor) == 16, "ImColor: host layout");
 _Static_assert(offsetof(ImColor, Value) == 0, "ImColor.Value");
 _Static_assert(sizeof(ImDrawChannel) == 32, "ImDrawChannel: host layout");
@@ -1193,6 +1223,7 @@ HLE_FUNC("ImBitVector_ClearBit", ig_ImBitVector_ClearBit) {
     if (!a0) { ig_null_self(c, "ImBitVector_ClearBit", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 0);
+    if (!(ha0 && (int32_t)a1 >= 0 && (int64_t)(int32_t)a1 < (int64_t)((ImBitVector *)ha0)->Storage.Size * 32)) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImBitVector_ClearBit", 0); return; }
     ImBitVector_ClearBit(ha0, a1);
     m_after(a0);
     IG_LEAVE(c);
@@ -1215,6 +1246,7 @@ HLE_FUNC("ImBitVector_SetBit", ig_ImBitVector_SetBit) {
     if (!a0) { ig_null_self(c, "ImBitVector_SetBit", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 0);
+    if (!(ha0 && (int32_t)a1 >= 0 && (int64_t)(int32_t)a1 < (int64_t)((ImBitVector *)ha0)->Storage.Size * 32)) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImBitVector_SetBit", 0); return; }
     ImBitVector_SetBit(ha0, a1);
     m_after(a0);
     IG_LEAVE(c);
@@ -1226,6 +1258,7 @@ HLE_FUNC("ImBitVector_TestBit", ig_ImBitVector_TestBit) {
     if (!a0) { ig_null_self(c, "ImBitVector_TestBit", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 0);
+    if (!(ha0 && (int32_t)a1 >= 0 && (int64_t)(int32_t)a1 < (int64_t)((ImBitVector *)ha0)->Storage.Size * 32)) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImBitVector_TestBit", 0); return; }
     __auto_type r_ = ImBitVector_TestBit(ha0, a1);
     m_after(a0);
     IG_LEAVE(c);
@@ -1494,6 +1527,7 @@ HLE_FUNC("ImDrawListSplitter_SetCurrentChannel", ig_ImDrawListSplitter_SetCurren
     IG_ENTER(c);
     void *ha0 = m_in(a0, 9);
     void *ha1 = m_in(a1, 7);
+    if (!(ha0 && (int32_t)a2 >= 0 && (int32_t)a2 < ((ImDrawListSplitter *)ha0)->_Count)) { m_after(a0); m_after(a1); IG_LEAVE(c); ig_bad_arg(c, "ImDrawListSplitter_SetCurrentChannel", 0); return; }
     ImDrawListSplitter_SetCurrentChannel(ha0, ha1, a2);
     m_after(a0);
     m_after(a1);
@@ -1505,6 +1539,7 @@ HLE_FUNC("ImDrawListSplitter_Split", ig_ImDrawListSplitter_Split) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     if (!a0) { ig_null_self(c, "ImDrawListSplitter_Split", 0); return; }
+    if (!((a2 >= 1 && a2 <= 4096))) { ig_bad_arg(c, "ImDrawListSplitter_Split", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 9);
     void *ha1 = m_in(a1, 7);
@@ -1867,6 +1902,7 @@ HLE_FUNC("ImDrawList_ChannelsSetCurrent", ig_ImDrawList_ChannelsSetCurrent) {
     if (!a0) { ig_null_self(c, "ImDrawList_ChannelsSetCurrent", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ha0 && (int32_t)a1 >= 0 && (int32_t)a1 < ((ImDrawList *)ha0)->_Splitter._Count)) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_ChannelsSetCurrent", 0); return; }
     ImDrawList_ChannelsSetCurrent(ha0, a1);
     m_after(a0);
     IG_LEAVE(c);
@@ -1876,6 +1912,7 @@ HLE_FUNC("ImDrawList_ChannelsSplit", ig_ImDrawList_ChannelsSplit) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     if (!a0) { ig_null_self(c, "ImDrawList_ChannelsSplit", 0); return; }
+    if (!((a1 >= 1 && a1 <= 4096))) { ig_bad_arg(c, "ImDrawList_ChannelsSplit", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
     ImDrawList_ChannelsSplit(ha0, a1);
@@ -2096,6 +2133,7 @@ HLE_FUNC("ImDrawList_PrimQuadUV", ig_ImDrawList_PrimQuadUV) {
     if (!a0) { ig_null_self(c, "ImDrawList_PrimQuadUV", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ig_prim_room(ha0, 4, 6))) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_PrimQuadUV", 0); return; }
     ImDrawList_PrimQuadUV(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, (ImVec2_c){ig_f(c->r[3]), ig_f(STK(0))}, (ImVec2_c){ig_f(STK(1)), ig_f(STK(2))}, (ImVec2_c){ig_f(STK(3)), ig_f(STK(4))}, (ImVec2_c){ig_f(STK(5)), ig_f(STK(6))}, (ImVec2_c){ig_f(STK(7)), ig_f(STK(8))}, (ImVec2_c){ig_f(STK(9)), ig_f(STK(10))}, (ImVec2_c){ig_f(STK(11)), ig_f(STK(12))}, a9);
     m_after(a0);
     IG_LEAVE(c);
@@ -2107,6 +2145,7 @@ HLE_FUNC("ImDrawList_PrimRect", ig_ImDrawList_PrimRect) {
     if (!a0) { ig_null_self(c, "ImDrawList_PrimRect", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ig_prim_room(ha0, 4, 6))) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_PrimRect", 0); return; }
     ImDrawList_PrimRect(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, (ImVec2_c){ig_f(c->r[3]), ig_f(STK(0))}, a3);
     m_after(a0);
     IG_LEAVE(c);
@@ -2118,6 +2157,7 @@ HLE_FUNC("ImDrawList_PrimRectUV", ig_ImDrawList_PrimRectUV) {
     if (!a0) { ig_null_self(c, "ImDrawList_PrimRectUV", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ig_prim_room(ha0, 4, 6))) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_PrimRectUV", 0); return; }
     ImDrawList_PrimRectUV(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, (ImVec2_c){ig_f(c->r[3]), ig_f(STK(0))}, (ImVec2_c){ig_f(STK(1)), ig_f(STK(2))}, (ImVec2_c){ig_f(STK(3)), ig_f(STK(4))}, a5);
     m_after(a0);
     IG_LEAVE(c);
@@ -2128,6 +2168,7 @@ HLE_FUNC("ImDrawList_PrimReserve", ig_ImDrawList_PrimReserve) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     if (!a0) { ig_null_self(c, "ImDrawList_PrimReserve", 0); return; }
+    if (!((a1 <= (1u << 24) && a2 <= (1u << 24)))) { ig_bad_arg(c, "ImDrawList_PrimReserve", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
     ImDrawList_PrimReserve(ha0, a1, a2);
@@ -2142,6 +2183,7 @@ HLE_FUNC("ImDrawList_PrimUnreserve", ig_ImDrawList_PrimUnreserve) {
     if (!a0) { ig_null_self(c, "ImDrawList_PrimUnreserve", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ig_unreserve_ok(ha0, (int32_t)a1, (int32_t)a2))) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_PrimUnreserve", 0); return; }
     ImDrawList_PrimUnreserve(ha0, a1, a2);
     m_after(a0);
     IG_LEAVE(c);
@@ -2153,6 +2195,7 @@ HLE_FUNC("ImDrawList_PrimVtx", ig_ImDrawList_PrimVtx) {
     if (!a0) { ig_null_self(c, "ImDrawList_PrimVtx", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ig_prim_room(ha0, 1, 1))) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_PrimVtx", 0); return; }
     ImDrawList_PrimVtx(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, (ImVec2_c){ig_f(c->r[3]), ig_f(STK(0))}, a3);
     m_after(a0);
     IG_LEAVE(c);
@@ -2164,6 +2207,7 @@ HLE_FUNC("ImDrawList_PrimWriteIdx", ig_ImDrawList_PrimWriteIdx) {
     if (!a0) { ig_null_self(c, "ImDrawList_PrimWriteIdx", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ig_prim_room(ha0, 0, 1))) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_PrimWriteIdx", 0); return; }
     ImDrawList_PrimWriteIdx(ha0, a1);
     m_after(a0);
     IG_LEAVE(c);
@@ -2175,6 +2219,7 @@ HLE_FUNC("ImDrawList_PrimWriteVtx", ig_ImDrawList_PrimWriteVtx) {
     if (!a0) { ig_null_self(c, "ImDrawList_PrimWriteVtx", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
+    if (!(ig_prim_room(ha0, 1, 0))) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImDrawList_PrimWriteVtx", 0); return; }
     ImDrawList_PrimWriteVtx(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, (ImVec2_c){ig_f(c->r[3]), ig_f(STK(0))}, a3);
     m_after(a0);
     IG_LEAVE(c);
@@ -2211,143 +2256,6 @@ HLE_FUNC("ImDrawList_PushTexture", ig_ImDrawList_PushTexture) {
     { void *p_ = m_in(a1[0], 112); memcpy((char *)&ha1 + 0, &p_, sizeof p_); }
     memcpy((char *)&ha1 + 8, (char *)a1 + 8, 8);
     ImDrawList_PushTexture(ha0, ha1);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__CalcCircleAutoSegmentCount", ig_ImDrawList__CalcCircleAutoSegmentCount) {
-    uint32_t a0 = c->r[0];
-    float a1 = ig_f(c->r[1]);
-    if (!a0) { ig_null_self(c, "ImDrawList__CalcCircleAutoSegmentCount", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    __auto_type r_ = ImDrawList__CalcCircleAutoSegmentCount(ha0, a1);
-    m_after(a0);
-    IG_LEAVE(c);
-    c->r[0] = (uint32_t)r_;
-}
-
-HLE_FUNC("ImDrawList__ClearFreeMemory", ig_ImDrawList__ClearFreeMemory) {
-    uint32_t a0 = c->r[0];
-    if (!a0) { ig_null_self(c, "ImDrawList__ClearFreeMemory", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__ClearFreeMemory(ha0);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__OnChangedClipRect", ig_ImDrawList__OnChangedClipRect) {
-    uint32_t a0 = c->r[0];
-    if (!a0) { ig_null_self(c, "ImDrawList__OnChangedClipRect", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__OnChangedClipRect(ha0);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__OnChangedTexture", ig_ImDrawList__OnChangedTexture) {
-    uint32_t a0 = c->r[0];
-    if (!a0) { ig_null_self(c, "ImDrawList__OnChangedTexture", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__OnChangedTexture(ha0);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__OnChangedVtxOffset", ig_ImDrawList__OnChangedVtxOffset) {
-    uint32_t a0 = c->r[0];
-    if (!a0) { ig_null_self(c, "ImDrawList__OnChangedVtxOffset", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__OnChangedVtxOffset(ha0);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__PathArcToFastEx", ig_ImDrawList__PathArcToFastEx) {
-    uint32_t a0 = c->r[0];
-    float a2 = ig_f(c->r[3]);
-    uint32_t a3 = STK(0);
-    uint32_t a4 = STK(1);
-    uint32_t a5 = STK(2);
-    if (!a0) { ig_null_self(c, "ImDrawList__PathArcToFastEx", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__PathArcToFastEx(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, a2, a3, a4, a5);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__PathArcToN", ig_ImDrawList__PathArcToN) {
-    uint32_t a0 = c->r[0];
-    float a2 = ig_f(c->r[3]);
-    float a3 = ig_f(STK(0));
-    float a4 = ig_f(STK(1));
-    uint32_t a5 = STK(2);
-    if (!a0) { ig_null_self(c, "ImDrawList__PathArcToN", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__PathArcToN(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, a2, a3, a4, a5);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__PopUnusedDrawCmd", ig_ImDrawList__PopUnusedDrawCmd) {
-    uint32_t a0 = c->r[0];
-    if (!a0) { ig_null_self(c, "ImDrawList__PopUnusedDrawCmd", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__PopUnusedDrawCmd(ha0);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__ResetForNewFrame", ig_ImDrawList__ResetForNewFrame) {
-    uint32_t a0 = c->r[0];
-    if (!a0) { ig_null_self(c, "ImDrawList__ResetForNewFrame", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__ResetForNewFrame(ha0);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__SetDrawListSharedData", ig_ImDrawList__SetDrawListSharedData) {
-    uint32_t a0 = c->r[0];
-    uint32_t a1 = c->r[1];
-    if (!a0) { ig_null_self(c, "ImDrawList__SetDrawListSharedData", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    void *ha1 = m_in(a1, 8);
-    ImDrawList__SetDrawListSharedData(ha0, ha1);
-    m_after(a0);
-    m_after(a1);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__SetTexture", ig_ImDrawList__SetTexture) {
-    uint32_t a0 = c->r[0];
-    uint32_t a1[4] = {c->r[2], c->r[3], STK(0), STK(1)};
-    if (!a0) { ig_null_self(c, "ImDrawList__SetTexture", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImTextureRef_c ha1; memset(&ha1, 0, sizeof ha1);
-    { void *p_ = m_in(a1[0], 112); memcpy((char *)&ha1 + 0, &p_, sizeof p_); }
-    memcpy((char *)&ha1 + 8, (char *)a1 + 8, 8);
-    ImDrawList__SetTexture(ha0, ha1);
-    m_after(a0);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("ImDrawList__TryMergeDrawCmds", ig_ImDrawList__TryMergeDrawCmds) {
-    uint32_t a0 = c->r[0];
-    if (!a0) { ig_null_self(c, "ImDrawList__TryMergeDrawCmds", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 7);
-    ImDrawList__TryMergeDrawCmds(ha0);
     m_after(a0);
     IG_LEAVE(c);
 }
@@ -2468,23 +2376,6 @@ HLE_FUNC("ImFontAtlas_AddFontDefaultVector", ig_ImFontAtlas_AddFontDefaultVector
     c->r[0] = m_out(r_, 11);
 }
 
-HLE_FUNC("ImFontAtlas_AddFontFromFileTTF", ig_ImFontAtlas_AddFontFromFileTTF) {
-    uint32_t a0 = c->r[0];
-    uint32_t a1 = c->r[1];
-    float a2 = ig_f(c->r[2]);
-    uint32_t a3 = c->r[3];
-    uint32_t a4 = STK(0);
-    if (!a0) { ig_null_self(c, "ImFontAtlas_AddFontFromFileTTF", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 12);
-    void *ha3 = m_in(a3, 18);
-    __auto_type r_ = ImFontAtlas_AddFontFromFileTTF(ha0, ig_path(a1), a2, ha3, GP(a4));
-    m_after(a0);
-    m_after(a3);
-    IG_LEAVE(c);
-    c->r[0] = m_out(r_, 11);
-}
-
 HLE_FUNC("ImFontAtlas_AddFontFromMemoryCompressedBase85TTF", ig_ImFontAtlas_AddFontFromMemoryCompressedBase85TTF) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
@@ -2514,24 +2405,6 @@ HLE_FUNC("ImFontAtlas_AddFontFromMemoryCompressedTTF", ig_ImFontAtlas_AddFontFro
     void *ha0 = m_in(a0, 12);
     void *ha4 = m_in(a4, 18);
     __auto_type r_ = ImFontAtlas_AddFontFromMemoryCompressedTTF(ha0, GP(a1), a2, a3, ha4, GP(a5));
-    m_after(a0);
-    m_after(a4);
-    IG_LEAVE(c);
-    c->r[0] = m_out(r_, 11);
-}
-
-HLE_FUNC("ImFontAtlas_AddFontFromMemoryTTF", ig_ImFontAtlas_AddFontFromMemoryTTF) {
-    uint32_t a0 = c->r[0];
-    uint32_t a1 = c->r[1];
-    uint32_t a2 = c->r[2];
-    float a3 = ig_f(c->r[3]);
-    uint32_t a4 = STK(0);
-    uint32_t a5 = STK(1);
-    if (!a0) { ig_null_self(c, "ImFontAtlas_AddFontFromMemoryTTF", 0); return; }
-    IG_ENTER(c);
-    void *ha0 = m_in(a0, 12);
-    void *ha4 = m_in(a4, 18);
-    __auto_type r_ = ImFontAtlas_AddFontFromMemoryTTF(ha0, GP(a1), a2, a3, ha4, GP(a5));
     m_after(a0);
     m_after(a4);
     IG_LEAVE(c);
@@ -3208,6 +3081,7 @@ HLE_FUNC("ImGuiIO_AddKeyAnalogEvent", ig_ImGuiIO_AddKeyAnalogEvent) {
     uint32_t a2 = c->r[2];
     float a3 = ig_f(c->r[3]);
     if (!a0) { ig_null_self(c, "ImGuiIO_AddKeyAnalogEvent", 0); return; }
+    if (!((ig_key_ok(a1)))) { ig_bad_arg(c, "ImGuiIO_AddKeyAnalogEvent", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 38);
     ImGuiIO_AddKeyAnalogEvent(ha0, a1, (a2 != 0), a3);
@@ -3220,6 +3094,7 @@ HLE_FUNC("ImGuiIO_AddKeyEvent", ig_ImGuiIO_AddKeyEvent) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     if (!a0) { ig_null_self(c, "ImGuiIO_AddKeyEvent", 0); return; }
+    if (!((ig_key_ok(a1)))) { ig_bad_arg(c, "ImGuiIO_AddKeyEvent", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 38);
     ImGuiIO_AddKeyEvent(ha0, a1, (a2 != 0));
@@ -3255,6 +3130,7 @@ HLE_FUNC("ImGuiIO_AddMouseSourceEvent", ig_ImGuiIO_AddMouseSourceEvent) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     if (!a0) { ig_null_self(c, "ImGuiIO_AddMouseSourceEvent", 0); return; }
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiMouseSource_COUNT))) { ig_bad_arg(c, "ImGuiIO_AddMouseSourceEvent", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 38);
     ImGuiIO_AddMouseSourceEvent(ha0, a1);
@@ -3329,6 +3205,7 @@ HLE_FUNC("ImGuiIO_SetKeyEventNativeData", ig_ImGuiIO_SetKeyEventNativeData) {
     uint32_t a3 = c->r[3];
     uint32_t a4 = STK(0);
     if (!a0) { ig_null_self(c, "ImGuiIO_SetKeyEventNativeData", 0); return; }
+    if (!((ig_key_ok(a1)))) { ig_bad_arg(c, "ImGuiIO_SetKeyEventNativeData", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 38);
     ImGuiIO_SetKeyEventNativeData(ha0, a1, a2, a3, a4);
@@ -3380,6 +3257,7 @@ HLE_FUNC("ImGuiInputTextCallbackData_DeleteChars", ig_ImGuiInputTextCallbackData
     if (!a0) { ig_null_self(c, "ImGuiInputTextCallbackData_DeleteChars", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 46);
+    if (!(ha0 && (int32_t)a1 >= 0 && (int32_t)a2 >= 0 && (int64_t)(int32_t)a1 + (int32_t)a2 <= ((ImGuiInputTextCallbackData *)ha0)->BufTextLen)) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImGuiInputTextCallbackData_DeleteChars", 0); return; }
     ImGuiInputTextCallbackData_DeleteChars(ha0, a1, a2);
     m_after(a0);
     IG_LEAVE(c);
@@ -3411,6 +3289,7 @@ HLE_FUNC("ImGuiInputTextCallbackData_InsertChars", ig_ImGuiInputTextCallbackData
     if (!a0) { ig_null_self(c, "ImGuiInputTextCallbackData_InsertChars", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 46);
+    if (!(ha0 && (int32_t)a1 >= 0 && (int32_t)a1 <= ((ImGuiInputTextCallbackData *)ha0)->BufTextLen)) { m_after(a0); IG_LEAVE(c); ig_bad_arg(c, "ImGuiInputTextCallbackData_InsertChars", 0); return; }
     ImGuiInputTextCallbackData_InsertChars(ha0, a1, GP(a2), GP(a3));
     m_after(a0);
     IG_LEAVE(c);
@@ -4659,6 +4538,7 @@ HLE_FUNC("ImGuiStorage_SetVoidPtr", ig_ImGuiStorage_SetVoidPtr) {
 HLE_FUNC("ImGuiStyleMod_ImGuiStyleMod_Int", ig_ImGuiStyleMod_ImGuiStyleMod_Int) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "ImGuiStyleMod_ImGuiStyleMod_Int", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = ImGuiStyleMod_ImGuiStyleMod_Int(a0, a1);
     IG_LEAVE(c);
@@ -4668,6 +4548,7 @@ HLE_FUNC("ImGuiStyleMod_ImGuiStyleMod_Int", ig_ImGuiStyleMod_ImGuiStyleMod_Int) 
 HLE_FUNC("ImGuiStyleMod_ImGuiStyleMod_Float", ig_ImGuiStyleMod_ImGuiStyleMod_Float) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "ImGuiStyleMod_ImGuiStyleMod_Float", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = ImGuiStyleMod_ImGuiStyleMod_Float(a0, a1);
     IG_LEAVE(c);
@@ -4676,6 +4557,7 @@ HLE_FUNC("ImGuiStyleMod_ImGuiStyleMod_Float", ig_ImGuiStyleMod_ImGuiStyleMod_Flo
 
 HLE_FUNC("ImGuiStyleMod_ImGuiStyleMod_Vec2", ig_ImGuiStyleMod_ImGuiStyleMod_Vec2) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "ImGuiStyleMod_ImGuiStyleMod_Vec2", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = ImGuiStyleMod_ImGuiStyleMod_Vec2(a0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])});
     IG_LEAVE(c);
@@ -5136,6 +5018,7 @@ HLE_FUNC("ImGuiTextIndex_append", ig_ImGuiTextIndex_append) {
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
     if (!a0) { ig_null_self(c, "ImGuiTextIndex_append", 0); return; }
+    if (!((ig_span(a1, a3)))) { ig_bad_arg(c, "ImGuiTextIndex_append", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 100);
     ImGuiTextIndex_append(ha0, GP(a1), a2, a3);
@@ -6191,6 +6074,7 @@ HLE_FUNC("igAlignTextToFramePadding", ig_igAlignTextToFramePadding) {
 HLE_FUNC("igArrowButton", ig_igArrowButton) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a1 >= ImGuiDir_None && (int32_t)a1 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igArrowButton", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igArrowButton(GP(a0), a1);
     IG_LEAVE(c);
@@ -6201,6 +6085,7 @@ HLE_FUNC("igArrowButtonEx", ig_igArrowButtonEx) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a3 = STK(0);
+    if (!(((int32_t)a1 >= ImGuiDir_None && (int32_t)a1 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igArrowButtonEx", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igArrowButtonEx(GP(a0), a1, (ImVec2_c){ig_f(c->r[2]), ig_f(c->r[3])}, a3);
     IG_LEAVE(c);
@@ -6562,6 +6447,7 @@ HLE_FUNC("igBeginViewportSideBar", ig_igBeginViewportSideBar) {
     uint32_t a2 = c->r[2];
     float a3 = ig_f(c->r[3]);
     uint32_t a4 = STK(0);
+    if (!(((int32_t)a2 >= ImGuiDir_None && (int32_t)a2 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igBeginViewportSideBar", 0); return; }
     IG_ENTER(c);
     void *ha1 = m_in(a1, 105);
     __auto_type r_ = igBeginViewportSideBar(GP(a0), ha1, a2, a3, a4);
@@ -7055,6 +6941,7 @@ HLE_FUNC("igCombo_FnStrPtr", ig_igCombo_FnStrPtr) {
 
 HLE_FUNC("igConvertSingleModFlagToKey", ig_igConvertSingleModFlagToKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igConvertSingleModFlagToKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igConvertSingleModFlagToKey(a0);
     IG_LEAVE(c);
@@ -7075,8 +6962,9 @@ HLE_FUNC("igDataTypeApplyFromText", ig_igDataTypeApplyFromText) {
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
     uint32_t a4 = STK(0);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDataTypeApplyFromText", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igDataTypeApplyFromText(GP(a0), a1, GP(a2), GP(a3), GP(a4));
+    __auto_type r_ = igDataTypeApplyFromText(GP(a0), a1, GP(a2), ig_numfmt(a3, ig_dtkind(a1)), GP(a4));
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7087,6 +6975,7 @@ HLE_FUNC("igDataTypeApplyOp", ig_igDataTypeApplyOp) {
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
     uint32_t a4 = STK(0);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDataTypeApplyOp", 0); return; }
     IG_ENTER(c);
     igDataTypeApplyOp(a0, a1, GP(a2), GP(a3), GP(a4));
     IG_LEAVE(c);
@@ -7097,6 +6986,7 @@ HLE_FUNC("igDataTypeClamp", ig_igDataTypeClamp) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDataTypeClamp", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igDataTypeClamp(a0, GP(a1), GP(a2), GP(a3));
     IG_LEAVE(c);
@@ -7107,6 +6997,7 @@ HLE_FUNC("igDataTypeCompare", ig_igDataTypeCompare) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDataTypeCompare", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igDataTypeCompare(a0, GP(a1), GP(a2));
     IG_LEAVE(c);
@@ -7119,14 +7010,16 @@ HLE_FUNC("igDataTypeFormatString", ig_igDataTypeFormatString) {
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
     uint32_t a4 = STK(0);
+    if (!(((int32_t)a2 >= 0 && (int32_t)a2 < ImGuiDataType_COUNT) && (ig_span(a0, a1)))) { ig_bad_arg(c, "igDataTypeFormatString", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igDataTypeFormatString(GP(a0), a1, a2, GP(a3), GP(a4));
+    __auto_type r_ = igDataTypeFormatString(GP(a0), a1, a2, GP(a3), ig_numfmt(a4, ig_dtkind(a2)));
     IG_LEAVE(c);
     c->r[0] = (uint32_t)r_;
 }
 
 HLE_FUNC("igDataTypeGetInfo", ig_igDataTypeGetInfo) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDataTypeGetInfo", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igDataTypeGetInfo(a0);
     IG_LEAVE(c);
@@ -7136,6 +7029,7 @@ HLE_FUNC("igDataTypeGetInfo", ig_igDataTypeGetInfo) {
 HLE_FUNC("igDataTypeIsZero", ig_igDataTypeIsZero) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDataTypeIsZero", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igDataTypeIsZero(a0, GP(a1));
     IG_LEAVE(c);
@@ -7214,6 +7108,7 @@ HLE_FUNC("igDebugDrawLineExtents", ig_igDebugDrawLineExtents) {
 
 HLE_FUNC("igDebugFlashStyleColor", ig_igDebugFlashStyleColor) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiCol_COUNT))) { ig_bad_arg(c, "igDebugFlashStyleColor", 0); return; }
     IG_ENTER(c);
     igDebugFlashStyleColor(a0);
     IG_LEAVE(c);
@@ -7224,6 +7119,7 @@ HLE_FUNC("igDebugHookIdInfo", ig_igDebugHookIdInfo) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDebugHookIdInfo", 0); return; }
     IG_ENTER(c);
     igDebugHookIdInfo(a0, a1, GP(a2), GP(a3));
     IG_LEAVE(c);
@@ -7517,8 +7413,9 @@ HLE_FUNC("igDragBehavior", ig_igDragBehavior) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     uint32_t a7 = STK(3);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDragBehavior", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igDragBehavior(a0, a1, GP(a2), a3, GP(a4), GP(a5), GP(a6), a7);
+    __auto_type r_ = igDragBehavior(a0, a1, GP(a2), a3, GP(a4), GP(a5), ig_numfmt(a6, ig_dtkind(a1)), a7);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7532,7 +7429,7 @@ HLE_FUNC("igDragFloat", ig_igDragFloat) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragFloat(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragFloat(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'f'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7546,7 +7443,7 @@ HLE_FUNC("igDragFloat2", ig_igDragFloat2) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragFloat2(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragFloat2(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'f'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7560,7 +7457,7 @@ HLE_FUNC("igDragFloat3", ig_igDragFloat3) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragFloat3(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragFloat3(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'f'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7574,7 +7471,7 @@ HLE_FUNC("igDragFloat4", ig_igDragFloat4) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragFloat4(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragFloat4(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'f'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7590,7 +7487,7 @@ HLE_FUNC("igDragFloatRange2", ig_igDragFloatRange2) {
     uint32_t a7 = STK(3);
     uint32_t a8 = STK(4);
     IG_ENTER(c);
-    __auto_type r_ = igDragFloatRange2(GP(a0), GP(a1), GP(a2), a3, a4, a5, GP(a6), GP(a7), a8);
+    __auto_type r_ = igDragFloatRange2(GP(a0), GP(a1), GP(a2), a3, a4, a5, ig_numfmt(a6, 'f'), ig_numfmt(a7, 'f'), a8);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7604,7 +7501,7 @@ HLE_FUNC("igDragInt", ig_igDragInt) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragInt(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragInt(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'i'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7618,7 +7515,7 @@ HLE_FUNC("igDragInt2", ig_igDragInt2) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragInt2(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragInt2(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'i'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7632,7 +7529,7 @@ HLE_FUNC("igDragInt3", ig_igDragInt3) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragInt3(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragInt3(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'i'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7646,7 +7543,7 @@ HLE_FUNC("igDragInt4", ig_igDragInt4) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     IG_ENTER(c);
-    __auto_type r_ = igDragInt4(GP(a0), GP(a1), a2, a3, a4, GP(a5), a6);
+    __auto_type r_ = igDragInt4(GP(a0), GP(a1), a2, a3, a4, ig_numfmt(a5, 'i'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7662,7 +7559,7 @@ HLE_FUNC("igDragIntRange2", ig_igDragIntRange2) {
     uint32_t a7 = STK(3);
     uint32_t a8 = STK(4);
     IG_ENTER(c);
-    __auto_type r_ = igDragIntRange2(GP(a0), GP(a1), GP(a2), a3, a4, a5, GP(a6), GP(a7), a8);
+    __auto_type r_ = igDragIntRange2(GP(a0), GP(a1), GP(a2), a3, a4, a5, ig_numfmt(a6, 'i'), ig_numfmt(a7, 'i'), a8);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7676,8 +7573,9 @@ HLE_FUNC("igDragScalar", ig_igDragScalar) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     uint32_t a7 = STK(3);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDragScalar", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igDragScalar(GP(a0), a1, GP(a2), a3, GP(a4), GP(a5), GP(a6), a7);
+    __auto_type r_ = igDragScalar(GP(a0), a1, GP(a2), a3, GP(a4), GP(a5), ig_numfmt(a6, ig_dtkind(a1)), a7);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7692,8 +7590,9 @@ HLE_FUNC("igDragScalarN", ig_igDragScalarN) {
     uint32_t a6 = STK(2);
     uint32_t a7 = STK(3);
     uint32_t a8 = STK(4);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igDragScalarN", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igDragScalarN(GP(a0), a1, GP(a2), a3, a4, GP(a5), GP(a6), GP(a7), a8);
+    __auto_type r_ = igDragScalarN(GP(a0), a1, GP(a2), a3, a4, GP(a5), GP(a6), ig_numfmt(a7, ig_dtkind(a1)), a8);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -7890,6 +7789,7 @@ HLE_FUNC("igExtendHitBoxWhenNearViewportEdge", ig_igExtendHitBoxWhenNearViewport
     uint32_t a1 = c->r[1];
     float a2 = ig_f(c->r[2]);
     uint32_t a3 = c->r[3];
+    if (!(((int32_t)a3 >= 0 && (int32_t)a3 < 2))) { ig_bad_arg(c, "igExtendHitBoxWhenNearViewportEdge", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 107);
     void *ha1 = m_in(a1, 111);
@@ -8130,6 +8030,7 @@ HLE_FUNC("igGetClipboardText", ig_igGetClipboardText) {
 HLE_FUNC("igGetColorU32_Col", ig_igGetColorU32_Col) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiCol_COUNT))) { ig_bad_arg(c, "igGetColorU32_Col", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetColorU32_Col(a0, a1);
     IG_LEAVE(c);
@@ -8561,6 +8462,7 @@ HLE_FUNC("igGetKeyChordName", ig_igGetKeyChordName) {
 HLE_FUNC("igGetKeyData_ContextPtr", ig_igGetKeyData_ContextPtr) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_key_ok(a1)))) { ig_bad_arg(c, "igGetKeyData_ContextPtr", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 26);
     __auto_type r_ = igGetKeyData_ContextPtr(ha0, a1);
@@ -8571,6 +8473,7 @@ HLE_FUNC("igGetKeyData_ContextPtr", ig_igGetKeyData_ContextPtr) {
 
 HLE_FUNC("igGetKeyData_Key", ig_igGetKeyData_Key) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igGetKeyData_Key", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetKeyData_Key(a0);
     IG_LEAVE(c);
@@ -8583,6 +8486,7 @@ HLE_FUNC("igGetKeyMagnitude2d", ig_igGetKeyMagnitude2d) {
     uint32_t a2 = c->r[3];
     uint32_t a3 = STK(0);
     uint32_t ret_ = c->r[0];
+    if (!((ig_key_ok(a0)) && (ig_key_ok(a1)) && (ig_key_ok(a2)) && (ig_key_ok(a3)))) { ig_bad_arg(c, "igGetKeyMagnitude2d", 8); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetKeyMagnitude2d(a0, a1, a2, a3);
     IG_LEAVE(c);
@@ -8592,6 +8496,7 @@ HLE_FUNC("igGetKeyMagnitude2d", ig_igGetKeyMagnitude2d) {
 
 HLE_FUNC("igGetKeyName", ig_igGetKeyName) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igGetKeyName", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetKeyName(a0);
     IG_LEAVE(c);
@@ -8600,6 +8505,7 @@ HLE_FUNC("igGetKeyName", ig_igGetKeyName) {
 
 HLE_FUNC("igGetKeyOwner", ig_igGetKeyOwner) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igGetKeyOwner", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetKeyOwner(a0);
     IG_LEAVE(c);
@@ -8609,6 +8515,7 @@ HLE_FUNC("igGetKeyOwner", ig_igGetKeyOwner) {
 HLE_FUNC("igGetKeyOwnerData", ig_igGetKeyOwnerData) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_key_ok(a1)))) { ig_bad_arg(c, "igGetKeyOwnerData", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 26);
     __auto_type r_ = igGetKeyOwnerData(ha0, a1);
@@ -8621,6 +8528,7 @@ HLE_FUNC("igGetKeyPressedAmount", ig_igGetKeyPressedAmount) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
     float a2 = ig_f(c->r[2]);
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igGetKeyPressedAmount", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetKeyPressedAmount(a0, a1, a2);
     IG_LEAVE(c);
@@ -8644,6 +8552,7 @@ HLE_FUNC("igGetMouseButtonFromPopupFlags", ig_igGetMouseButtonFromPopupFlags) {
 
 HLE_FUNC("igGetMouseClickedCount", ig_igGetMouseClickedCount) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igGetMouseClickedCount", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetMouseClickedCount(a0);
     IG_LEAVE(c);
@@ -8661,6 +8570,7 @@ HLE_FUNC("igGetMouseDragDelta", ig_igGetMouseDragDelta) {
     uint32_t a0 = c->r[1];
     float a1 = ig_f(c->r[2]);
     uint32_t ret_ = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igGetMouseDragDelta", 8); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetMouseDragDelta(a0, a1);
     IG_LEAVE(c);
@@ -8696,6 +8606,7 @@ HLE_FUNC("igGetMultiSelectState", ig_igGetMultiSelectState) {
 
 HLE_FUNC("igGetNavTweakPressedAmount", ig_igGetNavTweakPressedAmount) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < 2))) { ig_bad_arg(c, "igGetNavTweakPressedAmount", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetNavTweakPressedAmount(a0);
     IG_LEAVE(c);
@@ -8798,6 +8709,7 @@ HLE_FUNC("igGetStyle", ig_igGetStyle) {
 
 HLE_FUNC("igGetStyleColorName", ig_igGetStyleColorName) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiCol_COUNT))) { ig_bad_arg(c, "igGetStyleColorName", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetStyleColorName(a0);
     IG_LEAVE(c);
@@ -8806,6 +8718,7 @@ HLE_FUNC("igGetStyleColorName", ig_igGetStyleColorName) {
 
 HLE_FUNC("igGetStyleColorVec4", ig_igGetStyleColorVec4) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiCol_COUNT))) { ig_bad_arg(c, "igGetStyleColorVec4", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetStyleColorVec4(a0);
     IG_LEAVE(c);
@@ -8814,6 +8727,7 @@ HLE_FUNC("igGetStyleColorVec4", ig_igGetStyleColorVec4) {
 
 HLE_FUNC("igGetStyleVarInfo", ig_igGetStyleVarInfo) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "igGetStyleVarInfo", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igGetStyleVarInfo(a0);
     IG_LEAVE(c);
@@ -8912,6 +8826,7 @@ HLE_FUNC("igGetWindowPos", ig_igGetWindowPos) {
 HLE_FUNC("igGetWindowResizeBorderID", ig_igGetWindowResizeBorderID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a1 >= ImGuiDir_None && (int32_t)a1 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igGetWindowResizeBorderID", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 107);
     __auto_type r_ = igGetWindowResizeBorderID(ha0, a1);
@@ -8934,6 +8849,7 @@ HLE_FUNC("igGetWindowResizeCornerID", ig_igGetWindowResizeCornerID) {
 HLE_FUNC("igGetWindowScrollbarID", ig_igGetWindowScrollbarID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < 2))) { ig_bad_arg(c, "igGetWindowScrollbarID", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 107);
     __auto_type r_ = igGetWindowScrollbarID(ha0, a1);
@@ -8946,6 +8862,7 @@ HLE_FUNC("igGetWindowScrollbarRect", ig_igGetWindowScrollbarRect) {
     uint32_t a0 = c->r[1];
     uint32_t a1 = c->r[2];
     uint32_t ret_ = c->r[0];
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < 2))) { ig_bad_arg(c, "igGetWindowScrollbarRect", 16); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 107);
     __auto_type r_ = igGetWindowScrollbarRect(ha0, a1);
@@ -9054,6 +8971,7 @@ HLE_FUNC("igImBezierQuadraticCalc", ig_igImBezierQuadraticCalc) {
 HLE_FUNC("igImBitArrayClearAllBits", ig_igImBitArrayClearAllBits) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_bits_ok(a0, 0, a1)))) { ig_bad_arg(c, "igImBitArrayClearAllBits", 0); return; }
     IG_ENTER(c);
     igImBitArrayClearAllBits(GP(a0), a1);
     IG_LEAVE(c);
@@ -9062,6 +8980,7 @@ HLE_FUNC("igImBitArrayClearAllBits", ig_igImBitArrayClearAllBits) {
 HLE_FUNC("igImBitArrayClearBit", ig_igImBitArrayClearBit) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_bits_ok(a0, a1, a1 + 1)))) { ig_bad_arg(c, "igImBitArrayClearBit", 0); return; }
     IG_ENTER(c);
     igImBitArrayClearBit(GP(a0), a1);
     IG_LEAVE(c);
@@ -9078,6 +8997,7 @@ HLE_FUNC("igImBitArrayGetStorageSizeInBytes", ig_igImBitArrayGetStorageSizeInByt
 HLE_FUNC("igImBitArraySetBit", ig_igImBitArraySetBit) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_bits_ok(a0, a1, a1 + 1)))) { ig_bad_arg(c, "igImBitArraySetBit", 0); return; }
     IG_ENTER(c);
     igImBitArraySetBit(GP(a0), a1);
     IG_LEAVE(c);
@@ -9087,6 +9007,7 @@ HLE_FUNC("igImBitArraySetBitRange", ig_igImBitArraySetBitRange) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_bits_ok(a0, a1, a2)))) { ig_bad_arg(c, "igImBitArraySetBitRange", 0); return; }
     IG_ENTER(c);
     igImBitArraySetBitRange(GP(a0), a1, a2);
     IG_LEAVE(c);
@@ -9095,6 +9016,7 @@ HLE_FUNC("igImBitArraySetBitRange", ig_igImBitArraySetBitRange) {
 HLE_FUNC("igImBitArrayTestBit", ig_igImBitArrayTestBit) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_bits_ok(a0, a1, a1 + 1)))) { ig_bad_arg(c, "igImBitArrayTestBit", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igImBitArrayTestBit(GP(a0), a1);
     IG_LEAVE(c);
@@ -9585,6 +9507,7 @@ HLE_FUNC("igImFontAtlasGetMouseCursorTexData", ig_igImFontAtlasGetMouseCursorTex
     uint32_t a3 = c->r[3];
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
+    if (!(((int32_t)a1 >= ImGuiMouseCursor_None && (int32_t)a1 < ImGuiMouseCursor_COUNT))) { ig_bad_arg(c, "igImFontAtlasGetMouseCursorTexData", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 12);
     void *ha2 = m_in(a2, 116);
@@ -9895,6 +9818,7 @@ HLE_FUNC("igImFormatString", ig_igImFormatString) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_span(a0, a1)))) { ig_bad_arg(c, "igImFormatString", 0); return; }
     IG_ENTER(c);
     const char *s_ = ig_fmt(c, a2, 3, 0);
     __auto_type r_ = igImFormatString(GP(a0), (size_t)a1, "%s", s_);
@@ -9908,6 +9832,7 @@ HLE_FUNC("igImFormatStringV", ig_igImFormatStringV) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
+    if (!((ig_span(a0, a1)))) { ig_bad_arg(c, "igImFormatStringV", 0); return; }
     IG_ENTER(c);
     const char *s_ = ig_vfmt(c, a2, a3);
     __auto_type r_ = igImFormatStringV_h(GP(a0), (size_t)a1, "%s", s_);
@@ -9919,6 +9844,7 @@ HLE_FUNC("igImHashData", ig_igImHashData) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_span(a0, a1)))) { ig_bad_arg(c, "igImHashData", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igImHashData(GP(a0), (size_t)a1, a2);
     IG_LEAVE(c);
@@ -9937,6 +9863,7 @@ HLE_FUNC("igImHashStr", ig_igImHashStr) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((!a1 || ig_span(a0, a1)))) { ig_bad_arg(c, "igImHashStr", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igImHashStr(GP(a0), (size_t)a1, a2);
     IG_LEAVE(c);
@@ -10091,6 +10018,7 @@ HLE_FUNC("igImMax", ig_igImMax) {
 HLE_FUNC("igImMemdup", ig_igImMemdup) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_span(a0, a1)))) { ig_bad_arg(c, "igImMemdup", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igImMemdup(GP(a0), (size_t)a1);
     IG_LEAVE(c);
@@ -10153,6 +10081,7 @@ HLE_FUNC("igImParseFormatSanitizeForPrinting", ig_igImParseFormatSanitizeForPrin
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_span(a1, a2)))) { ig_bad_arg(c, "igImParseFormatSanitizeForPrinting", 0); return; }
     IG_ENTER(c);
     igImParseFormatSanitizeForPrinting(GP(a0), GP(a1), (size_t)a2);
     IG_LEAVE(c);
@@ -10162,6 +10091,7 @@ HLE_FUNC("igImParseFormatSanitizeForScanning", ig_igImParseFormatSanitizeForScan
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_span(a1, a2)))) { ig_bad_arg(c, "igImParseFormatSanitizeForScanning", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igImParseFormatSanitizeForScanning(GP(a0), GP(a1), (size_t)a2);
     IG_LEAVE(c);
@@ -10172,6 +10102,7 @@ HLE_FUNC("igImParseFormatTrimDecorations", ig_igImParseFormatTrimDecorations) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_span(a1, a2)))) { ig_bad_arg(c, "igImParseFormatTrimDecorations", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igImParseFormatTrimDecorations(GP(a0), GP(a1), (size_t)a2);
     IG_LEAVE(c);
@@ -10338,6 +10269,7 @@ HLE_FUNC("igImStrncpy", ig_igImStrncpy) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_span(a0, a2)))) { ig_bad_arg(c, "igImStrncpy", 0); return; }
     IG_ENTER(c);
     igImStrncpy(GP(a0), GP(a1), (size_t)a2);
     IG_LEAVE(c);
@@ -10480,6 +10412,7 @@ HLE_FUNC("igImTextStrToUtf8", ig_igImTextStrToUtf8) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
+    if (!((ig_span(a0, a1)))) { ig_bad_arg(c, "igImTextStrToUtf8", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igImTextStrToUtf8(GP(a0), a1, GP(a2), GP(a3));
     IG_LEAVE(c);
@@ -10669,7 +10602,7 @@ HLE_FUNC("igInputDouble", ig_igInputDouble) {
     uint32_t a4 = STK(2);
     uint32_t a5 = STK(3);
     IG_ENTER(c);
-    __auto_type r_ = igInputDouble(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igInputDouble(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'f'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -10682,7 +10615,7 @@ HLE_FUNC("igInputFloat", ig_igInputFloat) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igInputFloat(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igInputFloat(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'f'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -10693,7 +10626,7 @@ HLE_FUNC("igInputFloat2", ig_igInputFloat2) {
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
     IG_ENTER(c);
-    __auto_type r_ = igInputFloat2(GP(a0), GP(a1), GP(a2), a3);
+    __auto_type r_ = igInputFloat2(GP(a0), GP(a1), ig_numfmt(a2, 'f'), a3);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -10704,7 +10637,7 @@ HLE_FUNC("igInputFloat3", ig_igInputFloat3) {
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
     IG_ENTER(c);
-    __auto_type r_ = igInputFloat3(GP(a0), GP(a1), GP(a2), a3);
+    __auto_type r_ = igInputFloat3(GP(a0), GP(a1), ig_numfmt(a2, 'f'), a3);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -10715,7 +10648,7 @@ HLE_FUNC("igInputFloat4", ig_igInputFloat4) {
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
     IG_ENTER(c);
-    __auto_type r_ = igInputFloat4(GP(a0), GP(a1), GP(a2), a3);
+    __auto_type r_ = igInputFloat4(GP(a0), GP(a1), ig_numfmt(a2, 'f'), a3);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -10770,8 +10703,9 @@ HLE_FUNC("igInputScalar", ig_igInputScalar) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igInputScalar", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igInputScalar(GP(a0), a1, GP(a2), GP(a3), GP(a4), GP(a5), a6);
+    __auto_type r_ = igInputScalar(GP(a0), a1, GP(a2), GP(a3), GP(a4), ig_numfmt(a5, ig_dtkind(a1)), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -10785,8 +10719,9 @@ HLE_FUNC("igInputScalarN", ig_igInputScalarN) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     uint32_t a7 = STK(3);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igInputScalarN", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igInputScalarN(GP(a0), a1, GP(a2), a3, GP(a4), GP(a5), GP(a6), a7);
+    __auto_type r_ = igInputScalarN(GP(a0), a1, GP(a2), a3, GP(a4), GP(a5), ig_numfmt(a6, ig_dtkind(a1)), a7);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -10798,6 +10733,7 @@ HLE_FUNC("igInputText", ig_igInputText) {
     uint32_t a3 = c->r[3];
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
+    if (!((ig_span(a1, a2)))) { ig_bad_arg(c, "igInputText", 0); return; }
     IG_ENTER(c);
     uint32_t cb_prev_ = t_cb; t_cb = a4;
     __auto_type r_ = igInputText(GP(a0), GP(a1), (size_t)a2, a3, (a4 ? tr_input_text : NULL), GP(a5));
@@ -10821,6 +10757,7 @@ HLE_FUNC("igInputTextEx", ig_igInputTextEx) {
     uint32_t a5 = STK(2);
     uint32_t a6 = STK(3);
     uint32_t a7 = STK(4);
+    if (!((ig_span(a2, a3)))) { ig_bad_arg(c, "igInputTextEx", 0); return; }
     IG_ENTER(c);
     uint32_t cb_prev_ = t_cb; t_cb = a6;
     __auto_type r_ = igInputTextEx(GP(a0), GP(a1), GP(a2), a3, (ImVec2_c){ig_f(STK(0)), ig_f(STK(1))}, a5, (a6 ? tr_input_text : NULL), GP(a7));
@@ -10836,6 +10773,7 @@ HLE_FUNC("igInputTextMultiline", ig_igInputTextMultiline) {
     uint32_t a4 = STK(1);
     uint32_t a5 = STK(2);
     uint32_t a6 = STK(3);
+    if (!((ig_span(a1, a2)))) { ig_bad_arg(c, "igInputTextMultiline", 0); return; }
     IG_ENTER(c);
     uint32_t cb_prev_ = t_cb; t_cb = a5;
     __auto_type r_ = igInputTextMultiline(GP(a0), GP(a1), (size_t)a2, (ImVec2_c){ig_f(c->r[3]), ig_f(STK(0))}, a4, (a5 ? tr_input_text : NULL), GP(a6));
@@ -10852,6 +10790,7 @@ HLE_FUNC("igInputTextWithHint", ig_igInputTextWithHint) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
+    if (!((ig_span(a2, a3)))) { ig_bad_arg(c, "igInputTextWithHint", 0); return; }
     IG_ENTER(c);
     uint32_t cb_prev_ = t_cb; t_cb = a5;
     __auto_type r_ = igInputTextWithHint(GP(a0), GP(a1), GP(a2), (size_t)a3, a4, (a5 ? tr_input_text : NULL), GP(a6));
@@ -10871,6 +10810,7 @@ HLE_FUNC("igInvisibleButton", ig_igInvisibleButton) {
 
 HLE_FUNC("igIsActiveIdUsingNavDir", ig_igIsActiveIdUsingNavDir) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= ImGuiDir_None && (int32_t)a0 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igIsActiveIdUsingNavDir", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsActiveIdUsingNavDir(a0);
     IG_LEAVE(c);
@@ -10879,6 +10819,7 @@ HLE_FUNC("igIsActiveIdUsingNavDir", ig_igIsActiveIdUsingNavDir) {
 
 HLE_FUNC("igIsAliasKey", ig_igIsAliasKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsAliasKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsAliasKey(a0);
     IG_LEAVE(c);
@@ -10937,6 +10878,7 @@ HLE_FUNC("igIsDragDropPayloadBeingAccepted", ig_igIsDragDropPayloadBeingAccepted
 
 HLE_FUNC("igIsGamepadKey", ig_igIsGamepadKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsGamepadKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsGamepadKey(a0);
     IG_LEAVE(c);
@@ -10974,6 +10916,7 @@ HLE_FUNC("igIsItemActiveAsInputText", ig_igIsItemActiveAsInputText) {
 
 HLE_FUNC("igIsItemClicked", ig_igIsItemClicked) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsItemClicked", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsItemClicked(a0);
     IG_LEAVE(c);
@@ -11057,6 +11000,7 @@ HLE_FUNC("igIsKeyChordPressed_InputFlags", ig_igIsKeyChordPressed_InputFlags) {
 
 HLE_FUNC("igIsKeyDown_Nil", ig_igIsKeyDown_Nil) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsKeyDown_Nil", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsKeyDown_Nil(a0);
     IG_LEAVE(c);
@@ -11066,6 +11010,7 @@ HLE_FUNC("igIsKeyDown_Nil", ig_igIsKeyDown_Nil) {
 HLE_FUNC("igIsKeyDown_ID", ig_igIsKeyDown_ID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsKeyDown_ID", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsKeyDown_ID(a0, a1);
     IG_LEAVE(c);
@@ -11075,6 +11020,7 @@ HLE_FUNC("igIsKeyDown_ID", ig_igIsKeyDown_ID) {
 HLE_FUNC("igIsKeyPressed_Bool", ig_igIsKeyPressed_Bool) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsKeyPressed_Bool", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsKeyPressed_Bool(a0, (a1 != 0));
     IG_LEAVE(c);
@@ -11085,6 +11031,7 @@ HLE_FUNC("igIsKeyPressed_InputFlags", ig_igIsKeyPressed_InputFlags) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsKeyPressed_InputFlags", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsKeyPressed_InputFlags(a0, a1, a2);
     IG_LEAVE(c);
@@ -11093,6 +11040,7 @@ HLE_FUNC("igIsKeyPressed_InputFlags", ig_igIsKeyPressed_InputFlags) {
 
 HLE_FUNC("igIsKeyReleased_Nil", ig_igIsKeyReleased_Nil) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsKeyReleased_Nil", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsKeyReleased_Nil(a0);
     IG_LEAVE(c);
@@ -11102,6 +11050,7 @@ HLE_FUNC("igIsKeyReleased_Nil", ig_igIsKeyReleased_Nil) {
 HLE_FUNC("igIsKeyReleased_ID", ig_igIsKeyReleased_ID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsKeyReleased_ID", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsKeyReleased_ID(a0, a1);
     IG_LEAVE(c);
@@ -11110,6 +11059,7 @@ HLE_FUNC("igIsKeyReleased_ID", ig_igIsKeyReleased_ID) {
 
 HLE_FUNC("igIsKeyboardKey", ig_igIsKeyboardKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsKeyboardKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsKeyboardKey(a0);
     IG_LEAVE(c);
@@ -11118,6 +11068,7 @@ HLE_FUNC("igIsKeyboardKey", ig_igIsKeyboardKey) {
 
 HLE_FUNC("igIsLRModKey", ig_igIsLRModKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsLRModKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsLRModKey(a0);
     IG_LEAVE(c);
@@ -11126,6 +11077,7 @@ HLE_FUNC("igIsLRModKey", ig_igIsLRModKey) {
 
 HLE_FUNC("igIsLegacyKey", ig_igIsLegacyKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsLegacyKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsLegacyKey(a0);
     IG_LEAVE(c);
@@ -11135,6 +11087,7 @@ HLE_FUNC("igIsLegacyKey", ig_igIsLegacyKey) {
 HLE_FUNC("igIsMouseClicked_Bool", ig_igIsMouseClicked_Bool) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseClicked_Bool", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseClicked_Bool(a0, (a1 != 0));
     IG_LEAVE(c);
@@ -11145,6 +11098,7 @@ HLE_FUNC("igIsMouseClicked_InputFlags", ig_igIsMouseClicked_InputFlags) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseClicked_InputFlags", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseClicked_InputFlags(a0, a1, a2);
     IG_LEAVE(c);
@@ -11153,6 +11107,7 @@ HLE_FUNC("igIsMouseClicked_InputFlags", ig_igIsMouseClicked_InputFlags) {
 
 HLE_FUNC("igIsMouseDoubleClicked_Nil", ig_igIsMouseDoubleClicked_Nil) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseDoubleClicked_Nil", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseDoubleClicked_Nil(a0);
     IG_LEAVE(c);
@@ -11162,6 +11117,7 @@ HLE_FUNC("igIsMouseDoubleClicked_Nil", ig_igIsMouseDoubleClicked_Nil) {
 HLE_FUNC("igIsMouseDoubleClicked_ID", ig_igIsMouseDoubleClicked_ID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseDoubleClicked_ID", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseDoubleClicked_ID(a0, a1);
     IG_LEAVE(c);
@@ -11170,6 +11126,7 @@ HLE_FUNC("igIsMouseDoubleClicked_ID", ig_igIsMouseDoubleClicked_ID) {
 
 HLE_FUNC("igIsMouseDown_Nil", ig_igIsMouseDown_Nil) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseDown_Nil", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseDown_Nil(a0);
     IG_LEAVE(c);
@@ -11179,6 +11136,7 @@ HLE_FUNC("igIsMouseDown_Nil", ig_igIsMouseDown_Nil) {
 HLE_FUNC("igIsMouseDown_ID", ig_igIsMouseDown_ID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseDown_ID", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseDown_ID(a0, a1);
     IG_LEAVE(c);
@@ -11188,6 +11146,7 @@ HLE_FUNC("igIsMouseDown_ID", ig_igIsMouseDown_ID) {
 HLE_FUNC("igIsMouseDragPastThreshold", ig_igIsMouseDragPastThreshold) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseDragPastThreshold", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseDragPastThreshold(a0, a1);
     IG_LEAVE(c);
@@ -11197,6 +11156,7 @@ HLE_FUNC("igIsMouseDragPastThreshold", ig_igIsMouseDragPastThreshold) {
 HLE_FUNC("igIsMouseDragging", ig_igIsMouseDragging) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseDragging", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseDragging(a0, a1);
     IG_LEAVE(c);
@@ -11213,6 +11173,7 @@ HLE_FUNC("igIsMouseHoveringRect", ig_igIsMouseHoveringRect) {
 
 HLE_FUNC("igIsMouseKey", ig_igIsMouseKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsMouseKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseKey(a0);
     IG_LEAVE(c);
@@ -11231,6 +11192,7 @@ HLE_FUNC("igIsMousePosValid", ig_igIsMousePosValid) {
 
 HLE_FUNC("igIsMouseReleased_Nil", ig_igIsMouseReleased_Nil) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseReleased_Nil", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseReleased_Nil(a0);
     IG_LEAVE(c);
@@ -11240,6 +11202,7 @@ HLE_FUNC("igIsMouseReleased_Nil", ig_igIsMouseReleased_Nil) {
 HLE_FUNC("igIsMouseReleased_ID", ig_igIsMouseReleased_ID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseReleased_ID", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseReleased_ID(a0, a1);
     IG_LEAVE(c);
@@ -11249,6 +11212,7 @@ HLE_FUNC("igIsMouseReleased_ID", ig_igIsMouseReleased_ID) {
 HLE_FUNC("igIsMouseReleasedWithDelay", ig_igIsMouseReleasedWithDelay) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igIsMouseReleasedWithDelay", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsMouseReleasedWithDelay(a0, a1);
     IG_LEAVE(c);
@@ -11257,6 +11221,7 @@ HLE_FUNC("igIsMouseReleasedWithDelay", ig_igIsMouseReleasedWithDelay) {
 
 HLE_FUNC("igIsNamedKey", ig_igIsNamedKey) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsNamedKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsNamedKey(a0);
     IG_LEAVE(c);
@@ -11265,6 +11230,7 @@ HLE_FUNC("igIsNamedKey", ig_igIsNamedKey) {
 
 HLE_FUNC("igIsNamedKeyOrMod", ig_igIsNamedKeyOrMod) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igIsNamedKeyOrMod", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igIsNamedKeyOrMod(a0);
     IG_LEAVE(c);
@@ -11511,21 +11477,6 @@ HLE_FUNC("igListBox_FnStrPtr", ig_igListBox_FnStrPtr) {
     c->r[0] = r_ != 0;
 }
 
-HLE_FUNC("igLoadIniSettingsFromDisk", ig_igLoadIniSettingsFromDisk) {
-    uint32_t a0 = c->r[0];
-    IG_ENTER(c);
-    igLoadIniSettingsFromDisk(ig_path(a0));
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("igLoadIniSettingsFromMemory", ig_igLoadIniSettingsFromMemory) {
-    uint32_t a0 = c->r[0];
-    uint32_t a1 = c->r[1];
-    IG_ENTER(c);
-    igLoadIniSettingsFromMemory(GP(a0), (size_t)a1);
-    IG_LEAVE(c);
-}
-
 HLE_FUNC("igLocalizeGetMsg", ig_igLocalizeGetMsg) {
     uint32_t a0 = c->r[0];
     IG_ENTER(c);
@@ -11615,14 +11566,6 @@ HLE_FUNC("igLogToClipboard", ig_igLogToClipboard) {
     IG_LEAVE(c);
 }
 
-HLE_FUNC("igLogToFile", ig_igLogToFile) {
-    uint32_t a0 = c->r[0];
-    uint32_t a1 = c->r[1];
-    IG_ENTER(c);
-    igLogToFile(a0, ig_path(a1));
-    IG_LEAVE(c);
-}
-
 HLE_FUNC("igLogToTTY", ig_igLogToTTY) {
     uint32_t a0 = c->r[0];
     IG_ENTER(c);
@@ -11688,6 +11631,7 @@ HLE_FUNC("igMenuItemEx", ig_igMenuItemEx) {
 
 HLE_FUNC("igMouseButtonToKey", ig_igMouseButtonToKey) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igMouseButtonToKey", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igMouseButtonToKey(a0);
     IG_LEAVE(c);
@@ -11737,6 +11681,7 @@ HLE_FUNC("igMultiSelectItemHeader", ig_igMultiSelectItemHeader) {
 
 HLE_FUNC("igNavClearPreferredPosForAxis", ig_igNavClearPreferredPosForAxis) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < 2))) { ig_bad_arg(c, "igNavClearPreferredPosForAxis", 0); return; }
     IG_ENTER(c);
     igNavClearPreferredPosForAxis(a0);
     IG_LEAVE(c);
@@ -11789,6 +11734,7 @@ HLE_FUNC("igNavMoveRequestForward", ig_igNavMoveRequestForward) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
+    if (!(((int32_t)a0 >= ImGuiDir_None && (int32_t)a0 < ImGuiDir_COUNT) && ((int32_t)a1 >= ImGuiDir_None && (int32_t)a1 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igNavMoveRequestForward", 0); return; }
     IG_ENTER(c);
     igNavMoveRequestForward(a0, a1, a2, a3);
     IG_LEAVE(c);
@@ -11820,6 +11766,7 @@ HLE_FUNC("igNavMoveRequestSubmit", ig_igNavMoveRequestSubmit) {
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
     uint32_t a3 = c->r[3];
+    if (!(((int32_t)a0 >= ImGuiDir_None && (int32_t)a0 < ImGuiDir_COUNT) && ((int32_t)a1 >= ImGuiDir_None && (int32_t)a1 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igNavMoveRequestSubmit", 0); return; }
     IG_ENTER(c);
     igNavMoveRequestSubmit(a0, a1, a2, a3);
     IG_LEAVE(c);
@@ -11895,6 +11842,7 @@ HLE_FUNC("igPlotEx", ig_igPlotEx) {
     uint32_t a6 = STK(2);
     float a7 = ig_f(STK(3));
     float a8 = ig_f(STK(4));
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < 2))) { ig_bad_arg(c, "igPlotEx", 0); return; }
     IG_ENTER(c);
     uint32_t cb_prev_ = t_cb; t_cb = a2;
     __auto_type r_ = igPlotEx(a0, GP(a1), (a2 ? tr_getter_float : NULL), GP(a3), a4, a5, GP(a6), a7, a8, (ImVec2_c){ig_f(STK(5)), ig_f(STK(6))});
@@ -11912,6 +11860,7 @@ HLE_FUNC("igPlotHistogram_FloatPtr", ig_igPlotHistogram_FloatPtr) {
     float a5 = ig_f(STK(1));
     float a6 = ig_f(STK(2));
     uint32_t a8 = STK(5);
+    if (!((ig_plot_ok(a1, a2, a3, a8)))) { ig_bad_arg(c, "igPlotHistogram_FloatPtr", 0); return; }
     IG_ENTER(c);
     igPlotHistogram_FloatPtr(GP(a0), GP(a1), a2, a3, GP(a4), a5, a6, (ImVec2_c){ig_f(STK(3)), ig_f(STK(4))}, a8);
     IG_LEAVE(c);
@@ -11942,6 +11891,7 @@ HLE_FUNC("igPlotLines_FloatPtr", ig_igPlotLines_FloatPtr) {
     float a5 = ig_f(STK(1));
     float a6 = ig_f(STK(2));
     uint32_t a8 = STK(5);
+    if (!((ig_plot_ok(a1, a2, a3, a8)))) { ig_bad_arg(c, "igPlotLines_FloatPtr", 0); return; }
     IG_ENTER(c);
     igPlotLines_FloatPtr(GP(a0), GP(a1), a2, a3, GP(a4), a5, a6, (ImVec2_c){ig_f(STK(3)), ig_f(STK(4))}, a8);
     IG_LEAVE(c);
@@ -12144,6 +12094,7 @@ HLE_FUNC("igPushPasswordFont", ig_igPushPasswordFont) {
 HLE_FUNC("igPushStyleColor_U32", ig_igPushStyleColor_U32) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiCol_COUNT))) { ig_bad_arg(c, "igPushStyleColor_U32", 0); return; }
     IG_ENTER(c);
     igPushStyleColor_U32(a0, a1);
     IG_LEAVE(c);
@@ -12151,6 +12102,7 @@ HLE_FUNC("igPushStyleColor_U32", ig_igPushStyleColor_U32) {
 
 HLE_FUNC("igPushStyleColor_Vec4", ig_igPushStyleColor_Vec4) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiCol_COUNT))) { ig_bad_arg(c, "igPushStyleColor_Vec4", 0); return; }
     IG_ENTER(c);
     igPushStyleColor_Vec4(a0, (ImVec4_c){ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3]), ig_f(STK(0))});
     IG_LEAVE(c);
@@ -12159,6 +12111,7 @@ HLE_FUNC("igPushStyleColor_Vec4", ig_igPushStyleColor_Vec4) {
 HLE_FUNC("igPushStyleVar_Float", ig_igPushStyleVar_Float) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "igPushStyleVar_Float", 0); return; }
     IG_ENTER(c);
     igPushStyleVar_Float(a0, a1);
     IG_LEAVE(c);
@@ -12166,6 +12119,7 @@ HLE_FUNC("igPushStyleVar_Float", ig_igPushStyleVar_Float) {
 
 HLE_FUNC("igPushStyleVar_Vec2", ig_igPushStyleVar_Vec2) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "igPushStyleVar_Vec2", 0); return; }
     IG_ENTER(c);
     igPushStyleVar_Vec2(a0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])});
     IG_LEAVE(c);
@@ -12174,6 +12128,7 @@ HLE_FUNC("igPushStyleVar_Vec2", ig_igPushStyleVar_Vec2) {
 HLE_FUNC("igPushStyleVarX", ig_igPushStyleVarX) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "igPushStyleVarX", 0); return; }
     IG_ENTER(c);
     igPushStyleVarX(a0, a1);
     IG_LEAVE(c);
@@ -12182,6 +12137,7 @@ HLE_FUNC("igPushStyleVarX", ig_igPushStyleVarX) {
 HLE_FUNC("igPushStyleVarY", ig_igPushStyleVarY) {
     uint32_t a0 = c->r[0];
     float a1 = ig_f(c->r[1]);
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiStyleVar_COUNT))) { ig_bad_arg(c, "igPushStyleVarY", 0); return; }
     IG_ENTER(c);
     igPushStyleVarY(a0, a1);
     IG_LEAVE(c);
@@ -12244,6 +12200,7 @@ HLE_FUNC("igRenderArrow", ig_igRenderArrow) {
     uint32_t a2 = c->r[3];
     uint32_t a3 = STK(0);
     float a4 = ig_f(STK(1));
+    if (!(((int32_t)a3 >= ImGuiDir_None && (int32_t)a3 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igRenderArrow", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
     igRenderArrow(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, a2, a3, a4);
@@ -12255,6 +12212,7 @@ HLE_FUNC("igRenderArrowPointingAt", ig_igRenderArrowPointingAt) {
     uint32_t a0 = c->r[0];
     uint32_t a3 = STK(1);
     uint32_t a4 = STK(2);
+    if (!(((int32_t)a3 >= ImGuiDir_None && (int32_t)a3 < ImGuiDir_COUNT))) { ig_bad_arg(c, "igRenderArrowPointingAt", 0); return; }
     IG_ENTER(c);
     void *ha0 = m_in(a0, 7);
     igRenderArrowPointingAt(ha0, (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, (ImVec2_c){ig_f(c->r[3]), ig_f(STK(0))}, a3, a4);
@@ -12342,6 +12300,7 @@ HLE_FUNC("igRenderMouseCursor", ig_igRenderMouseCursor) {
     uint32_t a3 = STK(0);
     uint32_t a4 = STK(1);
     uint32_t a5 = STK(2);
+    if (!(((int32_t)a2 >= ImGuiMouseCursor_None && (int32_t)a2 < ImGuiMouseCursor_COUNT))) { ig_bad_arg(c, "igRenderMouseCursor", 0); return; }
     IG_ENTER(c);
     igRenderMouseCursor((ImVec2_c){ig_f(c->r[0]), ig_f(c->r[1])}, a1, a2, a3, a4, a5);
     IG_LEAVE(c);
@@ -12445,6 +12404,7 @@ HLE_FUNC("igRenderTextWrapped", ig_igRenderTextWrapped) {
 
 HLE_FUNC("igResetMouseDragDelta", ig_igResetMouseDragDelta) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiMouseButton_COUNT))) { ig_bad_arg(c, "igResetMouseDragDelta", 0); return; }
     IG_ENTER(c);
     igResetMouseDragDelta(a0);
     IG_LEAVE(c);
@@ -12455,13 +12415,6 @@ HLE_FUNC("igSameLine", ig_igSameLine) {
     float a1 = ig_f(c->r[1]);
     IG_ENTER(c);
     igSameLine(a0, a1);
-    IG_LEAVE(c);
-}
-
-HLE_FUNC("igSaveIniSettingsToDisk", ig_igSaveIniSettingsToDisk) {
-    uint32_t a0 = c->r[0];
-    IG_ENTER(c);
-    igSaveIniSettingsToDisk(ig_path(a0));
     IG_LEAVE(c);
 }
 
@@ -12516,6 +12469,7 @@ HLE_FUNC("igScrollToRectEx", ig_igScrollToRectEx) {
 
 HLE_FUNC("igScrollbar", ig_igScrollbar) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < 2))) { ig_bad_arg(c, "igScrollbar", 0); return; }
     IG_ENTER(c);
     igScrollbar(a0);
     IG_LEAVE(c);
@@ -12528,6 +12482,7 @@ HLE_FUNC("igScrollbarEx", ig_igScrollbarEx) {
     uint64_t a4 = (uint64_t)STK(4) | (uint64_t)STK(5) << 32;
     uint64_t a5 = (uint64_t)STK(6) | (uint64_t)STK(7) << 32;
     uint32_t a6 = STK(8);
+    if (!(((int32_t)a2 >= 0 && (int32_t)a2 < 2))) { ig_bad_arg(c, "igScrollbarEx", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igScrollbarEx((ImRect_c){ig_f(c->r[0]), ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3])}, a1, a2, GP(a3), a4, a5, a6);
     IG_LEAVE(c);
@@ -12730,6 +12685,7 @@ HLE_FUNC("igSetItemDefaultFocus", ig_igSetItemDefaultFocus) {
 
 HLE_FUNC("igSetItemKeyOwner_Nil", ig_igSetItemKeyOwner_Nil) {
     uint32_t a0 = c->r[0];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igSetItemKeyOwner_Nil", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igSetItemKeyOwner_Nil(a0);
     IG_LEAVE(c);
@@ -12739,6 +12695,7 @@ HLE_FUNC("igSetItemKeyOwner_Nil", ig_igSetItemKeyOwner_Nil) {
 HLE_FUNC("igSetItemKeyOwner_InputFlags", ig_igSetItemKeyOwner_InputFlags) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igSetItemKeyOwner_InputFlags", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igSetItemKeyOwner_InputFlags(a0, a1);
     IG_LEAVE(c);
@@ -12767,6 +12724,7 @@ HLE_FUNC("igSetKeyOwner", ig_igSetKeyOwner) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igSetKeyOwner", 0); return; }
     IG_ENTER(c);
     igSetKeyOwner(a0, a1, a2);
     IG_LEAVE(c);
@@ -12799,6 +12757,7 @@ HLE_FUNC("igSetLastItemData", ig_igSetLastItemData) {
 
 HLE_FUNC("igSetMouseCursor", ig_igSetMouseCursor) {
     uint32_t a0 = c->r[0];
+    if (!(((int32_t)a0 >= ImGuiMouseCursor_None && (int32_t)a0 < ImGuiMouseCursor_COUNT))) { ig_bad_arg(c, "igSetMouseCursor", 0); return; }
     IG_ENTER(c);
     igSetMouseCursor(a0);
     IG_LEAVE(c);
@@ -12828,6 +12787,7 @@ HLE_FUNC("igSetNavID", ig_igSetNavID) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiNavLayer_COUNT))) { ig_bad_arg(c, "igSetNavID", 0); return; }
     IG_ENTER(c);
     igSetNavID(a0, a1, a2, (ImRect_c){ig_f(c->r[3]), ig_f(STK(0)), ig_f(STK(1)), ig_f(STK(2))});
     IG_LEAVE(c);
@@ -12880,6 +12840,7 @@ HLE_FUNC("igSetNextItemOpen", ig_igSetNextItemOpen) {
 HLE_FUNC("igSetNextItemRefVal", ig_igSetNextItemRefVal) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igSetNextItemRefVal", 0); return; }
     IG_ENTER(c);
     igSetNextItemRefVal(a0, GP(a1));
     IG_LEAVE(c);
@@ -13407,7 +13368,7 @@ HLE_FUNC("igSliderAngle", ig_igSliderAngle) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderAngle(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderAngle(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'f'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13421,9 +13382,10 @@ HLE_FUNC("igSliderBehavior", ig_igSliderBehavior) {
     uint32_t a6 = STK(5);
     uint32_t a7 = STK(6);
     uint32_t a8 = STK(7);
+    if (!(((int32_t)a2 >= 0 && (int32_t)a2 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igSliderBehavior", 0); return; }
     IG_ENTER(c);
     void *ha8 = m_in(a8, 111);
-    __auto_type r_ = igSliderBehavior((ImRect_c){ig_f(c->r[0]), ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3])}, a1, a2, GP(a3), GP(a4), GP(a5), GP(a6), a7, ha8);
+    __auto_type r_ = igSliderBehavior((ImRect_c){ig_f(c->r[0]), ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3])}, a1, a2, GP(a3), GP(a4), GP(a5), ig_numfmt(a6, ig_dtkind(a2)), a7, ha8);
     m_after(a8);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
@@ -13437,7 +13399,7 @@ HLE_FUNC("igSliderFloat", ig_igSliderFloat) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderFloat(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderFloat(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'f'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13450,7 +13412,7 @@ HLE_FUNC("igSliderFloat2", ig_igSliderFloat2) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderFloat2(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderFloat2(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'f'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13463,7 +13425,7 @@ HLE_FUNC("igSliderFloat3", ig_igSliderFloat3) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderFloat3(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderFloat3(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'f'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13476,7 +13438,7 @@ HLE_FUNC("igSliderFloat4", ig_igSliderFloat4) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderFloat4(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderFloat4(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'f'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13489,7 +13451,7 @@ HLE_FUNC("igSliderInt", ig_igSliderInt) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderInt(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderInt(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'i'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13502,7 +13464,7 @@ HLE_FUNC("igSliderInt2", ig_igSliderInt2) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderInt2(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderInt2(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'i'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13515,7 +13477,7 @@ HLE_FUNC("igSliderInt3", ig_igSliderInt3) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderInt3(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderInt3(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'i'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13528,7 +13490,7 @@ HLE_FUNC("igSliderInt4", ig_igSliderInt4) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     IG_ENTER(c);
-    __auto_type r_ = igSliderInt4(GP(a0), GP(a1), a2, a3, GP(a4), a5);
+    __auto_type r_ = igSliderInt4(GP(a0), GP(a1), a2, a3, ig_numfmt(a4, 'i'), a5);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13541,8 +13503,9 @@ HLE_FUNC("igSliderScalar", ig_igSliderScalar) {
     uint32_t a4 = STK(0);
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igSliderScalar", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igSliderScalar(GP(a0), a1, GP(a2), GP(a3), GP(a4), GP(a5), a6);
+    __auto_type r_ = igSliderScalar(GP(a0), a1, GP(a2), GP(a3), GP(a4), ig_numfmt(a5, ig_dtkind(a1)), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13556,8 +13519,9 @@ HLE_FUNC("igSliderScalarN", ig_igSliderScalarN) {
     uint32_t a5 = STK(1);
     uint32_t a6 = STK(2);
     uint32_t a7 = STK(3);
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igSliderScalarN", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igSliderScalarN(GP(a0), a1, GP(a2), a3, GP(a4), GP(a5), GP(a6), a7);
+    __auto_type r_ = igSliderScalarN(GP(a0), a1, GP(a2), a3, GP(a4), GP(a5), ig_numfmt(a6, ig_dtkind(a1)), a7);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -13586,6 +13550,7 @@ HLE_FUNC("igSplitterBehavior", ig_igSplitterBehavior) {
     float a7 = ig_f(STK(6));
     float a8 = ig_f(STK(7));
     uint32_t a9 = STK(8);
+    if (!(((int32_t)a2 >= 0 && (int32_t)a2 < 2))) { ig_bad_arg(c, "igSplitterBehavior", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igSplitterBehavior((ImRect_c){ig_f(c->r[0]), ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3])}, a1, a2, GP(a3), GP(a4), a5, a6, a7, a8, a9);
     IG_LEAVE(c);
@@ -14335,6 +14300,7 @@ HLE_FUNC("igTableSetBgColor", ig_igTableSetBgColor) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!(((int32_t)a0 >= 0 && (int32_t)a0 < 4))) { ig_bad_arg(c, "igTableSetBgColor", 0); return; }
     IG_ENTER(c);
     igTableSetBgColor(a0, a1, a2);
     IG_LEAVE(c);
@@ -14371,6 +14337,7 @@ HLE_FUNC("igTableSetColumnSortDirection", ig_igTableSetColumnSortDirection) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
     uint32_t a2 = c->r[2];
+    if (!(((int32_t)a1 >= 0 && (int32_t)a1 < 3))) { ig_bad_arg(c, "igTableSetColumnSortDirection", 0); return; }
     IG_ENTER(c);
     igTableSetColumnSortDirection(a0, a1, (a2 != 0));
     IG_LEAVE(c);
@@ -14520,8 +14487,9 @@ HLE_FUNC("igTempInputScalar", ig_igTempInputScalar) {
     uint32_t a5 = STK(4);
     uint32_t a6 = STK(5);
     uint32_t a7 = STK(6);
+    if (!(((int32_t)a3 >= 0 && (int32_t)a3 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igTempInputScalar", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igTempInputScalar((ImRect_c){ig_f(c->r[0]), ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3])}, a1, GP(a2), a3, GP(a4), GP(a5), GP(a6), GP(a7));
+    __auto_type r_ = igTempInputScalar((ImRect_c){ig_f(c->r[0]), ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3])}, a1, GP(a2), a3, GP(a4), ig_numfmt(a5, ig_dtkind(a3)), GP(a6), GP(a7));
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -14534,6 +14502,7 @@ HLE_FUNC("igTempInputText", ig_igTempInputText) {
     uint32_t a5 = STK(4);
     uint32_t a6 = STK(5);
     uint32_t a7 = STK(6);
+    if (!((ig_span(a3, a4)))) { ig_bad_arg(c, "igTempInputText", 0); return; }
     IG_ENTER(c);
     uint32_t cb_prev_ = t_cb; t_cb = a6;
     __auto_type r_ = igTempInputText((ImRect_c){ig_f(c->r[0]), ig_f(c->r[1]), ig_f(c->r[2]), ig_f(c->r[3])}, a1, GP(a2), GP(a3), (size_t)a4, a5, (a6 ? tr_input_text : NULL), GP(a7));
@@ -14545,6 +14514,7 @@ HLE_FUNC("igTempInputText", ig_igTempInputText) {
 HLE_FUNC("igTestKeyOwner", ig_igTestKeyOwner) {
     uint32_t a0 = c->r[0];
     uint32_t a1 = c->r[1];
+    if (!((ig_key_ok(a0)))) { ig_bad_arg(c, "igTestKeyOwner", 0); return; }
     IG_ENTER(c);
     __auto_type r_ = igTestKeyOwner(a0, a1);
     IG_LEAVE(c);
@@ -14962,7 +14932,7 @@ HLE_FUNC("igVSliderFloat", ig_igVSliderFloat) {
     uint32_t a5 = STK(2);
     uint32_t a6 = STK(3);
     IG_ENTER(c);
-    __auto_type r_ = igVSliderFloat(GP(a0), (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, GP(a2), a3, a4, GP(a5), a6);
+    __auto_type r_ = igVSliderFloat(GP(a0), (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, GP(a2), a3, a4, ig_numfmt(a5, 'f'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -14975,7 +14945,7 @@ HLE_FUNC("igVSliderInt", ig_igVSliderInt) {
     uint32_t a5 = STK(2);
     uint32_t a6 = STK(3);
     IG_ENTER(c);
-    __auto_type r_ = igVSliderInt(GP(a0), (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, GP(a2), a3, a4, GP(a5), a6);
+    __auto_type r_ = igVSliderInt(GP(a0), (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, GP(a2), a3, a4, ig_numfmt(a5, 'i'), a6);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -14988,8 +14958,9 @@ HLE_FUNC("igVSliderScalar", ig_igVSliderScalar) {
     uint32_t a5 = STK(2);
     uint32_t a6 = STK(3);
     uint32_t a7 = STK(4);
+    if (!(((int32_t)a2 >= 0 && (int32_t)a2 < ImGuiDataType_COUNT))) { ig_bad_arg(c, "igVSliderScalar", 0); return; }
     IG_ENTER(c);
-    __auto_type r_ = igVSliderScalar(GP(a0), (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, a2, GP(a3), GP(a4), GP(a5), GP(a6), a7);
+    __auto_type r_ = igVSliderScalar(GP(a0), (ImVec2_c){ig_f(c->r[1]), ig_f(c->r[2])}, a2, GP(a3), GP(a4), GP(a5), ig_numfmt(a6, ig_dtkind(a2)), a7);
     IG_LEAVE(c);
     c->r[0] = r_ != 0;
 }
@@ -15023,7 +14994,7 @@ HLE_FUNC("igValue_Float", ig_igValue_Float) {
     float a1 = ig_f(c->r[1]);
     uint32_t a2 = c->r[2];
     IG_ENTER(c);
-    igValue_Float(GP(a0), a1, GP(a2));
+    igValue_Float(GP(a0), a1, ig_numfmt(a2, 'f'));
     IG_LEAVE(c);
 }
 
@@ -15075,8 +15046,20 @@ HLE_FUNC("igWindowRectRelToAbs", ig_igWindowRectRelToAbs) {
     c->r[0] = ret_;
 }
 
-// 1441 functions; not provided (19):
+// 1423 functions; not provided (31):
 //   ImDrawList_AddCallback (callback ImDrawCallback)
+//   ImDrawList__CalcCircleAutoSegmentCount (internal method)
+//   ImDrawList__ClearFreeMemory (internal method)
+//   ImDrawList__OnChangedClipRect (internal method)
+//   ImDrawList__OnChangedTexture (internal method)
+//   ImDrawList__OnChangedVtxOffset (internal method)
+//   ImDrawList__PathArcToFastEx (internal method)
+//   ImDrawList__PathArcToN (internal method)
+//   ImDrawList__PopUnusedDrawCmd (internal method)
+//   ImDrawList__ResetForNewFrame (internal method)
+//   ImDrawList__SetDrawListSharedData (internal method)
+//   ImDrawList__SetTexture (internal method)
+//   ImDrawList__TryMergeDrawCmds (internal method)
 //   ImGuiSelectionBasicStorage_GetNextSelectedItem (argument void**)
 //   ImGuiStorage_GetVoidPtrRef (returns void**)
 //   ImGuiTextRange_split (argument ImVector_ImGuiTextRange*)
