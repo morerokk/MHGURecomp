@@ -259,8 +259,27 @@ static bool in_path(IpcReq *req, int i, char *out, size_t n) {
     return true;
 }
 
-static void host_path(HostFs *fs, const char *p, char *out, size_t n) {
-    snprintf(out, n, "%s%s%s", fs->root, p[0] == '/' ? "" : "/", p);
+// The mount's host path for a guest path that in_path accepted. False for a path this runtime would not keep whole
+// or would name two ways: an empty or "." component (the save journal keys its pending changes by the path's text),
+// or a host path too long for the smallest record that stores it (HostDir, HostFs root), which would cut it short.
+static bool host_path(HostFs *fs, const char *p, char *out, size_t n) {
+    const char *rel = p + (p[0] == '/');  // (a leading slash is the mount's root, never the host's)
+    for (const char *part = rel; *part;) {
+        size_t len = strcspn(part, "/");
+        if (!len || (len == 1 && part[0] == '.')) return false;
+        part += len;
+        if (*part) part++;  // (one trailing separator is valid)
+    }
+    size_t root_len = strnlen(fs->root, sizeof fs->root);
+    size_t size = root_len + 1 + strlen(rel);
+    if (size >= n || size >= sizeof fs->root) return false;
+    snprintf(out, n, "%s/%s", fs->root, rel);
+    return true;
+}
+
+static void unusable_path(const char *p) {
+    static bool logged;
+    if (!logged) { logged = true; LOG("[fs] path refused (empty or \".\" component, or too long): %s (logged once)\n", p); }
 }
 
 static void bad_path(const char *p) {
@@ -707,7 +726,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048], gp[1024];
     if (!in_path(req, 0, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
-    host_path(fs, gp, p, sizeof p);
+    if (!host_path(fs, gp, p, sizeof p)) { unusable_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
     if (ENV("MHGU_LOG_FILES")) LOG("[fs] IFileSystem cmd %u %s\n", req->cmd, p);
     Pending *q = fs->journal ? pending(fs, p) : NULL;  // (save mounts: changes not committed yet)
     struct stat sb;
@@ -751,7 +770,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
     case 5: case 6:  // RenameFile, RenameDirectory
         if (!in_path(req, 1, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
-        host_path(fs, gp, p2, sizeof p2);
+        if (!host_path(fs, gp, p2, sizeof p2)) { unusable_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
         if (fs->journal && req->cmd == 5) { resp->result = journal_rename(fs, p, p2); break; }
         if (rename(p, p2)) resp->result = errno_result();
         break;
