@@ -292,7 +292,8 @@ ryuldn and test_jit/test_lift tests.
   in the interpreter (the JIT calls the same ops); libc thunks' spans in the window; texel, texture upload, audio
   sample count, vsock, am storage and fs paths (no `..`, `\`, `:`) and writes bounded; cmd_ptr only for an allocated
   extra slot; plugin ImGui: pointer, size and internal fields read-only, enums, buffers and counts range-checked, number
-  formats filtered, no file writes, shell opens or ini/log files, an unknown texture id draws nothing; Forge's thread
+  formats filtered, no file writes, shell opens or ini/log files (reading: RomFS files and, since 0.23.5, the port's
+  own mhgurecomp.ini, which Better Monster Information reads for its settings and 0.23.3 had refused), an unknown texture id draws nothing; Forge's thread
   blocks kept on the host; inflate's state checked first (its first version refused a real stream: wnext is unset while
   there is no window, seen at the title).
 Not done (decisions): the friend secret sent in plain to the hub server, passcodes enforced by the joiner only, direct
