@@ -2624,15 +2624,18 @@ A hunter with no body who can't move (#573, 2026-12-22): the hunter's skeleton i
 once when its archive is "done", which counts a failed load as done; a lookup that finds nothing reads as "nothing equipped".
 Forced (body.arc failing for one quest) it gives what the reports show: only the camp, the map marker and the HUD, the game's own
 log of the hunter at 0 0 0. Base game code, no mod needed. Now: (1) runtime/hle/partmodel.c logs every archive that fails to load
-("[load]") and asks again for a chest whose model isn't there, up to 3 times (forced failures, Definitive Edition and unmodded:
-the body is back ~15 ms later); (2) a partial archive whose merge failed was used in the game's place, models missing, for the
+("[load]") and asks again for a part whose model isn't there, up to 3 times: chest, arms, waist, legs, helmet, hair and face, and
+a Palico's body, eyes, tail, ears and helmet, which the same code loads (each forced to fail: back in the first area). The
+issue's first screenshots are such parts: no legs or hands. Armour without a piece has no archive for it, and every armour,
+hair and face archive the game has holds its model, so an archive that's there with no model found is a failed load; (2) a partial archive whose merge failed was used in the game's place, models missing, for the
 whole session: now the game's is kept and it's logged; the merge's temporary file has the process id in its name (two games
 sharing a cache/ each lost about half the merges, seen on Linux: 268 and 265 of 537; now 537 each) and the move is retried while
 something holds the file; (3) romfs reads that fail are tried 4 times and logged (they read as zeros without a word), and a
 descriptor is never closed under another thread's read. NOT found: what failed on the reporter's PC (Linux, full HD archives, so
 not (2)). Ruled out: late files (reads slowed to 1.5 s each: the loading screen waits), the engine heaps, the request pool, the
-resource table, and the loader's threads (~39,000 loads on Windows, ~11,000 on Linux, none bad). Palicos have the same weakness
-in code of their own: only (1)'s log covers them.
+resource table, and the loader's threads (~39,000 loads on Windows, ~11,000 on Linux, none bad). Weapons
+(parts 7 and 8), textures and the map's own archives are only logged; one of the issue's screenshots has the area's map missing
+together with the legs, so what fails isn't particular to armour.
 
 Forge plugins (runtime/forge.c, interp.c; 2026-10-21): Forge (github.com/Fexty12573/forge) is a loader for code mods:
 its own module (exefs subsdk9) loads .nro plugins from the RomFS folder nativeNX/plugins/ and gives them hooks,
