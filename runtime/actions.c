@@ -346,6 +346,12 @@ int act_input_device(int code) {
     if (code >= ACT_SW && code < ACT_SW + 0x60) return -1;
     return code >= ACT_PAD && code < ACT_PAD + 0x80 ? 0 : 1;
 }
+bool act_pad_touch_sensor(int code, int vendor, int product) {
+    bool stick = code == ACT_PAD + SDL_GAMEPAD_BUTTON_MISC3 || code == ACT_PAD + SDL_GAMEPAD_BUTTON_MISC4;
+    bool grip = code == ACT_PAD + SDL_GAMEPAD_BUTTON_MISC5 || code == ACT_PAD + SDL_GAMEPAD_BUTTON_MISC6;
+    if (vendor == 0x28de) return stick || grip;  // Valve: Steam Deck (sticks), 2nd generation Steam Controller (both)
+    return vendor == 0x0f0d && (product == 0x01ab || product == 0x0196) && stick;  // HORI Wireless HORIPAD for Steam
+}
 void act_input_label(int code, char *buf, size_t size) {
     for (size_t i = 0; i < sizeof pad_names / sizeof *pad_names; i++)
         if (pad_names[i].code == code) return (void)snprintf(buf, size, "%s", pad_names[i].label);

@@ -1530,9 +1530,16 @@ static const int pad_capture_codes[] = {ACT_PAD + SDL_GAMEPAD_BUTTON_SOUTH, ACT_
                                         ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_RIGHT, ACT_PAD + SDL_GAMEPAD_BUTTON_START,
                                         ACT_PAD + SDL_GAMEPAD_BUTTON_BACK, PAD_EXTRA_BUTTONS};
 #define PAD_CAPTURE_N ((int)(sizeof pad_capture_codes / sizeof *pad_capture_codes))
+// Held, and no touch sensor (a Steam Controller's grips, a Steam Deck's sticks): those are down for as long as the
+// controller is in the hands, so the settings menu would wait for their release forever, and a touch would be taken for
+// the button chosen. (A binding written in the ini, pad:misc5, still reads them.)
+static bool pad_press_held(int code) {
+    return act_phys_held(NULL, code) &&
+           !(pad && act_pad_touch_sensor(code, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad)));
+}
 static bool pad_any_held(void) {
     for (int i = 0; i < PAD_CAPTURE_N; i++)
-        if (act_phys_held(NULL, pad_capture_codes[i])) return true;
+        if (pad_press_held(pad_capture_codes[i])) return true;
     return false;
 }
 static int pad_capture_poll(bool capturing) {
@@ -1540,7 +1547,7 @@ static int pad_capture_poll(bool capturing) {
     if (!capturing) return started = false, 0;
     int pressed = 0;
     for (int i = 0; i < PAD_CAPTURE_N; i++) {
-        bool held = act_phys_held(NULL, pad_capture_codes[i]);
+        bool held = pad_press_held(pad_capture_codes[i]);
         if (started && held && !was[i] && !pressed) pressed = pad_capture_codes[i];
         was[i] = held;
     }
@@ -1563,7 +1570,7 @@ int host_input_held(int *out, int max) {
         ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_RIGHT, ACT_PAD + SDL_GAMEPAD_BUTTON_START, ACT_PAD + SDL_GAMEPAD_BUTTON_BACK,
         PAD_EXTRA_BUTTONS};
     for (int i = 0; i < (int)(sizeof pad_codes / sizeof *pad_codes) && n < max; i++)
-        if (act_phys_held(NULL, pad_codes[i])) out[n++] = pad_codes[i];
+        if (pad_press_held(pad_codes[i])) out[n++] = pad_codes[i];
     for (int sc = 1; sc < SDL_SCANCODE_COUNT && n < max; sc++)
         if (ui_keys[sc]) out[n++] = sc;
     for (int b = 1; b <= SDL_BUTTON_X2 && n < max; b++)

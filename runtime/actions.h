@@ -223,6 +223,9 @@ bool act_parse_input(const char *token, int *code);  // "key:space" -> code
 void act_format_input(int code, char *buf, size_t size);
 void act_input_label(int code, char *buf, size_t size);  // "Space", "Mouse left", "Pad south": for a controls screen
 int act_input_device(int code);                 // 0 the controller, 1 keyboard and mouse, -1 neither (a sw: token)
+// Is this a touch sensor on the controller with these USB ids? SDL sends a thumb on a stick or a hand on a grip as the
+// Misc 3-6 buttons on some; on other controllers those are real buttons.
+bool act_pad_touch_sensor(int code, int vendor, int product);
 
 // ---- sampling (window thread)
 typedef struct {

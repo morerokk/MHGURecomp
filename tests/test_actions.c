@@ -574,6 +574,15 @@ static void test_save(void) {
     act_input_label(ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, label, sizeof label);
     CHECK(!strcmp(label, "Pad R Paddle 1") && act_input_device(ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE1) == 0, "extra button label and device");
     CHECK(!act_parse_input("pad:#99", &code) && !act_parse_input("pad:#", &code) && !act_parse_input("pad:#-1", &code), "out of range pad:# rejected");
+    int m1 = ACT_PAD + SDL_GAMEPAD_BUTTON_MISC1, m3 = ACT_PAD + SDL_GAMEPAD_BUTTON_MISC3, m4 = ACT_PAD + SDL_GAMEPAD_BUTTON_MISC4,
+        m5 = ACT_PAD + SDL_GAMEPAD_BUTTON_MISC5, m6 = ACT_PAD + SDL_GAMEPAD_BUTTON_MISC6, lp = ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE1;
+    CHECK(act_pad_touch_sensor(m3, 0x28de, 0x1302) && act_pad_touch_sensor(m4, 0x28de, 0x1205) && act_pad_touch_sensor(m5, 0x28de, 0x1302) &&
+              act_pad_touch_sensor(m6, 0x28de, 0x1304), "Valve's stick and grip touch are sensors");
+    CHECK(!act_pad_touch_sensor(m1, 0x28de, 0x1302) && !act_pad_touch_sensor(lp, 0x28de, 0x1302) && !act_pad_touch_sensor(ACT_PAD_LT, 0x28de, 0x1302),
+          "Valve's real buttons are not");
+    CHECK(act_pad_touch_sensor(m3, 0x0f0d, 0x01ab) && act_pad_touch_sensor(m4, 0x0f0d, 0x0196) && !act_pad_touch_sensor(m3, 0x0f0d, 0x00c1),
+          "HORI: only the HORIPAD for Steam's stick touch");
+    CHECK(!act_pad_touch_sensor(m3, 0x057e, 0x0337) && !act_pad_touch_sensor(m5, 0x04b4, 0x2412), "other controllers' Misc buttons are real");
 }
 
 // Dash and the weapon R-action: one game input until WeaponR is bound or SplitDashWeaponR=1
