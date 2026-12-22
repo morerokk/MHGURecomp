@@ -562,6 +562,12 @@ static void test_save(void) {
     char label[64];
     act_input_label(ACT_PAD + SDL_GAMEPAD_BUTTON_SOUTH, label, sizeof label);
     CHECK(!strcmp(label, "Pad South") && act_input_device(ACT_PAD_LT) == 0 && act_input_device(SDL_SCANCODE_SPACE) == 1 && act_input_device(KEY_WHEEL_UP) == 1, "labels and devices");
+    int code = -1;
+    char tok[32];
+    CHECK(act_parse_input("pad:#16", &code) && code == ACT_PAD + 16, "pad:#16 parses as a gamepad button");
+    act_format_input(code, tok, sizeof tok);
+    CHECK(!strcmp(tok, "pad:#16"), "and formats back: %s", tok);
+    CHECK(!act_parse_input("pad:#99", &code) && !act_parse_input("pad:#", &code) && !act_parse_input("pad:#-1", &code), "out of range pad:# rejected");
 }
 
 // Dash and the weapon R-action: one game input until WeaponR is bound or SplitDashWeaponR=1

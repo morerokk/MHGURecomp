@@ -296,6 +296,12 @@ bool act_parse_input(const char *tok, int *code) {
     if (!strcasecmp(kind, "pad")) {
         for (size_t i = 0; i < sizeof pad_names / sizeof *pad_names; i++)
             if (same_name(val, pad_names[i].name)) return *code = pad_names[i].code, true;
+        if (val[0] == '#') {  // (what act_format_input writes for a button without a name:
+            char *end;         //  SDL gamepad buttons, paddles and extras included)
+            long n = strtol(val + 1, &end, 10);
+            if (end != val + 1 && *end == 0 && n >= 0 && n < SDL_GAMEPAD_BUTTON_COUNT)
+                return *code = ACT_PAD + (int)n, true;
+        }
         return false;
     }
     if (!strcasecmp(kind, "sw")) {  // sw:A, sw:Dash (the dash role), sw:DashOther (the other of R / ZR)
