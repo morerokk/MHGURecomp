@@ -1512,7 +1512,15 @@ static int act_sw_sources(void *user, int btn, int dev, int *out, int max) {
 }
 // The settings menu is choosing a controller input for a game action (settings_panel_pad_capture): the next button or
 // trigger that goes down goes to it. What is down as the choice starts (the press that opened it, a trigger that rests
-// half way) does not count until it was let go.
+// half way) does not count until it was let go. SDL's extra buttons (paddles, guide, touchpad, misc) are here too: they
+// belong to the Game actions layer only, never to the Switch bitmask host_input_update builds.
+#define PAD_EXTRA_BUTTONS                                                                                              \
+    ACT_PAD + SDL_GAMEPAD_BUTTON_GUIDE, ACT_PAD + SDL_GAMEPAD_BUTTON_MISC1,                                            \
+        ACT_PAD + SDL_GAMEPAD_BUTTON_TOUCHPAD, ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1,                             \
+        ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2,                         \
+        ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, ACT_PAD + SDL_GAMEPAD_BUTTON_MISC2,                                 \
+        ACT_PAD + SDL_GAMEPAD_BUTTON_MISC3, ACT_PAD + SDL_GAMEPAD_BUTTON_MISC4, ACT_PAD + SDL_GAMEPAD_BUTTON_MISC5,    \
+        ACT_PAD + SDL_GAMEPAD_BUTTON_MISC6
 static const int pad_capture_codes[] = {ACT_PAD + SDL_GAMEPAD_BUTTON_SOUTH, ACT_PAD + SDL_GAMEPAD_BUTTON_EAST,
                                         ACT_PAD + SDL_GAMEPAD_BUTTON_WEST, ACT_PAD + SDL_GAMEPAD_BUTTON_NORTH,
                                         ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
@@ -1520,7 +1528,7 @@ static const int pad_capture_codes[] = {ACT_PAD + SDL_GAMEPAD_BUTTON_SOUTH, ACT_
                                         ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_STICK, ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_UP,
                                         ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_DOWN, ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_LEFT,
                                         ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_RIGHT, ACT_PAD + SDL_GAMEPAD_BUTTON_START,
-                                        ACT_PAD + SDL_GAMEPAD_BUTTON_BACK};
+                                        ACT_PAD + SDL_GAMEPAD_BUTTON_BACK, PAD_EXTRA_BUTTONS};
 #define PAD_CAPTURE_N ((int)(sizeof pad_capture_codes / sizeof *pad_capture_codes))
 static bool pad_any_held(void) {
     for (int i = 0; i < PAD_CAPTURE_N; i++)
@@ -1552,7 +1560,8 @@ int host_input_held(int *out, int max) {
         ACT_PAD + SDL_GAMEPAD_BUTTON_NORTH, ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
         ACT_PAD_LT, ACT_PAD_RT, ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_STICK, ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_STICK,
         ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_UP, ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_DOWN, ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_LEFT,
-        ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_RIGHT, ACT_PAD + SDL_GAMEPAD_BUTTON_START, ACT_PAD + SDL_GAMEPAD_BUTTON_BACK};
+        ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_RIGHT, ACT_PAD + SDL_GAMEPAD_BUTTON_START, ACT_PAD + SDL_GAMEPAD_BUTTON_BACK,
+        PAD_EXTRA_BUTTONS};
     for (int i = 0; i < (int)(sizeof pad_codes / sizeof *pad_codes) && n < max; i++)
         if (act_phys_held(NULL, pad_codes[i])) out[n++] = pad_codes[i];
     for (int sc = 1; sc < SDL_SCANCODE_COUNT && n < max; sc++)
@@ -1563,6 +1572,7 @@ int host_input_held(int *out, int max) {
         if (plat_now_ns() < ui_wheel_until[w]) out[n++] = KEY_WHEEL_UP + w;
     return n;
 }
+#undef PAD_EXTRA_BUTTONS
 
 static void act_update(uint64_t b, uint64_t script_b, bool suppress) {
     if (!act_enabled()) return;
