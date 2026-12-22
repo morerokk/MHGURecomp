@@ -562,6 +562,18 @@ static void test_save(void) {
     char label[64];
     act_input_label(ACT_PAD + SDL_GAMEPAD_BUTTON_SOUTH, label, sizeof label);
     CHECK(!strcmp(label, "Pad South") && act_input_device(ACT_PAD_LT) == 0 && act_input_device(SDL_SCANCODE_SPACE) == 1 && act_input_device(KEY_WHEEL_UP) == 1, "labels and devices");
+    int code = -1;
+    char tok[32];
+    CHECK(act_parse_input("pad:#16", &code) && code == ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, "pad:#16 parses as right paddle 1");
+    act_format_input(code, tok, sizeof tok);
+    CHECK(!strcmp(tok, "pad:rpaddle1"), "and formats by name: %s", tok);
+    CHECK(act_parse_input("pad:rpaddle1", &code) && code == ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, "named paddle parses");
+    CHECK(act_parse_input("pad:lpaddle2", &code) && code == ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, "left paddle 2 parses");
+    CHECK(act_parse_input("pad:touchpad", &code) && code == ACT_PAD + SDL_GAMEPAD_BUTTON_TOUCHPAD, "touchpad parses");
+    CHECK(act_parse_input("pad:misc6", &code) && code == ACT_PAD + SDL_GAMEPAD_BUTTON_MISC6, "misc6 parses");
+    act_input_label(ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, label, sizeof label);
+    CHECK(!strcmp(label, "Pad R Paddle 1") && act_input_device(ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE1) == 0, "extra button label and device");
+    CHECK(!act_parse_input("pad:#99", &code) && !act_parse_input("pad:#", &code) && !act_parse_input("pad:#-1", &code), "out of range pad:# rejected");
 }
 
 // Dash and the weapon R-action: one game input until WeaponR is bound or SplitDashWeaponR=1

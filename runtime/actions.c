@@ -256,6 +256,15 @@ static const struct { const char *name; int code; const char *label; } pad_names
     {"dpleft", ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_LEFT, "D-pad Left"},
     {"dpright", ACT_PAD + SDL_GAMEPAD_BUTTON_DPAD_RIGHT, "D-pad Right"},
     {"start", ACT_PAD + SDL_GAMEPAD_BUTTON_START, "Pad Start"}, {"back", ACT_PAD + SDL_GAMEPAD_BUTTON_BACK, "Pad Back"},
+    {"guide", ACT_PAD + SDL_GAMEPAD_BUTTON_GUIDE, "Pad Guide"},
+    {"rpaddle1", ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, "Pad R Paddle 1"},
+    {"lpaddle1", ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, "Pad L Paddle 1"},
+    {"rpaddle2", ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, "Pad R Paddle 2"},
+    {"lpaddle2", ACT_PAD + SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, "Pad L Paddle 2"},
+    {"touchpad", ACT_PAD + SDL_GAMEPAD_BUTTON_TOUCHPAD, "Pad Touchpad"},
+    {"misc1", ACT_PAD + SDL_GAMEPAD_BUTTON_MISC1, "Pad Misc 1"}, {"misc2", ACT_PAD + SDL_GAMEPAD_BUTTON_MISC2, "Pad Misc 2"},
+    {"misc3", ACT_PAD + SDL_GAMEPAD_BUTTON_MISC3, "Pad Misc 3"}, {"misc4", ACT_PAD + SDL_GAMEPAD_BUTTON_MISC4, "Pad Misc 4"},
+    {"misc5", ACT_PAD + SDL_GAMEPAD_BUTTON_MISC5, "Pad Misc 5"}, {"misc6", ACT_PAD + SDL_GAMEPAD_BUTTON_MISC6, "Pad Misc 6"},
 };
 static const struct { const char *name; int code; const char *label; } mouse_names[] = {
     {"left", KEY_MOUSE + SDL_BUTTON_LEFT, "Mouse Left"}, {"right", KEY_MOUSE + SDL_BUTTON_RIGHT, "Mouse Right"},
@@ -296,6 +305,12 @@ bool act_parse_input(const char *tok, int *code) {
     if (!strcasecmp(kind, "pad")) {
         for (size_t i = 0; i < sizeof pad_names / sizeof *pad_names; i++)
             if (same_name(val, pad_names[i].name)) return *code = pad_names[i].code, true;
+        if (val[0] == '#') {  // (what act_format_input writes for a button without a name:
+            char *end;         //  SDL gamepad buttons, paddles and extras included)
+            long n = strtol(val + 1, &end, 10);
+            if (end != val + 1 && *end == 0 && n >= 0 && n < SDL_GAMEPAD_BUTTON_COUNT)
+                return *code = ACT_PAD + (int)n, true;
+        }
         return false;
     }
     if (!strcasecmp(kind, "sw")) {  // sw:A, sw:Dash (the dash role), sw:DashOther (the other of R / ZR)
