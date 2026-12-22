@@ -5,6 +5,7 @@
 #include "actions.h"
 #include "overlay.h"
 #include "modorder.h"
+#include "platform.h"
 #include "net/net.h"
 #include "imgui_internal.h"
 #include <SDL3/SDL.h>
@@ -19,6 +20,11 @@
 #include <fstream>
 #include <string>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #if defined(__ANDROID__) || defined(__APPLE__)
 static const int BATTERY_ROW = 1;  // (show.battery, between show.fps and fps)
 #else
@@ -47,6 +53,19 @@ extern "C" int ui_take_picked_folder(char *out, size_t size) {
 extern "C" const char *plat_utf8_path(const char *path, char *buf, size_t size) {  // (runtime/platform: the same on Linux)
     SDL_strlcpy(buf, path, size);
     return buf;
+}
+// Archive merges use a process-specific temporary file and retry a busy rename.
+extern "C" unsigned long plat_process_id(void) {
+#ifdef _WIN32
+    return (unsigned long)_getpid();
+#else
+    return (unsigned long)getpid();
+#endif
+}
+extern "C" uint64_t plat_now_ns(void) { return SDL_GetTicksNS(); }
+extern "C" void plat_sleep_until_ns(uint64_t deadline) {
+    uint64_t now;
+    while ((now = plat_now_ns()) < deadline) SDL_DelayNS(deadline - now);
 }
 extern "C" bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime, int64_t *change) {
     struct stat st;
