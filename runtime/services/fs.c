@@ -259,8 +259,34 @@ static bool in_path(IpcReq *req, int i, char *out, size_t n) {
     return true;
 }
 
-static void host_path(HostFs *fs, const char *p, char *out, size_t n) {
-    snprintf(out, n, "%s%s%s", fs->root, p[0] == '/' ? "" : "/", p);
+// The mount's host path for a guest path that in_path accepted, normalized as the Switch's file system (and Ryujinx's
+// LibHac) does: empty and "." components go, so "./slot", "//slot", "a/./b/" are "slot", "slot", "a/b". One file then
+// has one name, which the save journal needs (it keys its pending changes by the path's text). False for a host path
+// too long for the smallest record that stores it (HostDir, HostFs root), which would cut it short.
+static bool host_path(HostFs *fs, const char *p, char *out, size_t n) {
+    char rel[1024];
+    size_t r = 0;
+    for (const char *part = p; *part;) {
+        size_t len = strcspn(part, "/");
+        if (len && !(len == 1 && part[0] == '.')) {
+            if (r) rel[r++] = '/';
+            if (r + len >= sizeof rel) return false;
+            memcpy(rel + r, part, len);
+            r += len;
+        }
+        part += len;
+        if (*part) part++;
+    }
+    rel[r] = 0;
+    size_t size = strnlen(fs->root, sizeof fs->root) + 1 + r;
+    if (size >= n || size >= sizeof fs->root) return false;
+    snprintf(out, n, "%s/%s", fs->root, rel);
+    return true;
+}
+
+static void long_path(const char *p) {
+    static bool logged;
+    if (!logged) { logged = true; LOG("[fs] path refused (too long): %s (logged once)\n", p); }
 }
 
 static void bad_path(const char *p) {
@@ -707,7 +733,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048], gp[1024];
     if (!in_path(req, 0, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
-    host_path(fs, gp, p, sizeof p);
+    if (!host_path(fs, gp, p, sizeof p)) { long_path(gp); resp->result = FS_PATH_NOT_FOUND; return; }
     if (ENV("MHGU_LOG_FILES")) LOG("[fs] IFileSystem cmd %u %s\n", req->cmd, p);
     Pending *q = fs->journal ? pending(fs, p) : NULL;  // (save mounts: changes not committed yet)
     struct stat sb;
@@ -751,7 +777,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
     case 5: case 6:  // RenameFile, RenameDirectory
         if (!in_path(req, 1, gp, sizeof gp)) { bad_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
-        host_path(fs, gp, p2, sizeof p2);
+        if (!host_path(fs, gp, p2, sizeof p2)) { long_path(gp); resp->result = FS_PATH_NOT_FOUND; break; }
         if (fs->journal && req->cmd == 5) { resp->result = journal_rename(fs, p, p2); break; }
         if (rename(p, p2)) resp->result = errno_result();
         break;

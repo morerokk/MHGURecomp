@@ -51,6 +51,7 @@ void pushstep_init(void);  // body pushes between hunters and monsters on the 30
 void inflate_init(void);  // zlib's inflate_fast as host code: archives decompress faster (runtime/hle/inflate.c)
 void walkcycle_init(void);  // [Graphics] FixWalkCycle: the village walk's lurch evened out as it loads (runtime/hle/walkcycle.c)
 void fastload_init(void);  // shorter transitions when not in a network session (runtime/hle/fastload.c)
+void partmodel_init(void);  // files that fail to load tried again, a hunter's missing armour loaded again (runtime/hle/partmodel.c)
 void limiter_init(void);  // the engine's frame limiter sleeps instead of reading the clock in a loop (runtime/hle/limiter.c)
 void movelog_init(void);  // (debug) MHGU_LOG_MOVES: the player's command table changes (runtime/hle/movelog.c)
 void quickhunt_init(void);  // (debug) MHGU_QUICKHUNT: start-up straight into a quest (runtime/hle/quickhunt.c)

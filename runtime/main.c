@@ -98,6 +98,7 @@ static void boot(const char *root) {
     inflate_init();  // (zlib's inflate_fast as host code, for loading: runtime/hle/inflate.c)
     walkcycle_init();  // ([Graphics] FixWalkCycle: the village walk's root motion evened out: runtime/hle/walkcycle.c)
     fastload_init();  // (shorter transitions when not in a network session: runtime/hle/fastload.c)
+    partmodel_init();  // (files that fail to load tried again, a hunter's missing armour loaded again: runtime/hle/partmodel.c)
     limiter_init();  // (the frame limiter sleeps instead of turning on the clock, MHGU_SLEEP_LIMITER: runtime/hle/limiter.c)
     movelog_init();  // (debug, MHGU_LOG_MOVES: runtime/hle/movelog.c)
     quickhunt_init();  // (debug, MHGU_QUICKHUNT: runtime/hle/quickhunt.c)

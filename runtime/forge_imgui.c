@@ -16,9 +16,11 @@
 // by address) gets a host object of its own, kept in step the same way.
 #include <stdarg.h>
 #include <string.h>
+#include <strings.h>
 
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
 #include "cimgui.h"
+#include "config.h"  // (config_path: the port's settings file, which plugins may read)
 
 #include "forge.h"
 #include "hle.h"
@@ -443,8 +445,10 @@ static void m_destroy(uint32_t g) {  // (the host object was deleted by the call
 // through the mounts; here one in the RomFS ("app:/nativeNX/...", forge_fs_getRomFsMountPoint, or "rom:/") is the host
 // file behind it (a mod's copy if one replaces it), read only (the RomFS is on the console). Anything else would be a
 // path on the player's computer (the console has none), so it is refused (NULL), logged once, as is a file the RomFS
-// doesn't have. (The host path in UTF-8, as ImGui opens files: on Windows it is in the ANSI code page, and a mod folder
-// named in Chinese would not open.)
+// doesn't have. One more, to read only (igImFileOpen refuses writing, and ImGui's ini and log saves are no-ops for
+// plugins): "mhgurecomp.ini", the port's own settings file (config_path: MHGU_CONFIG or the one beside the game), which
+// plugins made for the port read for its settings (Better Monster Information). (The host path in UTF-8, as ImGui opens
+// files: on Windows it is in the ANSI code page, and a mod folder named in Chinese would not open.)
 const char *plat_utf8_path(const char *path, char *buf, size_t size);  // (runtime/platform.h)
 static const char *ig_path(uint32_t g) {
     static _Thread_local char buf[1400];
@@ -454,6 +458,12 @@ static const char *ig_path(uint32_t g) {
         const char *h = romfs_host_path(p + 5);
         if (h) return plat_utf8_path(h, buf, sizeof buf);
         return NULL;
+    }
+    if (!strncmp(p, "./", 2)) p += 2;
+    if (!strcasecmp(p, "mhgurecomp.ini")) {
+        char cfg[1100];
+        config_path(cfg, sizeof cfg);
+        return plat_utf8_path(cfg, buf, sizeof buf);
     }
     static bool told;
     if (!told) told = true, LOG("[forge] a plugin opens \"%.200s\" through ImGui: only app:/ and rom:/ files open\n", p);

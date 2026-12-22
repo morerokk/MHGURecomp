@@ -71,6 +71,7 @@ I can *only* absolutely 100% guarantee full compatibility with proper Forge mods
   lines naming your plugin. Fix every one of them: they are crashes everywhere else.
 - **Don't make an engine module to change the game.** Engine modules run only in the recomp; game changes belong in a
   Forge plugin. See [docs/ENGINE-MODULES.md](docs/ENGINE-MODULES.md).
+- **Don't use OTF fonts.** TTF fonts are preferred. Some OTF fonts may not work due to security concerns, since they can't always be validated.
 
 ## Ship partial .arc files
 

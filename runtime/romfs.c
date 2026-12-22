@@ -4,6 +4,7 @@
 #include "romfs.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -300,7 +301,8 @@ static int merge(Dir *dst, Dir *src) {
                 changed++;
                 continue;
             }
-            if (arc && (d->orig || (f->partial ? part : arc_partial(d->path, f->path))) &&
+            if (arc && !d->orig && !f->partial) part = arc_partial(d->path, f->path);
+            if (arc && (d->orig || part) &&
                 arc_merge(d->orig ? d->orig : d->path, d->path, f->path, merged, sizeof merged)) {
                 struct stat st;
                 if (!stat(merged, &st)) {
@@ -313,8 +315,14 @@ static int merge(Dir *dst, Dir *src) {
                     continue;
                 }
             }
-            if (f->partial == 3) {  // (a damaged archive, or one of another version: the game's left as it was)
-                LOG("[mods] %s could not be merged over %s: left out\n", f->path, d->path);
+            // (a damaged archive, one of another version, or cache/ couldn't be written: the game's left as it was. An
+            // archive with only some of its files must never stand in for it: a hunter whose body.arc held an HD mod's
+            // textures alone had no body model, so no skeleton either, and couldn't move until the next start)
+            if (part) {
+                static int told;
+                if (told++ < 20)
+                    LOG("[mods] %s holds only some of the game's files and could not be merged over %s: left out%s\n",
+                        f->path, d->path, told == 20 ? " (more like it: not logged)" : "");
                 continue;
             }
             if (!d->orig) d->orig = strdup(d->path);
@@ -610,29 +618,74 @@ uint64_t romfs_size(void) { return g_size; }
 
 // ---- host file descriptors (a small cache: the image has tens of thousands of files)
 #define FDC 64
-static struct { File *f; int fd; uint64_t used; } fdc[FDC];
+static struct { File *f; int fd, users; uint64_t used; } fdc[FDC];  // users: reads under way (never closed under one)
 static uint64_t fdc_clock;
 static pthread_mutex_t fdc_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int64_t read_file(File *f, uint8_t *dst, uint64_t off, uint64_t n) {
+// Bytes read, or -1 (errno says why). fresh: not through a descriptor kept from before (it just failed).
+static int64_t read_file(File *f, uint8_t *dst, uint64_t off, uint64_t n, bool fresh) {
     pthread_mutex_lock(&fdc_lock);
-    int slot = -1, oldest = 0;
+    int slot = -1, oldest = -1;
     for (int i = 0; i < FDC; i++) {
         if (fdc[i].f == f) { slot = i; break; }
-        if (fdc[i].used < fdc[oldest].used) oldest = i;
+        if (!fdc[i].users && (oldest < 0 || fdc[i].used < fdc[oldest].used)) oldest = i;
+    }
+    if (slot >= 0 && fresh && !fdc[slot].users) {
+        close(fdc[slot].fd);
+        fdc[slot].f = NULL, fdc[slot].used = 0;
+        oldest = slot, slot = -1;
     }
     if (slot < 0) {
+        int fd = open(f->path, O_RDONLY | O_BINARY);
+        if (fd < 0 || oldest < 0) {  // (not opened: tried again at the next read. Every slot in use: just for this one)
+            int e = errno;
+            pthread_mutex_unlock(&fdc_lock);
+            if (fd < 0) { errno = e; return -1; }
+            int64_t r = plat_pread_guest(fd, dst, n, (int64_t)off);
+            e = errno;
+            close(fd);
+            errno = e;
+            return r;
+        }
         slot = oldest;
         if (fdc[slot].f) close(fdc[slot].fd);
-        fdc[slot].f = f;
-        fdc[slot].fd = open(f->path, O_RDONLY | O_BINARY);
-        if (fdc[slot].fd < 0) LOG("[romfs] cannot open %s\n", f->path);
+        fdc[slot].f = f, fdc[slot].fd = fd;
     }
     fdc[slot].used = ++fdc_clock;
+    fdc[slot].users++;
     int fd = fdc[slot].fd;
     pthread_mutex_unlock(&fdc_lock);  // (pread doesn't move the file position: safe while others use it)
-    if (fd < 0) return -1;
-    return plat_pread_guest(fd, dst, n, (int64_t)off);  // (dst: guest memory)
+    int64_t r = plat_pread_guest(fd, dst, n, (int64_t)off);  // (dst: guest memory)
+    int e = errno;
+    pthread_mutex_lock(&fdc_lock);
+    fdc[slot].users--;
+    pthread_mutex_unlock(&fdc_lock);
+    errno = e;
+    return r;
+}
+
+// read_file, tried a few times over: what can't be read reads as zeros, and the game takes a file that doesn't load as
+// one that isn't there (a hunter without a body), so a passing failure must not get that far, and none goes unsaid.
+static int64_t read_file_sure(File *f, uint8_t *dst, uint64_t off, uint64_t n) {
+    int64_t r = -1;
+    int e = 0;
+    for (int i = 0; i < 4; i++) {
+        if (i) plat_sleep_until_ns(plat_now_ns() + (20000000ull << i));  // (40, 80, 160 ms)
+        errno = 0;
+        r = read_file(f, dst, off, n, i > 0);
+        if (r == (int64_t)n) {
+            if (i) LOG("[romfs] %s: read at the %s try (%s)\n", f->path, i == 1 ? "2nd" : i == 2 ? "3rd" : "4th",
+                       e ? strerror(e) : "short read");
+            return r;
+        }
+        e = errno;
+        if (r >= 0 && !e && i) break;  // (the file really ends there)
+    }
+    static atomic_int told;
+    if (atomic_fetch_add(&told, 1) < 100)
+        LOG("[romfs] %s: %lld of %llu bytes read at %llu (%s): the rest reads as zeros\n", f->path, (long long)(r < 0 ? 0 : r),
+            (unsigned long long)n, (unsigned long long)off, e ? strerror(e) : "shorter than when the game started");
+    return r;
 }
 
 static int file_at(uint64_t rel) {  // index of the file whose padded data range holds rel, or -1
@@ -677,7 +730,7 @@ uint64_t romfs_read(uint8_t *dst, uint64_t off, uint64_t size) {
             if (f && rel < f->data_off + f->size) {
                 uint64_t in = rel - f->data_off, avail = f->size - in;
                 if (n > avail) n = avail;
-                int64_t r = read_file(f, dst + done, in, n);
+                int64_t r = read_file_sure(f, dst + done, in, n);
                 if (r < 0) r = 0;
                 if ((uint64_t)r < n) memset(dst + done + r, 0, n - r);
             } else {  // padding up to the next file
