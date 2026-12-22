@@ -2620,6 +2620,20 @@ it and leaves nativeNX/partial/ as plain files (tests). Checked: the user's four
 folders (7929 archives) give the same 7927 merges in cache/arcmerge, byte for byte, as an independent Python merge;
 quest 101 reached (scratch-partial).
 
+A hunter with no body who can't move (#573, 2026-12-22): the hunter's skeleton is the equipped chest armour's model, looked up
+once when its archive is "done", which counts a failed load as done; a lookup that finds nothing reads as "nothing equipped".
+Forced (body.arc failing for one quest) it gives what the reports show: only the camp, the map marker and the HUD, the game's own
+log of the hunter at 0 0 0. Base game code, no mod needed. Now: (1) runtime/hle/partmodel.c logs every archive that fails to load
+("[load]") and asks again for a chest whose model isn't there, up to 3 times (forced failures, Definitive Edition and unmodded:
+the body is back ~15 ms later); (2) a partial archive whose merge failed was used in the game's place, models missing, for the
+whole session: now the game's is kept and it's logged; the merge's temporary file has the process id in its name (two games
+sharing a cache/ each lost about half the merges, seen on Linux: 268 and 265 of 537; now 537 each) and the move is retried while
+something holds the file; (3) romfs reads that fail are tried 4 times and logged (they read as zeros without a word), and a
+descriptor is never closed under another thread's read. NOT found: what failed on the reporter's PC (Linux, full HD archives, so
+not (2)). Ruled out: late files (reads slowed to 1.5 s each: the loading screen waits), the engine heaps, the request pool, the
+resource table, and the loader's threads (~39,000 loads on Windows, ~11,000 on Linux, none bad). Palicos have the same weakness
+in code of their own: only (1)'s log covers them.
+
 Forge plugins (runtime/forge.c, interp.c; 2026-10-21): Forge (github.com/Fexty12573/forge) is a loader for code mods:
 its own module (exefs subsdk9) loads .nro plugins from the RomFS folder nativeNX/plugins/ and gives them hooks,
 patches, singletons, save data, log and input. The port doesn't use Forge's module (it patches the console's code);
