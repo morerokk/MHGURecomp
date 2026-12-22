@@ -382,7 +382,8 @@ Pointer=0                 ; feed the engine's (dormant) pointer block: experimen
 Log=0                     ; one line per frame (env MHGU_ACTION_LOG=1); env MHGU_ACTIONS=0|1 overrides Enable
 
 [Actions.Pad]             ; pad:south east west north (positions), lshoulder rshoulder ltrigger rtrigger lstick rstick
-Dodge   = pad:north       ;   dpup dpdown dpleft dpright start back
+Dodge   = pad:north       ;   dpup dpdown dpleft dpright start back, guide touchpad rpaddle1 lpaddle1 rpaddle2
+                          ;   lpaddle2 misc1..misc6, or pad:#N (SDL_GamepadButton index): the extra buttons work here only
 ItemUse = pad:east | pad:lshoulder+pad:rtrigger     ; up to 3 alternatives, '+' for a chord of up to 3 inputs
 AttackA = None            ; None: unbound on purpose (an action not listed keeps what Tier 0 gives it)
 
