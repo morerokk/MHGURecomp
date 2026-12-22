@@ -231,6 +231,18 @@ const char *pad_name(int code) {
     case PAD_BTN(SDL_GAMEPAD_BUTTON_DPAD_RIGHT): return "D-pad right";
     case PAD_BTN(SDL_GAMEPAD_BUTTON_START): return "Start";
     case PAD_BTN(SDL_GAMEPAD_BUTTON_BACK): return "Back";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_GUIDE): return "Guide";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1): return "Right paddle 1";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1): return "Left paddle 1";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2): return "Right paddle 2";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2): return "Left paddle 2";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_TOUCHPAD): return "Touchpad";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_MISC1): return "Misc 1";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_MISC2): return "Misc 2";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_MISC3): return "Misc 3";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_MISC4): return "Misc 4";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_MISC5): return "Misc 5";
+    case PAD_BTN(SDL_GAMEPAD_BUTTON_MISC6): return "Misc 6";
     case BV_STICK_L_UP: return "Left stick up";
     case BV_STICK_L_DOWN: return "Left stick down";
     case BV_STICK_L_LEFT: return "Left stick left";
