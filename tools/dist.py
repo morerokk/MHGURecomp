@@ -4,7 +4,8 @@ usage: python tools/dist.py <build dir> <out dir> <windows|linux> <version> [--b
 
 Windows: <out>/Windows-MHGURecomp.<version>.zip; Linux: <out>/Linux-MHGURecomp.<version>.tar.gz (the programs
 keep their executable permission). Inside, one folder of the same name holds what a player copies: the game, its code
-library, the updater, the DLLs (Windows), pipelines.list, licenses/, bonus/system (--bonus: the donor save of the free downloads) and
+library, the updater, the DLLs (Windows), pipelines.list, recomplauncher.json, licenses/, bonus/system (--bonus: the
+donor save of the free downloads) and
 the empty data/, mods/ and cheats/ folders, with a note in data/ of what goes there. Nothing else of the build folder:
 not its game files, mods, settings, caches or log. The updater (updater/updater.c) installs the same archive, leaving
 data/, mods/, cheats/ and bonus/ alone. Prints the archive's size and SHA-256: GitHub shows that digest for the upload.
@@ -51,6 +52,9 @@ def files(build, platform):
     if not os.path.isfile(font):
         sys.exit(f'dist: {font} is missing (make first)')
     out.append((n, font, False))
+    # (RecompLauncher reads it next to the executable: guided setup and save backups)
+    n = 'recomplauncher.json'
+    out.append((n, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', n), False))
     return out
 
 

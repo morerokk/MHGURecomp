@@ -1,0 +1,31 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "MHGU Recomp",
+  "repo": "morerokk/MHGURecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "A folder with the exefs and romfs folders of your own Monster Hunter Generations Ultimate (version 1.4.0).",
+      "role": "game",
+      "formats": [{ "type": "folder" }],
+      "into": "data",
+      "contains": ["exefs/main", "romfs"]
+    }
+  ],
+  "start": {
+    "program": ["mhgurecomp.exe", "mhgurecomp"],
+    "env": { "MHGU_SAVE_DIR": "{data}/save" }
+  },
+  "saves": ["{data}/save"],
+  "folders": {
+    "saves": [{ "path": "{data}/save" }],
+    "mods": [{ "path": "{install}/mods" }],
+    "logs": [{ "path": "{install}" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves", "open": "saves" },
+    { "id": "mods", "label": "Mods", "open": "mods" },
+    { "id": "logs", "label": "Logs", "help": "log.txt is the latest run.", "open": "logs" }
+  ]
+}
