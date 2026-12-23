@@ -49,13 +49,13 @@ class Neon:
     def dp(self, w, pc):
         Ubit = bit(w, 24)
         if bit(w, 23) == 0:
-            return self.three_same(w, Ubit)
+            return self.three_same(w, Ubit, pc)
         if bits(w, 19, 3) == 0 and bit(w, 7) == 0 and bit(w, 4) == 1:
             return self.modified_imm(w)
         if bits(w, 20, 2) != 3 and bit(w, 4) == 0:
             if bit(w, 6) == 0:
                 return self.three_diff(w, Ubit)
-            return self.two_scalar(w, Ubit)
+            return self.two_scalar(w, Ubit, pc)
         if Ubit and bits(w, 20, 2) == 3 and bits(w, 16, 2) == 0 and bits(w, 18, 2) == 0 and bits(w, 8, 3) == 3 \
                 and bit(w, 4) == 0:
             return self.aes(w)
@@ -63,12 +63,12 @@ class Neon:
             return self.vext(w)
         if Ubit and bits(w, 20, 2) == 3 and bit(w, 11) == 0 and bit(w, 4) == 0:  # (bits 11:8 10xx: VTBL / VTBX)
             return self.two_misc(w, pc)
-        if Ubit and bits(w, 20, 2) == 3 and bits(w, 10, 2) == 2:
+        if Ubit and bits(w, 20, 2) == 3 and bits(w, 10, 2) == 2 and bit(w, 4) == 0:  # (bit 4: shifts, VSHLL.U32 #16..)
             return self.vtbl(w)
-        if Ubit and bits(w, 20, 2) == 3 and bits(w, 7, 5) == 0b11000:
+        if Ubit and bits(w, 20, 2) == 3 and bits(w, 7, 5) == 0b11000 and bit(w, 4) == 0:
             return self.vdup_scalar(w)
         if bit(w, 4) == 1 and bit(w, 7) == 0 or bit(w, 7) == 1 and bit(w, 4) == 1:
-            return self.shift_imm(w)
+            return self.shift_imm(w, pc)
         raise U()(f'neon dp {w:08x}')
 
     def regs3(self, w):
@@ -76,10 +76,16 @@ class Neon:
         d, n, m = reg(bits(w, 12, 4), bit(w, 22)), reg(bits(w, 16, 4), bit(w, 7)), reg(bits(w, 0, 4), bit(w, 5))
         return Q, d, n, m
 
-    def three_same(self, w, Ubit):
+    def call(self, fn, w, pc):
+        """A form not written out inline: runtime/neon.c does it (the interpreter's own), or refuses the encoding."""
+        return f'if (!{fn}(c, 0x{w:08x}u)) rt_udf(c, 0x{pc:x}u);'
+
+    def three_same(self, w, Ubit, pc):
         A, B, C = bits(w, 8, 4), bit(w, 4), bits(w, 20, 2)
         Q, d, n, m = self.regs3(w)
         nd = 2 if Q else 1
+        if Q and (d | n | m) & 1:  # (UNDEFINED)
+            return self.call('neon_3same', w, pc)
         if A == 1 and B == 1:  # bitwise
             out = []
             for i in range(nd):
@@ -91,16 +97,20 @@ class Neon:
             out += [f'c->v.d[{d + i}] = t{i};' for i in range(nd)]
             return '{ ' + ' '.join(out) + ' }'
         size = 8 << C
+        if A == 0xC and not B:  # (SHA1 / SHA256: not supported)
+            raise U()(f'neon 3same {w:08x}')
+        if (Q or size == 64) and A in (0xA, 0xB) or A >= 0xD and C & 1 or \
+                Q and Ubit and not B and (A == 0xF or A == 0xD and C < 2) or \
+                size == 64 and (A in (3, 6, 7, 9) or A in (0, 1, 2) and not B or A == 8 and B):
+            return self.call('neon_3same', w, pc)  # (UNDEFINED ones, and VQDMULH's Q form)
         if A == 0xD and not B and not Ubit:  # VADD / VSUB float
-            if bit(w, 20):
-                raise U()('f16')
             op = '-' if bit(w, 21) else '+'
             return self.lanes_f(d, n, m, Q, lambda a, b: f'{a} {op} {b}')
         if A == 0xD and B and Ubit and not bit(w, 21):  # VMUL float
             return self.lanes_f(d, n, m, Q, lambda a, b: f'{a} * {b}')
         if A == 0xD and B and not Ubit:  # VMLA / VMLS float
             op = '-' if bit(w, 21) else '+'
-            return self.lanes_f(d, n, m, Q, lambda a, b, r=None: f'{{R}} {op} {a} * {b}', acc=True)
+            return self.lanes_f(d, n, m, Q, lambda a, b, r=None: f'{{R}} {op} nftz({a} * {b})', acc=True)
         if A == 0xD and not B and Ubit and not bit(w, 21):  # VPADD float
             return self.pairwise_f(d, n, m, lambda a, b: f'{a} + {b}')
         if A == 0xD and not B and Ubit and bit(w, 21):  # VABD float
@@ -118,7 +128,7 @@ class Neon:
             elif Ubit and bit(w, 21):
                 cmp = '>'
             else:
-                raise U()('vc float')
+                return self.call('neon_3same', w, pc)
             return self.lanes_fi(d, n, m, Q, lambda a, b: f'({a} {cmp} {b}) ? 0xFFFFFFFFu : 0u')
         if A == 0xF and B and not Ubit:  # VRECPS / VRSQRTS
             fn = 'vrsqrts_f' if bit(w, 21) else 'vrecps_f'
@@ -145,9 +155,9 @@ class Neon:
             if Ubit:
                 return self.lanes_i(d, n, m, Q, size, lambda a, b, ut, st: f'({a} {op} {b}) ? {a} : {b}')
             return self.lanes_i(d, n, m, Q, size, lambda a, b, ut, st: f'(({st}){a} {op} ({st}){b}) ? {a} : {b}')
-        if A == 0 and B:  # VQADD
+        if A == 0 and B and size < 64:  # VQADD
             return self.lanes_sat(d, n, m, Q, size, Ubit, '+')
-        if A == 2 and B:  # VQSUB
+        if A == 2 and B and size < 64:  # VQSUB
             return self.lanes_sat(d, n, m, Q, size, Ubit, '-')
         if A == 4 and not B:  # VSHL (register)
             return self.lanes_i(d, n, m, Q, size, lambda a, b, ut, st: self.vshl_expr(b, a, ut, st, size, Ubit), swap=True)
@@ -163,7 +173,8 @@ class Neon:
             if Ubit:
                 return self.lanes_i(d, n, m, Q, size, lambda a, b, ut, st: f'({ut})({a} > {b} ? {a} - {b} : {b} - {a})')
             return self.lanes_i(d, n, m, Q, size, lambda a, b, ut, st: f'({ut})(({st}){a} > ({st}){b} ? {a} - {b} : {b} - {a})')
-        raise U()(f'neon 3same {w:08x}')
+        # VHSUB / VQSHL / VRSHL / VQRSHL / VABA / VMUL.P8 / VQDMULH / VQRDMULH / VFMA / VFMS / VACGE / VACGT / VMAXNM / VMINNM
+        return self.call('neon_3same', w, pc)
 
     def vshl_expr(self, sh, v, ut, st, size, Ubit):
         s = f'(int8_t){sh}'
@@ -233,8 +244,6 @@ class Neon:
             wide = 'int64_t'
         for i in range(cnt):
             a, b = lane(n, i, size), lane(m, i, size)
-            if size == 64:
-                raise U()('vqadd 64')
             ca = f'({wide})({ut}){a}' if unsigned else f'({wide})({st}){a}'
             cb = f'({wide})({ut}){b}' if unsigned else f'({wide})({st}){b}'
             out.append(f'int64_t s{i} = {ca} {op} {cb}; if (s{i} > {hi}ll) {{ s{i} = {hi}ll; c->fpscr |= 1u << 27; }} '
@@ -321,7 +330,7 @@ class Neon:
         out += [f'{lane(d, i, wide)} = t{i};' for i in range(cnt)]
         return '{ ' + ' '.join(out) + ' }'
 
-    def two_scalar(self, w, Q):
+    def two_scalar(self, w, Q, pc):
         """VMUL / VMLA / VMLS by scalar (integer and float), VMULL / VMLAL by scalar."""
         A = bits(w, 8, 4)
         size = 8 << bits(w, 20, 2)
@@ -331,6 +340,8 @@ class Neon:
         else:
             m, idx = bits(w, 0, 4), bit(w, 5)
         F = A & 1
+        if size == 8 or (d & 1 if A in (2, 6, 10) else Q and (d | n) & 1) or F and A < 10 and size == 16:
+            return self.call('neon_scalar', w, pc)  # (UNDEFINED)
         cnt = (128 if Q else 64) // size
         op = A >> 2
         if A in (0, 1, 4, 5, 8, 9):  # same-width forms
@@ -338,7 +349,7 @@ class Neon:
                 s = f'nftz(c->v.f[{m * 2 + idx}])'
                 out = []
                 for i in range(cnt):
-                    prod = f'{fin(n + i // 2, i % 2)} * {s}'
+                    prod = f'nftz({fin(n + i // 2, i % 2)} * {s})'
                     e = {0: f'{fin(d + i // 2, i % 2)} + {prod}', 1: f'{fin(d + i // 2, i % 2)} - {prod}', 2: prod}[op]
                     out.append(f'float t{i} = nftz({e});')
                 out += [f'{flane(d + i // 2, i % 2)} = t{i};' for i in range(cnt)]
@@ -367,7 +378,7 @@ class Neon:
                 out.append(f'{wt} t{i} = {p};')
             out += [f'{lane(d, i, wide)} = t{i};' for i in range(64 // size)]
             return '{ ' + ' '.join(out) + ' }'
-        raise U()(f'neon scalar {w:08x}')
+        return self.call('neon_scalar', w, pc)  # VQDMLAL / VQDMLSL / VQDMULL / VQDMULH / VQRDMULH
 
     def aes(self, w):
         d, m = reg(bits(w, 12, 4), bit(w, 22)), reg(bits(w, 0, 4), bit(w, 5))
@@ -542,7 +553,7 @@ class Neon:
                        f'{lane(d, i + 1, size)} = b; {lane(m, i, size)} = a; }}')
         return '{ ' + ' '.join(out) + ' }'
 
-    def shift_imm(self, w):
+    def shift_imm(self, w, pc):
         """VSHR / VSRA / VSHL / VSHLL / VSHRN / VMOVL by immediate (L:imm6 encodes size and amount)."""
         Ubit = bit(w, 24)
         L = bit(w, 7)
@@ -563,6 +574,8 @@ class Neon:
             else:
                 raise U()('neon shift size')
             shift = imm6 - size
+        if d & 1 if A == 10 else m & 1 if A == 8 else Q and (d | m) & 1:
+            return self.call('neon_shift', w, pc)  # (UNDEFINED)
         ut, st, _ = LANE_T[size]
         if A == 0 or A == 1:  # VSHR / VSRA: amount = size - shift
             amt = size - shift if not L else 64 - imm6
@@ -596,7 +609,8 @@ class Neon:
             out = [f'{ut_n} t{i} = ({ut_n})({lane(m, i, wide)} >> {amt});' for i in range(cnt)]
             out += [f'{lane(d, i, size)} = t{i};' for i in range(cnt)]
             return '{ ' + ' '.join(out) + ' }'
-        raise U()(f'neon shift {w:08x}')
+        # VRSHR / VRSRA / VSRI / VSLI / VQSHL / VQSHLU / VRSHRN / VQ{R}SHR{U}N / VCVT with fixed point
+        return self.call('neon_shift', w, pc)
 
     # ------------------------------------------------------------ loads / stores
     def ldst(self, w, pc):

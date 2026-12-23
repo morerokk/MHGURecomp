@@ -1,6 +1,7 @@
 // Advanced SIMD (NEON) helpers called by recompiled code (runtime/neon_rt.h): the ARMv8 AES instructions, and the
-// "two registers, miscellaneous" and "three registers of different lengths" groups (also the interpreter's).
+// data processing groups the lifter does not write out inline (also the interpreter's, which runs all of them here).
 // The state is the 16 bytes of a q register, column-major as in FIPS-197 (byte i = row i % 4, column i / 4).
+#pragma STDC FP_CONTRACT OFF  // (VMLA rounds twice: hosts with fused multiply-adds, AArch64, must not use them for it)
 #include "neon_rt.h"
 
 static const uint8_t sbox[256] = {
@@ -332,5 +333,260 @@ int neon_3diff(Cpu *c, uint32_t w) {
         t[i] = r;
     }
     for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, narrow ? size : wide, t[i]);
+    return 1;
+}
+
+// ---------------------------------------------------------------- shifts and saturation, shared by the groups below
+typedef __int128 i128;
+static uint64_t sat128(Cpu *c, i128 v, uint32_t size, uint32_t U) {  // to a signed / unsigned lane (FPSCR.QC when clipped)
+    i128 hi = ((i128)1 << (U ? size : size - 1)) - 1, lo = U ? 0 : -hi - 1;
+    if (v > hi) { v = hi; c->fpscr |= 1u << 27; }
+    if (v < lo) { v = lo; c->fpscr |= 1u << 27; }
+    return (uint64_t)v;
+}
+static i128 widen(uint64_t a, uint32_t size, uint32_t U) { return U ? (i128)a : (i128)sx(a, size); }
+static i128 shr(i128 v, uint32_t k, uint32_t round) {  // v >> k (k up to 64 matters: further only repeats the sign)
+    if (k > 66) k = 66;
+    return (v + (round && k ? (i128)1 << (k - 1) : 0)) >> k;
+}
+static uint64_t shl_sat(Cpu *c, i128 v, uint32_t k, uint32_t size, uint32_t U) {  // v << k, saturated
+    if (k >= size && v) v = v > 0 ? (i128)1 << 100 : -((i128)1 << 100);
+    else if (v) v *= (i128)1 << k;
+    return sat128(c, v, size, U);
+}
+static uint64_t shift_reg(Cpu *c, uint64_t a, int s, uint32_t size, uint32_t U, uint32_t round, uint32_t sat) {
+    i128 v = widen(a, size, U);  // VSHL / VRSHL / VQSHL / VQRSHL by a register lane: right when negative
+    if (s < 0) return (uint64_t)shr(v, (uint32_t)-s, round);
+    if (sat) return shl_sat(c, v, (uint32_t)s, size, U);
+    return s >= (int)size ? 0 : a << s;
+}
+static uint64_t qdmulh(Cpu *c, uint64_t a, uint64_t b, uint32_t size, uint32_t round) {  // VQDMULH / VQRDMULH
+    i128 p = (i128)sx(a, size) * sx(b, size) * 2;
+    return sat128(c, (p + (round ? (i128)1 << (size - 1) : 0)) >> size, size, 0);
+}
+static inline float fin(Cpu *c, uint32_t d, uint32_t i) { return nftz(c->v.f[d * 2 + i]); }
+
+// ---------------------------------------------------------------- three registers of the same length
+// (ARM ARM A7.4.1): the operation is A = bits 11:8, B = bit 4 and U = bit 24; float ones also have bit 21.
+static int snan(float f) { uint32_t u = f2u(f) & 0x7FFFFFFFu; return u > 0x7F800000u && u < 0x7FC00000u; }
+#define F3(a, b, u, o) (((a) & 3) << 3 | (b) << 2 | (u) << 1 | (o))
+static int same_float(Cpu *c, uint32_t w, uint32_t d, uint32_t n, uint32_t m) {
+    uint32_t A = BITS(w, 8, 4), Q = BIT(w, 6), k = Q ? 4 : 2, op = F3(A, BIT(w, 4), BIT(w, 24), BIT(w, 21)), t[4];
+    if (BIT(w, 20)) return 0;  // (half-precision lanes: ARMv8.2; with A = 12 VQRDMLSH, ARMv8.1)
+    if (op == F3(0xD, 0, 1, 0) || op == F3(0xF, 0, 1, 0) || op == F3(0xF, 0, 1, 1)) {  // VPADD / VPMAX / VPMIN
+        if (Q) return 0;
+        for (uint32_t i = 0; i < 2; i++) {
+            uint32_t s = i ? m : n;
+            float a = fin(c, s, 0), b = fin(c, s, 1);
+            t[i] = f2u(nftz(A == 0xD ? a + b : BIT(w, 21) ? vmin_f(a, b) : vmax_f(a, b)));
+        }
+        c->v.s[d * 2] = t[0];
+        c->v.s[d * 2 + 1] = t[1];
+        return 1;
+    }
+    for (uint32_t i = 0; i < k; i++) {
+        float a = fin(c, n, i), b = fin(c, m, i), r;
+        int x = -1;  // (a compare's result)
+        switch (op) {
+        case F3(0xC, 1, 0, 0): r = fmaf(a, b, fin(c, d, i)); break;  // VFMA
+        case F3(0xC, 1, 0, 1): r = fmaf(-a, b, fin(c, d, i)); break;  // VFMS
+        case F3(0xD, 0, 0, 0): r = a + b; break;  // VADD
+        case F3(0xD, 0, 0, 1): r = a - b; break;  // VSUB
+        case F3(0xD, 0, 1, 1): r = fabsf(a - b); break;  // VABD
+        case F3(0xD, 1, 0, 0): r = fin(c, d, i) + nftz(a * b); break;  // VMLA (rounded twice)
+        case F3(0xD, 1, 0, 1): r = fin(c, d, i) - nftz(a * b); break;  // VMLS
+        case F3(0xD, 1, 1, 0): r = a * b; break;  // VMUL
+        case F3(0xE, 0, 0, 0): x = a == b; break;  // VCEQ
+        case F3(0xE, 0, 1, 0): x = a >= b; break;  // VCGE
+        case F3(0xE, 0, 1, 1): x = a > b; break;  // VCGT
+        case F3(0xE, 1, 1, 0): x = fabsf(a) >= fabsf(b); break;  // VACGE
+        case F3(0xE, 1, 1, 1): x = fabsf(a) > fabsf(b); break;  // VACGT
+        case F3(0xF, 0, 0, 0): r = vmax_f(a, b); break;  // VMAX
+        case F3(0xF, 0, 0, 1): r = vmin_f(a, b); break;  // VMIN
+        case F3(0xF, 1, 0, 0): r = vrecps_f(a, b); break;  // VRECPS
+        case F3(0xF, 1, 0, 1): r = vrsqrts_f(a, b); break;  // VRSQRTS
+        case F3(0xF, 1, 1, 0): case F3(0xF, 1, 1, 1):  // VMAXNM / VMINNM (a quiet NaN loses to a number)
+            r = snan(a) || snan(b) ? u2f(0x7FC00000u) : BIT(w, 21) ? vminnm_f(a, b) : vmaxnm_f(a, b);
+            break;
+        default: return 0;  // (the SHA ones; ARMv8.1; UNDEFINED)
+        }
+        t[i] = x >= 0 ? (x ? 0xFFFFFFFFu : 0) : f2u(nftz(r));
+    }
+    for (uint32_t i = 0; i < k; i++) c->v.s[d * 2 + i] = t[i];
+    return 1;
+}
+
+int neon_3same(Cpu *c, uint32_t w) {
+    uint32_t A = BITS(w, 8, 4), B = BIT(w, 4), sz = BITS(w, 20, 2), size = 8u << sz, U = BIT(w, 24), Q = BIT(w, 6);
+    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
+    if (Q && ((d | n | m) & 1)) return 0;
+    if (A >= 0xC) return same_float(c, w, d, n, m);
+    uint64_t t[16];
+    if (A == 1 && B) {  // bitwise
+        for (uint32_t i = 0; i < Q + 1; i++) {
+            uint64_t a = c->v.d[n + i], b = c->v.d[m + i], r = c->v.d[d + i];
+            switch ((U << 2) | sz) {
+            case 0: t[i] = a & b; break;  // VAND
+            case 1: t[i] = a & ~b; break;  // VBIC
+            case 2: t[i] = a | b; break;  // VORR
+            case 3: t[i] = a | ~b; break;  // VORN
+            case 4: t[i] = a ^ b; break;  // VEOR
+            case 5: t[i] = (r & a) | (~r & b); break;  // VBSL
+            case 6: t[i] = (a & b) | (r & ~b); break;  // VBIT
+            default: t[i] = (r & b) | (a & ~b); break;  // VBIF
+            }
+        }
+        for (uint32_t i = 0; i < Q + 1; i++) c->v.d[d + i] = t[i];
+        return 1;
+    }
+    // (64-bit lanes: VADD / VSUB, VQADD / VQSUB and the shifts)
+    if (sz == 3 && !(A == 8 && !B) && !((A == 0 || A == 2) && B) && A != 4 && A != 5) return 0;
+    if (A == 9 && B && U && sz) return 0;  // (VMUL.P8 only)
+    if (A == 0xB && !B && sz == 0) return 0;  // (VQDMULH / VQRDMULH: S16, S32)
+    if (A == 0xB && B && U) return 0;  // (VQRDMLAH: ARMv8.1)
+    if (A == 0xA || (A == 0xB && B)) {  // VPMAX / VPMIN / VPADD
+        uint32_t per = 64 / size;
+        if (Q) return 0;
+        for (uint32_t i = 0; i < per; i++) {
+            uint32_t s = i < per / 2 ? n : m, k = i % (per / 2) * 2;
+            uint64_t a = lget(c, s, k, size), b = lget(c, s, k + 1, size);
+            int gt = U ? a > b : sx(a, size) > sx(b, size);
+            t[i] = A == 0xB ? a + b : (B ? !gt : gt) ? a : b;
+        }
+        for (uint32_t i = 0; i < per; i++) lset(c, d, i, size, t[i]);
+        return 1;
+    }
+    uint32_t cnt = (Q ? 128 : 64) / size;
+    uint64_t mk = lmask(size);
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint64_t a = lget(c, n, i, size), b = lget(c, m, i, size), r;
+        int64_t sa = sx(a, size), sb = sx(b, size);
+        switch (A << 1 | B) {
+        case 0x00: r = U ? (a + b) >> 1 : (uint64_t)((sa + sb) >> 1); break;  // VHADD
+        case 0x01: r = sat128(c, widen(a, size, U) + widen(b, size, U), size, U); break;  // VQADD
+        case 0x02: r = U ? (a + b + 1) >> 1 : (uint64_t)((sa + sb + 1) >> 1); break;  // VRHADD
+        case 0x04: r = (uint64_t)((U ? (int64_t)(a - b) : sa - sb) >> 1); break;  // VHSUB
+        case 0x05: r = sat128(c, widen(a, size, U) - widen(b, size, U), size, U); break;  // VQSUB
+        case 0x06: r = (U ? a > b : sa > sb) ? mk : 0; break;  // VCGT
+        case 0x07: r = (U ? a >= b : sa >= sb) ? mk : 0; break;  // VCGE
+        case 0x08: case 0x09: case 0x0A: case 0x0B:  // VSHL / VQSHL / VRSHL / VQRSHL: the value is m, the shift n
+            r = shift_reg(c, b, (int8_t)a, size, U, A == 5, B);
+            break;
+        case 0x0C: r = (U ? a > b : sa > sb) ? a : b; break;  // VMAX
+        case 0x0D: r = (U ? a < b : sa < sb) ? a : b; break;  // VMIN
+        case 0x0E: case 0x0F:  // VABD / VABA
+            r = (U ? a > b : sa > sb) ? a - b : b - a;
+            if (B) r += lget(c, d, i, size);
+            break;
+        case 0x10: r = U ? a - b : a + b; break;  // VADD / VSUB
+        case 0x11: r = (U ? a == b : (a & b) != 0) ? mk : 0; break;  // VCEQ / VTST
+        case 0x12: r = U ? lget(c, d, i, size) - a * b : lget(c, d, i, size) + a * b; break;  // VMLA / VMLS
+        case 0x13:  // VMUL
+            r = U ? 0 : a * b;
+            if (U) for (uint32_t k = 0; k < 8; k++) if ((b >> k) & 1) r ^= a << k;
+            break;
+        case 0x16: r = qdmulh(c, a, b, size, U); break;  // VQDMULH / VQRDMULH
+        default: return 0;
+        }
+        t[i] = r;
+    }
+    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
+    return 1;
+}
+
+// ---------------------------------------------------------------- two registers and a scalar
+// (ARM ARM A7.4.3): A = bits 11:8; bit 24 is Q in the same-length forms and U in the long ones.
+int neon_scalar(Cpu *c, uint32_t w) {
+    uint32_t A = BITS(w, 8, 4), sz = BITS(w, 20, 2), size = 8u << sz, Q = BIT(w, 24), wide = size * 2, m, idx;
+    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7));
+    if (sz == 0 || sz == 3 || A >= 0xE) return 0;  // (14, 15: VQRDMLAH / VQRDMLSH, ARMv8.1)
+    if (sz == 1) { m = BITS(w, 0, 3); idx = (BIT(w, 5) << 1) | BIT(w, 3); }
+    else { m = BITS(w, 0, 4); idx = BIT(w, 5); }
+    uint64_t s = lget(c, m, idx, size), t[8];
+    if ((A & 2) && A < 0xC) {  // VMLAL / VMLSL / VMULL (2, 6, 10), VQDMLAL / VQDMLSL / VQDMULL (3, 7, 11: signed)
+        uint32_t k = 64 / size;
+        if ((d & 1) || ((A & 1) && Q)) return 0;
+        for (uint32_t i = 0; i < k; i++) {
+            uint64_t a = lget(c, n, i, size), acc = lget(c, d, i, wide);
+            uint64_t p = Q ? a * s : (uint64_t)(sx(a, size) * sx(s, size));
+            if (A & 1) {  // (as neon_3diff's)
+                int64_t q = qadd(c, (int64_t)p, (int64_t)p, wide);
+                t[i] = (uint64_t)(A == 0xB ? q : qadd(c, sx(acc, wide), A == 3 ? q : -q, wide));
+            } else t[i] = A == 2 ? acc + p : A == 6 ? acc - p : p;
+        }
+        for (uint32_t i = 0; i < k; i++) lset(c, d, i, wide, t[i]);
+        return 1;
+    }
+    if (Q && ((d | n) & 1)) return 0;
+    uint32_t cnt = (Q ? 128 : 64) / size;
+    if ((A & 1) && A < 0xC) {  // VMLA / VMLS / VMUL float
+        if (sz == 1) return 0;  // (half-precision lanes)
+        float fs = nftz(u2f((uint32_t)s));
+        for (uint32_t i = 0; i < cnt; i++) {
+            float p = nftz(fin(c, n, i) * fs), r = A == 1 ? fin(c, d, i) + p : A == 5 ? fin(c, d, i) - p : p;
+            t[i] = f2u(nftz(r));
+        }
+    } else {
+        for (uint32_t i = 0; i < cnt; i++) {
+            uint64_t a = lget(c, n, i, size);
+            t[i] = A >= 0xC ? qdmulh(c, a, s, size, A & 1)  // VQDMULH / VQRDMULH
+                 : A == 0 ? lget(c, d, i, size) + a * s : A == 4 ? lget(c, d, i, size) - a * s : a * s;  // VMLA / VMLS / VMUL
+        }
+    }
+    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
+    return 1;
+}
+
+// ---------------------------------------------------------------- two registers and a shift amount
+// (ARM ARM A7.4.4): L:imm6 (bits 7, 21:16) is the lane size and the amount, A = bits 11:8, U = bit 24. The narrowing
+// ones' size is the result's, VSHLL's the source's.
+int neon_shift(Cpu *c, uint32_t w) {
+    uint32_t U = BIT(w, 24), L = BIT(w, 7), imm6 = BITS(w, 16, 6), A = BITS(w, 8, 4), Q = BIT(w, 6);
+    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
+    uint32_t size = L ? 64 : imm6 >= 32 ? 32 : imm6 >= 16 ? 16 : 8, wide = size * 2;
+    if (!L && imm6 < 8) return 0;  // (one register and a modified immediate)
+    uint32_t left = L ? imm6 : imm6 - size, right = size - left;  // (amounts: left 0.., right 1..size)
+    uint64_t t[16], mk = lmask(size);
+    if (A == 8 || A == 9) {  // V{Q}{R}SHR{U}N: Q is "rounding"; A = 8: VSHRN / VRSHRN, with U signed to unsigned
+        uint32_t k = 64 / size;
+        if (L || (m & 1)) return 0;
+        for (uint32_t i = 0; i < k; i++) {
+            i128 v = shr(widen(lget(c, m, i, wide), wide, A == 9 && U), right, Q);
+            t[i] = A == 8 && !U ? (uint64_t)v : sat128(c, v, size, U);
+        }
+        for (uint32_t i = 0; i < k; i++) lset(c, d, i, size, t[i]);
+        return 1;
+    }
+    if (A == 0xA) {  // VSHLL / VMOVL
+        uint32_t k = 64 / size;
+        if (L || Q || (d & 1)) return 0;
+        for (uint32_t i = 0; i < k; i++) t[i] = (uint64_t)widen(lget(c, m, i, size), size, U) << left;
+        for (uint32_t i = 0; i < k; i++) lset(c, d, i, wide, t[i]);
+        return 1;
+    }
+    if (Q && ((d | m) & 1)) return 0;
+    if (A >= 0xB && (A < 0xE || size != 32)) return 0;  // (12, 13: half-precision lanes)
+    if (!U && (A == 4 || A == 6)) return 0;
+    uint32_t cnt = (Q ? 128 : 64) / size;
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint64_t a = lget(c, m, i, size), r;
+        switch (A) {
+        case 0: case 1: case 2: case 3:  // VSHR / VSRA / VRSHR / VRSRA
+            r = (uint64_t)shr(widen(a, size, U), right, A >> 1);
+            if (A & 1) r += lget(c, d, i, size);
+            break;
+        case 4: r = right == 64 ? 0 : a >> right; r |= lget(c, d, i, size) & ~(right == 64 ? 0 : mk >> right); break;  // VSRI
+        case 5: r = a << left; if (U) r |= lget(c, d, i, size) & ((1ull << left) - 1); break;  // VSHL / VSLI
+        case 6: r = shl_sat(c, sx(a, size), left, size, 1); break;  // VQSHLU
+        case 7: r = shl_sat(c, widen(a, size, U), left, size, U); break;  // VQSHL
+        case 0xE: r = f2u((float)ldexp(U ? (double)(uint32_t)a : (double)(int32_t)a, -(int)right)); break;  // VCVT from fixed
+        default: {  // VCVT to fixed
+            double f = nftz(u2f((uint32_t)a));
+            r = U ? vcvt_fx_u(f, (int)right, 32) : vcvt_fx_s(f, (int)right, 32);
+        }
+        }
+        t[i] = r;
+    }
+    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
     return 1;
 }

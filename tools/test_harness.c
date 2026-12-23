@@ -23,7 +23,8 @@ void fnprof_hit(uint32_t a, uint32_t lr, uint32_t r0) { (void)a; (void)lr; (void
 void rt_dispatch(Cpu *c) { (void)c; abort(); }
 void rt_svc(Cpu *c, uint32_t imm, uint32_t pc) { (void)c; (void)imm; (void)pc; abort(); }
 void rt_bkpt(Cpu *c, uint32_t imm, uint32_t pc) { (void)c; (void)imm; (void)pc; abort(); }
-void rt_udf(Cpu *c, uint32_t pc) { (void)c; (void)pc; abort(); }
+void rt_fatal_trace(void);
+void rt_udf(Cpu *c, uint32_t pc) { (void)c; (void)pc; rt_fatal_trace(); }  // (lifted code refusing an encoding)
 void rt_thumb(Cpu *c, uint32_t pc) { (void)c; (void)pc; abort(); }
 uint64_t rt_ticks(void) { return 0; }
 // (runtime/interp.c, --interp / --interp-ops / --jit, and below.) An instruction the interpreter refuses (its FATAL) goes

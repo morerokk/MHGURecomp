@@ -3,8 +3,9 @@ words sampled from a module's code run as blocks of their own on random states (
 function entries on random registers and memory (`prog`, Linux: it forks). tools/test_lift.py --jit checks the
 translations against Unicorn instead (one instruction at a time, x86-64 only).
 
-Usage: test_jit.py <nso> <base> [--words N] [--prog N] [--seed S] [--neon-3diff] [--a64] [--wsl DISTRO]
---neon-3diff: `words` on test_lift.py's battery of that NEON group (its valid words) instead, no whole runs.
+Usage: test_jit.py <nso> <base> [--words N] [--prog N] [--seed S] [--neon GROUP] [--a64] [--wsl DISTRO]
+--neon 3diff | 3same | scalar | shift: `words` on test_lift.py's battery of that NEON group (its valid words) instead, no
+whole runs.
 --a64: the AArch64 back end, cross-built (clang --target=aarch64-linux-gnu, the distro's aarch64-linux-gnu-gcc
 sysroot) and run under qemu-aarch64. --wsl DISTRO: build and run inside that WSL distro (from Windows; prog needs
 Linux, so it is skipped on Windows without it). Needs clang. Exit status 0 when nothing differs.
@@ -36,7 +37,7 @@ def main():
     ap.add_argument('--prog', type=int, default=400)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--functions', type=int, default=4000)
-    ap.add_argument('--neon-3diff', action='store_true')
+    ap.add_argument('--neon', choices=('3diff', '3same', 'scalar', 'shift'))
     ap.add_argument('--a64', action='store_true')
     ap.add_argument('--wsl')
     args = ap.parse_args()
@@ -47,7 +48,7 @@ def main():
     order = sorted(starts)
     nxt = {a: (order[i + 1] if i + 1 < len(order) else m.hi) for i, a in enumerate(order)}
     words, seen = [], set()
-    for a in [] if args.neon_3diff else starts[:args.functions]:
+    for a in [] if args.neon else starts[:args.functions]:
         code, _, _, _ = m.scan(a, nxt[a])
         for x in sorted(code):
             w = m.word(x)
@@ -58,11 +59,14 @@ def main():
             words.append((x, w))
     rng.shuffle(words)
     words = words[:args.words]
-    if args.neon_3diff:
-        from test_lift import CODE, neon_3diff_words
-        words = [(CODE + 4 * k, w) for k, (w, _, valid) in enumerate(neon_3diff_words()) if valid]
+    if args.neon:
+        import capstone
+        from test_lift import CODE, neon_3diff_words, neon_group_words
+        cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM | capstone.CS_MODE_V8)
+        words = neon_3diff_words() if args.neon == '3diff' else neon_group_words(args.neon, cs)
+        words = [(CODE + 4 * k, w) for k, (w, _, valid) in enumerate(words) if valid]
         args.prog = 0
-    name = 'mhgu_test_jit' + ('_a64' if args.a64 else '') + ('_3diff' if args.neon_3diff else '')  # (runs side by side)
+    name = 'mhgu_test_jit' + ('_a64' if args.a64 else '') + ('_' + args.neon if args.neon else '')  # (runs side by side)
     work = os.path.join(os.environ.get('TEMP', '/tmp'), name)
     os.makedirs(work, exist_ok=True)
     open(os.path.join(work, 'words.txt'), 'w').write(''.join('%x %08x\n' % xw for xw in words))

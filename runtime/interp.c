@@ -892,133 +892,10 @@ static inline void lset(Cpu *c, uint32_t d, uint32_t i, uint32_t size, uint64_t 
     default: c->v.d[d + i] = v; break;
     }
 }
-static inline int64_t sx(uint64_t v, uint32_t size) { return size == 64 ? (int64_t)v : (int64_t)(v << (64 - size)) >> (64 - size); }
-static inline uint64_t lmask(uint32_t size) { return size == 64 ? ~0ull : (1ull << size) - 1; }
-static inline float fin(Cpu *c, uint32_t d, uint32_t i) { return nftz(c->v.f[d * 2 + i]); }
 
-static void three_same(Cpu *c, uint32_t pc, uint32_t w) {
-    uint32_t A = BITS(w, 8, 4), B = BIT(w, 4), C = BITS(w, 20, 2), U = BIT(w, 24), Q = BIT(w, 6);
-    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
-    uint32_t nd = Q ? 2 : 1, b21 = BIT(w, 21);
-    if (Q) q_even(pc, w, d | n | m);
-    if (A == 1 && B == 1) {  // bitwise
-        uint64_t t[2];
-        for (uint32_t i = 0; i < nd; i++) {
-            uint64_t a = c->v.d[n + i], b = c->v.d[m + i], r = c->v.d[d + i];
-            switch ((U << 2) | C) {
-            case 0: t[i] = a & b; break;
-            case 1: t[i] = a & ~b; break;
-            case 2: t[i] = a | b; break;
-            case 3: t[i] = a | ~b; break;
-            case 4: t[i] = a ^ b; break;
-            case 5: t[i] = (r & a) | (~r & b); break;  // VBSL
-            case 6: t[i] = (a & b) | (r & ~b); break;  // VBIT
-            default: t[i] = (r & b) | (a & ~b); break;  // VBIF
-            }
-        }
-        for (uint32_t i = 0; i < nd; i++) c->v.d[d + i] = t[i];
-        return;
-    }
-    uint32_t size = 8u << C;
-    // float lanes
-    int fop = -1;  // 0 add 1 sub 2 mul 3 mla 4 mls 5 abd 6 max 7 min 8 recps 9 rsqrts
-    if (A == 0xD && !B && !U) { if (BIT(w, 20)) bad(pc, w, "f16"); fop = b21 ? 1 : 0; }
-    else if (A == 0xD && B && U && !b21) fop = 2;
-    else if (A == 0xD && B && !U) fop = b21 ? 4 : 3;
-    else if (A == 0xD && !B && U && b21) fop = 5;
-    else if (A == 0xF && !B && !U) fop = b21 ? 7 : 6;
-    else if (A == 0xF && B && !U) fop = b21 ? 9 : 8;
-    if (fop >= 0) {
-        uint32_t k = Q ? 4 : 2;
-        float t[4];
-        for (uint32_t i = 0; i < k; i++) {
-            float a = fin(c, n, i), b = fin(c, m, i), e;
-            switch (fop) {
-            case 0: e = a + b; break;
-            case 1: e = a - b; break;
-            case 2: e = a * b; break;
-            case 3: e = fin(c, d, i) + a * b; break;
-            case 4: e = fin(c, d, i) - a * b; break;
-            case 5: e = fabsf(a - b); break;
-            case 6: e = vmax_f(a, b); break;
-            case 7: e = vmin_f(a, b); break;
-            case 8: e = vrecps_f(a, b); break;
-            default: e = vrsqrts_f(a, b); break;
-            }
-            t[i] = nftz(e);
-        }
-        for (uint32_t i = 0; i < k; i++) c->v.f[d * 2 + i] = t[i];
-        return;
-    }
-    if ((A == 0xD && !B && U && !b21) || (A == 0xF && !B && U)) {  // VPADD / VPMAX / VPMIN float
-        float a0 = fin(c, n, 0), a1 = fin(c, n, 1), b0 = fin(c, m, 0), b1 = fin(c, m, 1), t0, t1;
-        if (A == 0xD) { t0 = nftz(a0 + a1); t1 = nftz(b0 + b1); }
-        else if (b21) { t0 = nftz(vmin_f(a0, a1)); t1 = nftz(vmin_f(b0, b1)); }
-        else { t0 = nftz(vmax_f(a0, a1)); t1 = nftz(vmax_f(b0, b1)); }
-        c->v.f[d * 2] = t0;
-        c->v.f[d * 2 + 1] = t1;
-        return;
-    }
-    if (A == 0xE && !B) {  // VCEQ / VCGE / VCGT float
-        uint32_t k = Q ? 4 : 2, t[4];
-        if (!U && b21) bad(pc, w, "vc float");
-        for (uint32_t i = 0; i < k; i++) {
-            float a = fin(c, n, i), b = fin(c, m, i);
-            int r = !U ? a == b : !b21 ? a >= b : a > b;
-            t[i] = r ? 0xFFFFFFFFu : 0;
-        }
-        for (uint32_t i = 0; i < k; i++) c->v.s[d * 2 + i] = t[i];
-        return;
-    }
-    if ((A == 0xB && B && !U) || (A == 0xA && size < 64)) {  // VPADD / VPMAX / VPMIN integer
-        uint32_t per = 64 / size;
-        uint64_t vals[16], t[8];
-        for (uint32_t i = 0; i < per; i++) { vals[i] = lget(c, n, i, size); vals[per + i] = lget(c, m, i, size); }
-        for (uint32_t i = 0; i < per; i++) {
-            uint64_t a = vals[2 * i], b = vals[2 * i + 1];
-            bool gt = U ? a > b : sx(a, size) > sx(b, size);
-            t[i] = A == 0xB ? (a + b) & lmask(size) : (B ? !gt : gt) ? a : b;
-        }
-        for (uint32_t i = 0; i < per; i++) lset(c, d, i, size, t[i]);
-        return;
-    }
-    uint32_t cnt = (Q ? 128 : 64) / size;
-    uint64_t t[16], mk = lmask(size);
-    for (uint32_t i = 0; i < cnt; i++) {
-        uint64_t a = lget(c, n, i, size), b = lget(c, m, i, size), r;
-        int64_t sa = sx(a, size), sb = sx(b, size);
-        if (A == 8 && !B) r = U ? a - b : a + b;  // VADD / VSUB
-        else if (A == 9 && B && !U) r = a * b;  // VMUL
-        else if (A == 9 && !B) r = U ? lget(c, d, i, size) - a * b : lget(c, d, i, size) + a * b;  // VMLA / VMLS
-        else if (A == 8 && B) r = U ? (a == b ? mk : 0) : ((a & b) ? mk : 0);  // VCEQ / VTST
-        else if (A == 3) r = (U ? (B ? a >= b : a > b) : (B ? sa >= sb : sa > sb)) ? mk : 0;  // VCGT / VCGE
-        else if (A == 6) r = U ? ((B ? a < b : a > b) ? a : b) : ((B ? sa < sb : sa > sb) ? a : b);  // VMAX / VMIN
-        else if ((A == 0 || A == 2) && B) {  // VQADD / VQSUB
-            if (size == 64) bad(pc, w, "vqadd 64");
-            int64_t hi = U ? (int64_t)((1ull << size) - 1) : (int64_t)((1ull << (size - 1)) - 1);
-            int64_t lo = U ? 0 : -(int64_t)(1ull << (size - 1));
-            int64_t ca = U ? (int64_t)a : sa, cb = U ? (int64_t)b : sb, s = A == 0 ? ca + cb : ca - cb;
-            if (s > hi) { s = hi; c->fpscr |= 1u << 27; }
-            if (s < lo) { s = lo; c->fpscr |= 1u << 27; }
-            r = (uint64_t)s;
-        } else if (A == 4 && !B) {  // VSHL (register): value m, shift n
-            int s = (int8_t)a;
-            uint64_t v = b;
-            if (s >= 0) r = s >= (int)size ? 0 : v << s;
-            else if (U) r = -s >= (int)size ? 0 : v >> -s;
-            else r = (uint64_t)(sx(v, size) >> (-s >= (int)size ? (int)size - 1 : -s));
-        } else if (A == 1 && !B) {  // VRHADD
-            r = U ? (a + b + 1) >> 1 : (uint64_t)((sa + sb + 1) >> 1);
-        } else if (A == 0 && !B) {  // VHADD
-            r = U ? (a + b) >> 1 : (uint64_t)((sa + sb) >> 1);
-        } else if (A == 7 && !B) {  // VABD
-            r = U ? (a > b ? a - b : b - a) : (sa > sb ? a - b : b - a);
-        } else {
-            bad(pc, w, "neon 3same");
-        }
-        t[i] = r & mk;
-    }
-    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
+// The data processing groups are in runtime/neon.c, shared with the recompiled code: 0 = an encoding they refuse.
+static void neon_group(Cpu *c, uint32_t pc, uint32_t w, int (*f)(Cpu *, uint32_t), const char *what) {
+    if (!f(c, w)) bad(pc, w, what);
 }
 
 static void modified_imm(Cpu *c, uint32_t pc, uint32_t w) {
@@ -1059,56 +936,6 @@ static void modified_imm(Cpu *c, uint32_t pc, uint32_t w) {
     }
 }
 
-static uint64_t mul_wide(uint64_t a, uint64_t b, uint32_t size, int sgn) {
-    uint64_t x = sgn ? (uint64_t)sx(a, size) : a, y = sgn ? (uint64_t)sx(b, size) : b;
-    return x * y;
-}
-
-static void three_diff(Cpu *c, uint32_t pc, uint32_t w) {  // (runtime/neon.c, shared with the recompiled code)
-    if (!neon_3diff(c, w)) bad(pc, w, "neon 3diff");
-}
-
-static void two_scalar(Cpu *c, uint32_t pc, uint32_t w, uint32_t Q) {  // by-scalar forms (Q is bit 24)
-    uint32_t A = BITS(w, 8, 4), size = 8u << BITS(w, 20, 2);
-    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7)), m, idx;
-    if (size == 16) { m = BITS(w, 0, 3); idx = (BIT(w, 5) << 1) | BIT(w, 3); }
-    else { m = BITS(w, 0, 4); idx = BIT(w, 5); }
-    uint32_t F = A & 1, op = A >> 2, cnt = (Q ? 128 : 64) / size;
-    if (A == 0 || A == 1 || A == 4 || A == 5 || A == 8 || A == 9) {
-        if (Q) q_even(pc, w, d | n);
-        if (F) {
-            float s = nftz(c->v.f[m * 2 + idx]), t[4];
-            for (uint32_t i = 0; i < cnt; i++) {
-                float prod = fin(c, n, i) * s;
-                t[i] = nftz(op == 0 ? fin(c, d, i) + prod : op == 1 ? fin(c, d, i) - prod : prod);
-            }
-            for (uint32_t i = 0; i < cnt; i++) c->v.f[d * 2 + i] = t[i];
-            return;
-        }
-        uint64_t s = lget(c, m, idx, size), t[8];
-        for (uint32_t i = 0; i < cnt; i++) {
-            uint64_t prod = lget(c, n, i, size) * s;
-            t[i] = (op == 0 ? lget(c, d, i, size) + prod : op == 1 ? lget(c, d, i, size) - prod : prod) & lmask(size);
-        }
-        for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
-        return;
-    }
-    if (A == 2 || A == 6 || A == 0xA) {  // VMLAL / VMLSL / VMULL by scalar (U = bit 24)
-        q_even(pc, w, d);
-        uint32_t wide = size * 2, k = 64 / size;
-        uint64_t t[4], s = lget(c, m, idx, size);
-        for (uint32_t i = 0; i < k; i++) {
-            uint64_t p = mul_wide(lget(c, n, i, size), s, size, !Q);
-            if (A == 2) p = lget(c, d, i, wide) + p;
-            else if (A == 6) p = lget(c, d, i, wide) - p;
-            t[i] = p & lmask(wide);
-        }
-        for (uint32_t i = 0; i < k; i++) lset(c, d, i, wide, t[i]);
-        return;
-    }
-    bad(pc, w, "neon scalar");
-}
-
 static void vdup_core(Cpu *c, uint32_t w, uint32_t src) {
     uint32_t Q = BIT(w, 21), d = QREG(BITS(w, 16, 4), BIT(w, 7)), be = (BIT(w, 22) << 1) | BIT(w, 5);
     uint32_t size = be == 0 ? 32 : be == 1 ? 16 : be == 2 ? 8 : 0;
@@ -1129,61 +956,13 @@ static void two_misc(Cpu *c, uint32_t pc, uint32_t w) {  // (runtime/neon.c, sha
     if (!neon_2misc(c, w)) bad(pc, w, "neon 2misc");
 }
 
-static void shift_imm(Cpu *c, uint32_t pc, uint32_t w) {  // VSHR / VSRA / VSHL / VSHLL / VSHRN / VMOVL
-    uint32_t U = BIT(w, 24), L = BIT(w, 7), imm6 = BITS(w, 16, 6), A = BITS(w, 8, 4), Q = BIT(w, 6);
-    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), m = QREG(BITS(w, 0, 4), BIT(w, 5)), size, shift;
-    if (L) { size = 64; shift = imm6; }
-    else {
-        size = imm6 >= 32 ? 32 : imm6 >= 16 ? 16 : imm6 >= 8 ? 8 : 0;
-        if (!size) bad(pc, w, "neon shift size");
-        shift = imm6 - size;
-    }
-    uint64_t t[16], mk = lmask(size);
-    uint32_t cnt = (Q ? 128 : 64) / size;
-    if (A == 10 && !L && !Q) q_even(pc, w, d);  // (VSHLL: a Q result; VSHRN: a Q source)
-    else if (A == 8 && !U && !L && !Q) q_even(pc, w, m);
-    else if (Q && (A <= 1 || A == 5)) q_even(pc, w, d | m);  // (VSHR / VSRA / VSHL; other forms are refused below)
-    if (A == 0 || A == 1) {  // VSHR / VSRA
-        uint32_t amt = L ? 64 - imm6 : size - shift;
-        for (uint32_t i = 0; i < cnt; i++) {
-            uint64_t a = lget(c, m, i, size);
-            uint64_t s = U ? (amt < size ? a >> amt : 0) : (uint64_t)(sx(a, size) >> (amt < size - 1 ? amt : size - 1));
-            t[i] = ((A == 1 ? lget(c, d, i, size) : 0) + s) & mk;
-        }
-        for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
-        return;
-    }
-    if (A == 5 && !U) {  // VSHL immediate
-        uint32_t amt = L ? imm6 : shift;
-        for (uint32_t i = 0; i < cnt; i++) t[i] = (lget(c, m, i, size) << amt) & mk;
-        for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
-        return;
-    }
-    if (A == 10 && !L && !Q) {  // VSHLL / VMOVL
-        uint32_t wide = size * 2, k = 64 / size;
-        for (uint32_t i = 0; i < k; i++) {
-            uint64_t a = lget(c, m, i, size);
-            t[i] = ((U ? a : (uint64_t)sx(a, size)) << shift) & lmask(wide);
-        }
-        for (uint32_t i = 0; i < k; i++) lset(c, d, i, wide, t[i]);
-        return;
-    }
-    if (A == 8 && !U && !L && !BIT(w, 6)) {  // VSHRN
-        uint32_t wide = size * 2, amt = wide - imm6, k = 64 / size;
-        for (uint32_t i = 0; i < k; i++) t[i] = (lget(c, m, i, wide) >> amt) & mk;
-        for (uint32_t i = 0; i < k; i++) lset(c, d, i, size, t[i]);
-        return;
-    }
-    bad(pc, w, "neon shift");
-}
-
 static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
     uint32_t U = BIT(w, 24);
-    if (!BIT(w, 23)) { three_same(c, pc, w); return; }
+    if (!BIT(w, 23)) { neon_group(c, pc, w, neon_3same, "neon 3same"); return; }
     if (BITS(w, 19, 3) == 0 && !BIT(w, 7) && BIT(w, 4)) { modified_imm(c, pc, w); return; }
     if (BITS(w, 20, 2) != 3 && !BIT(w, 4)) {
-        if (!BIT(w, 6)) three_diff(c, pc, w);
-        else two_scalar(c, pc, w, U);
+        if (!BIT(w, 6)) neon_group(c, pc, w, neon_3diff, "neon 3diff");
+        else neon_group(c, pc, w, neon_scalar, "neon scalar");
         return;
     }
     uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
@@ -1211,7 +990,7 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
         two_misc(c, pc, w);
         return;
     }
-    if (U && BITS(w, 20, 2) == 3 && BITS(w, 10, 2) == 2) {  // VTBL / VTBX
+    if (U && BITS(w, 20, 2) == 3 && BITS(w, 10, 2) == 2 && !BIT(w, 4)) {  // VTBL / VTBX (bit 4: shifts, VSHLL.U32 #16..)
         uint32_t n = QREG(BITS(w, 16, 4), BIT(w, 7)), length = BITS(w, 8, 2) + 1, tbx = BIT(w, 6);
         uint8_t tab[32], t[8];
         for (uint32_t i = 0; i < length; i++) memcpy(tab + 8 * i, &c->v.d[(n + i) % 32], 8);
@@ -1222,7 +1001,7 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
         for (uint32_t i = 0; i < 8; i++) c->v.b[d * 8 + i] = t[i];
         return;
     }
-    if (U && BITS(w, 20, 2) == 3 && BITS(w, 7, 5) == 0x18) {  // VDUP (scalar)
+    if (U && BITS(w, 20, 2) == 3 && BITS(w, 7, 5) == 0x18 && !BIT(w, 4)) {  // VDUP (scalar)
         uint32_t Q = BIT(w, 6), imm4 = BITS(w, 16, 4), size, idx;
         if (imm4 & 1) { size = 8; idx = imm4 >> 1; }
         else if (imm4 & 2) { size = 16; idx = imm4 >> 2; }
@@ -1233,7 +1012,7 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
         for (uint32_t i = 0; i < (Q ? 128 : 64) / size; i++) lset(c, d, i, size, v);
         return;
     }
-    if ((BIT(w, 4) && !BIT(w, 7)) || (BIT(w, 7) && BIT(w, 4))) { shift_imm(c, pc, w); return; }
+    if (BIT(w, 4)) { neon_group(c, pc, w, neon_shift, "neon shift"); return; }
     bad(pc, w, "neon dp");
 }
 

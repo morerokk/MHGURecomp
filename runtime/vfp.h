@@ -118,5 +118,6 @@ static inline float nftz(float f) { return (f2u(f) & 0x7F800000u) == 0 ? u2f(f2u
 // give 8 significant bits; the exact quotient is close enough for games (they refine with VRECPS / VRSQRTS).
 static inline float vrecpe_f(float a) { return 1.0f / a; }
 static inline float vrsqrte_f(float a) { return 1.0f / sqrtf(a); }
-static inline float vrecps_f(float a, float b) { return 2.0f - a * b; }
-static inline float vrsqrts_f(float a, float b) { return (3.0f - a * b) * 0.5f; }
+// (the refinement steps: infinity * 0 counts as 0, so the estimate of 0, infinity, stays infinity)
+static inline float vrecps_f(float a, float b) { float p = a * b; return p != p && a == a && b == b ? 2.0f : 2.0f - p; }
+static inline float vrsqrts_f(float a, float b) { float p = a * b; return p != p && a == a && b == b ? 1.5f : (3.0f - p) * 0.5f; }

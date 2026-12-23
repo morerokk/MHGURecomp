@@ -2425,9 +2425,31 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
 - Checked: tools/test_lift.py `--neon-3diff` (new: every operation, U and size with 70 register sets: every overlap,
   odd Q registers, both halves of the file; 6720 words, 4488 UNDEFINED), against Unicorn as lifted C, --interp,
   --interp-ops and --jit: 0 failing. Unicorn runs VQDMULL with U = 1, which Capstone and Arm's encoding refuse; so does
-  the port. test_lift.py now compares FPSCR.QC in every mode. tools/test_jit.py `--neon-3diff`: JIT against interpreter
+  the port. test_lift.py now compares FPSCR.QC in every mode. tools/test_jit.py `--neon 3diff`: JIT against interpreter
   on x86-64 and AArch64 (qemu), 0 different and the same results on both. The usual runs on main and sdk: 0 failing.
   Not checked: the plugin itself rebuilt with vectorization, a phone.
+
+## NEON same length, by scalar, shift by immediate: the rest of data processing (2026-12-23)
+
+- The same crash waited in the other groups: of 525 sampled forms the interpreter refused 225. They are now whole in
+  runtime/neon.c, `neon_3same`, `neon_scalar` and `neon_shift`, called by the interpreter (so the JITs) and by the lifter
+  for what it does not inline. Added: VFMA / VFMS, VMAXNM / VMINNM, VACGE / VACGT, VABA, VHSUB, VMUL.P8, 64-bit VQADD /
+  VQSUB, VQSHL / VRSHL / VQRSHL, VQDMULH / VQRDMULH, VQDML* / VQDMULL by scalar, VRSHR / VRSRA, VSRI / VSLI, VQSHL{U} by
+  immediate, VRSHRN, VQ{R}SHR{U}N, VCVT with fixed point.
+- Wrong before, not refused: VSHLL.U32 by 16..31 ran as VTBL (that check ignored bit 4; the lifter's too), VRECPS /
+  VRSQRTS of infinity and 0 gave NaN, not 2.0 / 1.5 (vfp.h, so the recompiled code's too), and the lifter's float VMLA /
+  VMLS didn't flush the product (results near the smallest float; two in the sdk). 64-bit lanes and 8-bit scalars that
+  are UNDEFINED ran; now refused.
+- Still refused: SHA1 / SHA256, VRECPE / VRSQRTE on integers, and what the Cortex-A57 has not (half-precision lanes,
+  VQRDMLAH / VQRDMLSH).
+- make gen: main is unchanged; three sdk files change (21 traps in rounding narrow shifts, the audio codec's by the look
+  of it, are now code). A release needs make gen.
+- Checked: tools/test_lift.py `--neon-3same` / `--neon-scalar` / `--neon-shift` (new: every encoding on a few register
+  sets, 23648 words, 12132 to be refused), against Unicorn as lifted C, --interp, --interp-ops and --jit, several seeds:
+  0 failing. tools/test_jit.py `--neon GROUP`: 0 different, same results on x86-64 and AArch64 (qemu). The usual runs on
+  main and sdk, `--neon-misc` and `--neon-3diff`: 0 failing.
+  Quest 101 plain and with the installed mods, about 50 s
+  each: nothing refused. Not checked: a plugin built with vectorization, a phone, AArch64 hardware.
 
 ## Mod lists: link protocol 5 (2026-12-13, uncommitted)
 

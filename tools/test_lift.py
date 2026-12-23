@@ -10,6 +10,10 @@ with a known-input state first (SPECIAL_F lanes) and then --vectors random ones;
 --neon-3diff: the same for the NEON "three registers of different lengths" group (neon_3diff_words), on --vectors states
 of random and boundary lanes; its UNDEFINED encodings must be refused by Unicorn (but VQDMULL with U = 1, which
 only Capstone refuses) and by what is tested.
+--neon-3same / --neon-scalar / --neon-shift: the same for the groups "three registers of the same length", "two
+registers and a scalar" and "two registers and a shift amount" (neon_group_words). What Capstone refuses must be
+refused; so must what the Switch's Cortex-A57 has not (half-precision lanes, ARMv8.1) and the SHA instructions (not
+supported).
 Needs clang on PATH (MSYS2 UCRT64). Exit status 0 when everything matches.
 """
 import argparse
@@ -163,19 +167,62 @@ def neon_3diff_words():
     return out
 
 
+# --neon-3same, --neon-scalar, --neon-shift: every encoding of the group on a few register sets (distinct, in place, half
+# of a wide operand, odd Q registers, both halves of the register file)
+NOT_A57 = re.compile(r'^(vqrdmla|vqrdmls|sha)|f16')
+
+
+def neon_group_words(group, cs):
+    """(word, Dis, valid) as neon_3diff_words; valid: Capstone knows it and the Cortex-A57 has it (SHA left out)."""
+    def vd(r): return (r >> 4) << 22 | (r & 15) << 12
+    def vn(r): return (r >> 4) << 7 | (r & 15) << 16
+    def vm(r): return (r >> 4) << 5 | (r & 15)
+    words = []
+    if group == '3same':
+        regs = [(16, 18, 20), (16, 16, 18), (16, 18, 16), (16, 18, 18), (16, 16, 16), (17, 19, 21), (16, 19, 20),
+                (16, 18, 31), (2, 20, 8), (30, 4, 26)]
+        words = [0xF2000000 | u << 24 | sz << 20 | op << 8 | q << 6 | b << 4 | vd(d) | vn(n) | vm(m)
+                 for u in range(2) for op in range(16) for b in range(2) for sz in range(4) for q in range(2)
+                 for d, n, m in regs]
+    elif group == 'scalar':
+        regs = [(16, 18, m) for m in range(32)] + [(0, 2, 2), (2, 0, 18), (0, 0, 0), (0, 0, 16), (1, 2, 3), (2, 1, 19),
+                                                    (0, 1, 1), (0, 1, 0), (2, 20, 8), (30, 4, 26), (31, 31, 31)]
+        words = [0xF2800040 | u << 24 | sz << 20 | op << 8 | vd(d) | vn(n) | vm(m)
+                 for u in range(2) for op in range(16) for sz in range(3) for d, n, m in regs]
+    else:
+        for imm in range(8, 128):  # (L:imm6; below 8: a modified immediate)
+            regs = [(16, 20)]
+            if imm in (8, 9, 13, 15, 16, 19, 31, 32, 35, 50, 63, 64, 65, 99, 127):
+                regs += [(16, 16), (16, 17), (17, 16), (17, 17), (2, 24), (30, 4), (31, 31)]
+            words += [0xF2800010 | u << 24 | (imm & 63) << 16 | op << 8 | (imm >> 6) << 7 | q << 6 | vd(d) | vm(m)
+                      for u in range(2) for op in range(16) for q in range(2) for d, m in regs]
+    out = []
+    for w in words:
+        dis = next(cs.disasm(struct.pack('<I', w), CODE), None)
+        out.append((w, Dis(dis.mnemonic, dis.op_str) if dis else Dis('undefined', ''),
+                    dis is not None and not NOT_A57.search(dis.mnemonic)))
+    return out
+
+
 def lanes_state(rng):
-    """Random registers; each D register random bits, or lanes of one size at and around the signed / unsigned ends."""
+    """Random registers; each D register random bits, or lanes of one size at and around the signed / unsigned
+    ends or as small as shift counts, or floats."""
     regs, flags, q, ge, fpscr, _ = rand_state(rng, False)
     d = []
     for i in range(32):
-        size = rng.choice((8, 16, 32, 64, 0))
+        size = rng.choice((8, 16, 32, 64, 0, 1, 1))
         if not size:
             d.append(rng.getrandbits(64))
+            continue
+        if size == 1:
+            f = [f32bits(rng.choice(SPECIAL_F) if rng.random() < 0.4 else rand_float(rng)) for _ in range(2)]
+            d.append(f[0] | f[1] << 32)
             continue
         top = 1 << (size - 1)
         v = 0
         for k in range(64 // size):
-            x = rng.choice((0, 1, 2, top - 1, top, top + 1, 2 * top - 1, 2 * top - 2, top >> 1, rng.getrandbits(size)))
+            x = rng.choice((0, 1, 2, top - 1, top, top + 1, 2 * top - 1, 2 * top - 2, top >> 1, rng.getrandbits(size),
+                            rng.randrange(-size - 2, size + 3) & (2 * top - 1)))
             v |= x << (k * size)
         d.append(v)
     return regs, flags, q, ge, fpscr, d
@@ -266,7 +313,11 @@ def main():
     ap.add_argument('--jit', action='store_true', help='test the interpreter\'s JIT (x86-64 code)')
     ap.add_argument('--neon-misc', action='store_true', help='the NEON two-register misc battery, not the module\'s words')
     ap.add_argument('--neon-3diff', action='store_true', help='the NEON different-lengths battery, UNDEFINED encodings too')
+    for g in ('3same', 'scalar', 'shift'):
+        ap.add_argument('--neon-' + g, dest='battery', action='store_const', const=g, help=f'the NEON {g} battery (neon_group_words)')
     args = ap.parse_args()
+    if args.neon_3diff:
+        args.battery = '3diff'
     interp_fn = 'interp_exec_jit' if args.jit else 'interp_exec_op' if args.interp_ops else 'interp_exec' if args.interp else None
     rng = random.Random(args.seed)
 
@@ -277,7 +328,7 @@ def main():
     order = sorted(starts)
     nxt = {a: (order[i + 1] if i + 1 < len(order) else m.hi) for i, a in enumerate(order)}
     picked, seen_words = [], set()
-    for a in [] if args.neon_misc or args.neon_3diff else starts[:args.functions]:
+    for a in [] if args.neon_misc or args.battery else starts[:args.functions]:
         code, labels, ext, tables = m.scan(a, nxt[a])
         for x in sorted(code):
             w = m.word(x)
@@ -297,7 +348,7 @@ def main():
     picked = picked[:args.tests]
     run = Runner(m)
     unlifted = []
-    refuse = set()  # (--neon-3diff: UNDEFINED words, which must be refused)
+    refuse = set()  # (a battery's words that must be refused)
     if args.neon_misc:
         picked = []
         words = neon_misc_words(cs)
@@ -313,10 +364,11 @@ def main():
                     unlifted.append((x, w, dis, f'not lifted ({e})'))
                     continue
             picked.append((x, w, ins, dis))
-    if args.neon_3diff:
+    if args.battery:
         picked = []
-        words = neon_3diff_words()
+        words = neon_3diff_words() if args.battery == '3diff' else neon_group_words(args.battery, cs)
         run.mu.mem_write(CODE, struct.pack(f'<{len(words)}I', *(w for w, _, _ in words)))
+        unicorn_runs = collections.Counter()  # (words refused all the same)
         for k, (w, dis, valid) in enumerate(words):
             x = CODE + 4 * k
             if not valid:
@@ -329,11 +381,8 @@ def main():
                     if valid:
                         unlifted.append((x, w, dis, f'not lifted ({e})'))
                     continue
-                if not valid:
-                    unlifted.append((x, w, dis, 'UNDEFINED, but lifted'))
-                    continue
             picked.append((x, w, ins, dis))
-        print(f'{len(words)} words, {len(refuse)} of them UNDEFINED', file=sys.stderr)
+        print(f'{len(words)} words, {len(refuse)} of them to be refused', file=sys.stderr)
     print(f'{len(picked)} instructions, {args.vectors} vectors each', file=sys.stderr)
 
     work = os.path.join(os.environ.get('TEMP', '/tmp'), 'mhgu_test_lift')
@@ -348,7 +397,7 @@ def main():
         src.append(f'static void t{ti}(Cpu *restrict c) {{ {body} }}\n')
         mem_insn = bool(MEM_MN.match(dis.mnemonic))
         for k in range(1 if x in refuse else args.vectors + args.neon_misc):
-            st = known_state(rng) if args.neon_misc and k == 0 else lanes_state(rng) if args.neon_3diff else \
+            st = known_state(rng) if args.neon_misc and k == 0 else lanes_state(rng) if args.battery else \
                 rand_state(rng, mem_insn)
             try:
                 res = run.run(x, st)
@@ -359,15 +408,16 @@ def main():
                     expect.append((regs, flags << 28 | q << 27 | ge << 16, fpscr, d, PATTERN))
                     meta.append((x, w, dis))
                     continue
-                if args.neon_3diff:
+                if args.battery:
                     sys.exit(f'Unicorn refuses {w:08x} {dis.mnemonic} {dis.op_str}: the battery is wrong')
                 if args.neon_misc and k == 0:
                     print(f'(Unicorn refuses {w:08x} {dis.mnemonic} {dis.op_str}: not checked)', file=sys.stderr)
                 continue
-            if x in refuse and (w & 0xFF800F50) == 0xF3800D00:  # (VQDMULL with U = 1: Unicorn runs it, as U = 0)
+            if x in refuse:  # (Unicorn's CPU has more than an A57; and it runs VQDMULL with U = 1 as with U = 0)
+                if args.battery == '3diff' and (w & 0xFF800F50) != 0xF3800D00:
+                    sys.exit(f'Unicorn runs {w:08x} {dis.op_str}: not UNDEFINED, the battery is wrong')
+                unicorn_runs[dis.mnemonic if dis.mnemonic != 'undefined' else f'{w & 0xFFB00FD0:08x}'] += 1
                 res = (st[0], st[1] << 28 | st[2] << 27 | st[3] << 16, st[4], st[5], PATTERN)
-            elif x in refuse:
-                sys.exit(f'Unicorn runs {w:08x} {dis.op_str}: not UNDEFINED, the battery is wrong')
             if run.writes_outside:
                 continue
             vecs.append((ti, st))
@@ -458,7 +508,8 @@ def main():
         print(f'FAIL {x:08x} {w:08x}  {dis.mnemonic} {dis.op_str}: {why}')
     print(f'{len(picked)} instructions, {len(vecs)} vectors: {len(fails) + len(unlifted)} failing instructions, '
           f'{nan_diffs} NaN-payload differences', file=sys.stderr)
-    if args.neon_3diff:
+    if args.battery:
+        print('run by Unicorn, refused here: ' + ', '.join(f'{k} {v}' for k, v in unicorn_runs.items()), file=sys.stderr)
         print('saturated (QC set): ' + ', '.join(f'{k} {v}' for k, v in sorted(qc_ops.items()) if v), file=sys.stderr)
     sys.exit(1 if fails or unlifted else 0)
 
