@@ -83,6 +83,7 @@ static int words(const char *path) {
     static uint8_t m0[3 * WSZ], m1[3 * WSZ];
     unsigned pc, w;
     int n = 0, bad = 0;
+    uint64_t h = 1469598103934665603ull;  // (of the results: comparable between hosts for integer words)
     static Cpu a, b;
     uint8_t *g = (uint8_t *)G2H(WDATA - WSZ);
     while (fscanf(f, "%x %x", &pc, &w) == 2) {
@@ -106,14 +107,16 @@ static int words(const char *path) {
             memcpy(g, m0, sizeof m0);
             uint32_t nb = interp_exec_jit(&b, pc, w, &lb);
             int diff = na != nb || la != lb || memcmp(a.r, b.r, 60) || a.nf != b.nf || a.zf != b.zf || a.cf != b.cf ||
-                       a.vf != b.vf || a.qf != b.qf || a.ge != b.ge || memcmp(&a.v, &b.v, sizeof a.v) ||
+                       a.vf != b.vf || a.qf != b.qf || a.ge != b.ge || a.fpscr != b.fpscr || memcmp(&a.v, &b.v, sizeof a.v) ||
                        memcmp(m1, g, sizeof m1);
             if (diff && bad++ < 20) printf("DIFF %08x %08x (vector %d): next %x / %x\n", pc, w, v, na, nb);
+            for (int i = 0; i < 32; i++) h = (h ^ b.v.d[i]) * 1099511628211ull;
+            h = (h ^ b.fpscr) * 1099511628211ull;
             n++;
         }
     }
     fclose(f);
-    printf("words: %d runs, %d different\n", n, bad);
+    printf("words: %d runs, %d different (results %016llx)\n", n, bad, (unsigned long long)h);
     return bad != 0;
 }
 

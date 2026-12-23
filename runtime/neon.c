@@ -1,5 +1,5 @@
 // Advanced SIMD (NEON) helpers called by recompiled code (runtime/neon_rt.h): the ARMv8 AES instructions, and the
-// "two registers, miscellaneous" group (also the interpreter's).
+// "two registers, miscellaneous" and "three registers of different lengths" groups (also the interpreter's).
 // The state is the 16 bytes of a q register, column-major as in FIPS-197 (byte i = row i % 4, column i / 4).
 #include "neon_rt.h"
 
@@ -268,5 +268,69 @@ int neon_2misc(Cpu *c, uint32_t w) {
         t[i] = r & mk;
     }
     for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, size, t[i]);
+    return 1;
+}
+
+// ---------------------------------------------------------------- three registers of different lengths
+static int64_t qadd(Cpu *c, int64_t a, int64_t b, uint32_t size) {  // a + b saturated to a signed lane (FPSCR.QC)
+    int64_t s;
+    if (__builtin_add_overflow(a, b, &s)) {  // (64-bit lanes only)
+        c->fpscr |= 1u << 27;
+        return a < 0 ? INT64_MIN : INT64_MAX;
+    }
+    return sx(sat_s(c, s, size), size);
+}
+
+// Three registers of different lengths (ARM ARM A7.4.2): the operation is bits 11:8, U is bit 24, the size bits 21:20
+// (3: other groups). Long forms are Qd, Dn, Dm; wide ones (VADDW / VSUBW) Qd, Qn, Dm; narrow ones (V{R}ADDHN /
+// V{R}SUBHN) Dd, Qn, Qm. Every result lane is made before one is written: d may be n, m or half of either.
+int neon_3diff(Cpu *c, uint32_t w) {
+    uint32_t sz = BITS(w, 20, 2), size = 8u << sz, wide = size * 2, A = BITS(w, 8, 4), U = BIT(w, 24), cnt = 64 / size;
+    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
+    int narrow = A == 4 || A == 6, wide_n = A == 1 || A == 3;
+    if (sz == 3 || A == 0xF) return 0;
+    if ((narrow ? n | m : wide_n ? d | n : d) & 1) return 0;  // (the Q operands)
+    if ((A == 9 || A == 0xB || A == 0xD) && (U || sz == 0)) return 0;  // (VQDMLAL / VQDMLSL / VQDMULL: S16, S32)
+    if (A == 0xE && (U || sz == 1)) return 0;  // (polynomial VMULL: P8, and P64 with ARMv8's AES)
+    if (A == 0xE && sz == 2) {  // VMULL.P64
+        uint64_t a = c->v.d[n], b = c->v.d[m], lo = 0, hi = 0;
+        for (uint32_t i = 0; i < 64; i++)
+            if ((b >> i) & 1) { lo ^= a << i; hi ^= i ? a >> (64 - i) : 0; }
+        c->v.d[d] = lo;
+        c->v.d[d + 1] = hi;
+        return 1;
+    }
+    uint64_t t[8];
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint64_t a = lget(c, n, i, narrow || wide_n ? wide : size), b = lget(c, m, i, narrow ? wide : size), r;
+        if (!U && !narrow && A != 0xE) {  // (lanes widened by their sign)
+            if (!wide_n) a = (uint64_t)sx(a, size);
+            b = (uint64_t)sx(b, size);
+        }
+        switch (A) {
+        case 0: case 1: r = a + b; break;  // VADDL / VADDW
+        case 2: case 3: r = a - b; break;  // VSUBL / VSUBW
+        case 4: r = (a + b + (U ? 1ull << (size - 1) : 0)) >> size; break;  // VADDHN / VRADDHN
+        case 6: r = (a - b + (U ? 1ull << (size - 1) : 0)) >> size; break;  // VSUBHN / VRSUBHN
+        case 5: case 7:  // VABAL / VABDL
+            r = (int64_t)a > (int64_t)b ? a - b : b - a;
+            if (A == 5) r += lget(c, d, i, wide);
+            break;
+        case 8: r = lget(c, d, i, wide) + a * b; break;  // VMLAL
+        case 0xA: r = lget(c, d, i, wide) - a * b; break;  // VMLSL
+        case 0xC: r = a * b; break;  // VMULL
+        case 0xE:  // VMULL.P8
+            r = 0;
+            for (uint32_t k = 0; k < 8; k++) if ((b >> k) & 1) r ^= a << k;
+            break;
+        default: {  // VQDMLAL / VQDMLSL / VQDMULL: the doubled product saturates, then the sum
+            int64_t p = (int64_t)(a * b), acc = sx(lget(c, d, i, wide), wide);
+            p = qadd(c, p, p, wide);  // (never the lowest value, so -p is fine)
+            r = (uint64_t)(A == 0xD ? p : qadd(c, acc, A == 9 ? p : -p, wide));
+        }
+        }
+        t[i] = r;
+    }
+    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, narrow ? size : wide, t[i]);
     return 1;
 }

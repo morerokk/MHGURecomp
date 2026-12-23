@@ -294,12 +294,17 @@ class Neon:
         return ' '.join(out)
 
     def three_diff(self, w, Ubit):
-        """VMULL / VMLAL / VMLSL (integer, long): Qd = Dn x Dm widened."""
+        """VMULL / VMLAL / VMLSL (integer, long: Qd = Dn x Dm widened) inline, what the SDK has; the rest of the group
+        calls runtime/neon.c (the interpreter's own)."""
         A = bits(w, 8, 4)
         size = 8 << bits(w, 20, 2)
         d, n, m = reg(bits(w, 12, 4), bit(w, 22)), reg(bits(w, 16, 4), bit(w, 7)), reg(bits(w, 0, 4), bit(w, 5))
+        narrow, wide_n = A in (4, 6), A in (1, 3)  # (V{R}ADDHN / V{R}SUBHN: Dd, Qn, Qm; VADDW / VSUBW: Qd, Qn, Dm)
+        if A == 15 or (n | m if narrow else d | n if wide_n else d) & 1 or \
+                (A in (9, 11, 13) and (Ubit or size == 8)) or (A == 14 and (Ubit or size == 16)):
+            raise U()(f'neon 3diff {w:08x}')  # (UNDEFINED: odd Q registers, VQDML* / VQDMULL and VMULL.P sizes)
         if A not in (0b1100, 0b1000, 0b1010):
-            raise U()(f'neon 3diff {w:08x}')
+            return f'neon_3diff(c, 0x{w:08x}u);'
         ut, st, _ = LANE_T[size]
         wide = size * 2
         wt, wst, _ = LANE_T[wide]

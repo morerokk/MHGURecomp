@@ -2409,6 +2409,24 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   (interp.c holds the JIT now); both fixed. Not checked: the plugin itself rebuilt with vectorization, AArch64 JIT
   (it calls the same C), a phone.
 
+## NEON three registers of different lengths: interpreter, JIT and lifter (2026-12-23)
+
+- A Forge plugin whose loops clang had vectorized stopped the port (exit 20: `interp: unsupported neon 3diff (f2e001a2
+  ...)`, VADDW.S32 q8, q8, d18): the interpreter and the lifter had only VMLAL / VMLSL / VMULL of the group.
+- The whole group (ARM ARM A7.4.2) now lives in runtime/neon.c `neon_3diff`, called by the interpreter and so by both
+  JITs, which translate no NEON themselves: added VADDL / VADDW, VSUBL / VSUBW, V{R}ADDHN, V{R}SUBHN, VABAL, VABDL,
+  VQDMLAL / VQDMLSL / VQDMULL (FPSCR.QC) and VMULL.P8 / P64. UNDEFINED encodings (odd Q registers, U = 1 or 8-bit
+  VQDM*, U = 1 or 16-bit VMULL.P, operation 15) still stop the port. The lifter keeps the three it had inline (all the
+  game uses: 21 in sdk, none in main), calls neon_3diff for the rest and refuses the UNDEFINED ones too.
+- The generated code is unchanged (compared), but tools/neon.py is part of GEN_ID: a release wants make gen, and
+  neon_rt.h is part of GAMELIB_ID, so the game code library is rebuilt.
+- Checked: tools/test_lift.py `--neon-3diff` (new: every operation, U and size with 70 register sets: every overlap,
+  odd Q registers, both halves of the file; 6720 words, 4488 UNDEFINED), against Unicorn as lifted C, --interp,
+  --interp-ops and --jit: 0 failing. Unicorn runs VQDMULL with U = 1, which Capstone and Arm's encoding refuse; so does
+  the port. test_lift.py now compares FPSCR.QC in every mode. tools/test_jit.py `--neon-3diff`: JIT against interpreter
+  on x86-64 and AArch64 (qemu), 0 different and the same results on both. The usual runs on main and sdk: 0 failing.
+  Not checked: the plugin itself rebuilt with vectorization, a phone.
+
 ## Mod lists: link protocol 5 (2026-12-13, uncommitted)
 
 Each game tells the others which mods and cheat codes it runs, so a later change can show them (nothing shows them

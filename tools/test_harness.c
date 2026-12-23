@@ -26,7 +26,22 @@ void rt_bkpt(Cpu *c, uint32_t imm, uint32_t pc) { (void)c; (void)imm; (void)pc; 
 void rt_udf(Cpu *c, uint32_t pc) { (void)c; (void)pc; abort(); }
 void rt_thumb(Cpu *c, uint32_t pc) { (void)c; (void)pc; abort(); }
 uint64_t rt_ticks(void) { return 0; }
-void rt_fatal_trace(void) { abort(); }  // (runtime/interp.c, --interp / --interp-ops, and below)
+// (runtime/interp.c, --interp / --interp-ops / --jit, and below.) An instruction the interpreter refuses (its FATAL) goes
+// back to main, which reports it. The builtins: a plain longjmp would unwind through the JIT's code on Windows.
+static void *refuse_buf[5];
+static volatile int refuse_armed;
+void rt_fatal_trace(void) {
+    if (!refuse_armed) abort();
+    refuse_armed = 0;
+    __builtin_longjmp(refuse_buf, 1);
+}
+static __attribute__((noinline)) uint32_t run_test(T t, Cpu *c) {  // 1: refused
+    if (__builtin_setjmp(refuse_buf)) return 1;
+    refuse_armed = 1;
+    t(c);
+    refuse_armed = 0;
+    return 0;
+}
 uint8_t g_fnhook[0x03000000u >> 5];  // (rt.h: HLE_BASE >> 5)
 bool fnhook_entry_word(uint32_t pc, uint32_t *w) { (void)pc; (void)w; return false; }
 bool fnhook_diverts(uint32_t addr, uint32_t at) { (void)addr; (void)at; return false; }
@@ -102,7 +117,7 @@ int main(int argc, char **argv) {
         cpu.excl_addr = ~0u;
         memcpy(cpu.v.d, d, 256);
         memcpy(G2H(DATA), pat, DATA_SIZE);
-        tests[ti](&cpu);
+        uint32_t refused = run_test(tests[ti], &cpu);
         uint32_t out[19];
         memcpy(out, cpu.r, 60);
         out[15] = (cpu.nf << 3) | (cpu.zf << 2) | (cpu.cf << 1) | cpu.vf;
@@ -113,6 +128,7 @@ int main(int argc, char **argv) {
         const unsigned char *m = G2H(DATA);
         for (uint32_t k = 0; k < DATA_SIZE; k++) h = (h ^ m[k]) * 16777619u;
         fwrite(&h, 4, 1, stdout);
+        fwrite(&refused, 4, 1, stdout);
     }
     return 0;
 }

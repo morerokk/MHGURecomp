@@ -1064,20 +1064,8 @@ static uint64_t mul_wide(uint64_t a, uint64_t b, uint32_t size, int sgn) {
     return x * y;
 }
 
-static void three_diff(Cpu *c, uint32_t pc, uint32_t w, uint32_t U) {  // VMULL / VMLAL / VMLSL
-    uint32_t A = BITS(w, 8, 4), size = 8u << BITS(w, 20, 2);
-    uint32_t d = QREG(BITS(w, 12, 4), BIT(w, 22)), n = QREG(BITS(w, 16, 4), BIT(w, 7)), m = QREG(BITS(w, 0, 4), BIT(w, 5));
-    if (A != 0xC && A != 8 && A != 0xA) bad(pc, w, "neon 3diff");
-    q_even(pc, w, d);  // (the wide result)
-    uint32_t wide = size * 2, cnt = 64 / size;
-    uint64_t t[8];
-    for (uint32_t i = 0; i < cnt; i++) {
-        uint64_t p = mul_wide(lget(c, n, i, size), lget(c, m, i, size), size, !U);
-        if (A == 8) p = lget(c, d, i, wide) + p;
-        else if (A == 0xA) p = lget(c, d, i, wide) - p;
-        t[i] = p & lmask(wide);
-    }
-    for (uint32_t i = 0; i < cnt; i++) lset(c, d, i, wide, t[i]);
+static void three_diff(Cpu *c, uint32_t pc, uint32_t w) {  // (runtime/neon.c, shared with the recompiled code)
+    if (!neon_3diff(c, w)) bad(pc, w, "neon 3diff");
 }
 
 static void two_scalar(Cpu *c, uint32_t pc, uint32_t w, uint32_t Q) {  // by-scalar forms (Q is bit 24)
@@ -1194,7 +1182,7 @@ static void neon_dp(Cpu *c, uint32_t pc, uint32_t w) {
     if (!BIT(w, 23)) { three_same(c, pc, w); return; }
     if (BITS(w, 19, 3) == 0 && !BIT(w, 7) && BIT(w, 4)) { modified_imm(c, pc, w); return; }
     if (BITS(w, 20, 2) != 3 && !BIT(w, 4)) {
-        if (!BIT(w, 6)) three_diff(c, pc, w, U);
+        if (!BIT(w, 6)) three_diff(c, pc, w);
         else two_scalar(c, pc, w, U);
         return;
     }
