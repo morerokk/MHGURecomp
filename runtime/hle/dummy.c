@@ -31,6 +31,11 @@ static float g_turn = 180.0f;  // (degrees added to the hunter's heading; the co
 // MHGU_DUMMY_SCALE=<x>: the held monster's model scale (object +0x60, x y z) set to x every update, so its size doesn't
 // depend on the quest's random size roll. The scale it had is logged once.
 static float g_scale;
+// MHGU_DUMMY_ID=<n> (the control file's "dummyid <n>"): the large monster with that network id instead of the first one,
+// for quests with several (0 and 1: a quest's first two; 10 on: the next ones).
+static volatile int g_id = -1;
+static bool g_real;  // MHGU_DUMMY_REAL=1: hits on it do their real damage (it can die)
+void dummy_set_id(int id) { g_id = id; LOG("[dummy] holding monster id %d\n", id); }
 // MHGU_DUMMY_AIM=<pitch>: our hunter's aim pitch (player +0x14b8 and its copy +0x14bc, -100..100) set every update, so
 // shots fly along the same line in every run. The hits log the pitch either way.
 static bool g_aim_set;
@@ -51,13 +56,30 @@ static uint32_t target_player(void) {
 static volatile int g_pin_state;  // 0 off, 1 pin at the next update, 2 pinned
 static float g_pin[3];
 
+static void en_speed(Cpu *c, uint32_t en, float speed) {
+    uint32_t saved[16];
+    float s0 = c->v.f[0];
+    for (int i = 0; i < 16; i++) saved[i] = c->r[i];
+    c->r[0] = en, c->v.f[0] = speed;
+    guest_call(c, FN_EN_SPEED);
+    for (int i = 0; i < 16; i++) c->r[i] = saved[i];
+    c->v.f[0] = s0;
+}
+
 static void hold(Cpu *c) {
     uint32_t pl = target_player(), sen = LD32(G_SENEMY), en = 0;
+    static uint32_t held;  // (another monster held now: this one moves again, or a dead one never finishes dying)
     g_dummy = 0;
     if (!pl || !sen || !LD8(pl + OBJ_ZONE)) return;
+    int id = g_id;
     for (int k = 0; k < MAX_EN && !en; k++) {
         uint32_t e = LD32(sen + 0x1c + 4u * (uint32_t)k), info = e ? LD32(e + EN_INFO) : 0;
-        if (info && LD16(info + 0x1b6) < 10000) en = e;
+        if (info && LD16(info + 0x1b6) < 10000 && (id < 0 || LD16(info + 0x1b6) == id)) en = e;
+    }
+    if (held && held != en) {
+        for (int k = 0; k < MAX_EN; k++)  // (only if it is still there)
+            if (LD32(sen + 0x1c + 4u * (uint32_t)k) == held) en_speed(c, held, 1.0f);
+        held = 0;
     }
     if (!en) return;
     static uint32_t logged;
@@ -102,13 +124,8 @@ static void hold(Cpu *c) {
     }
     g_dummy = en;
     if (fixed && getenv("MHGU_DUMMY_NOSTOP")) return;  // (MHGU_DUMMY_NOSTOP=1 with FIXED: its motion keeps running)
-    uint32_t saved[16];
-    float s0 = c->v.f[0];
-    for (int i = 0; i < 16; i++) saved[i] = c->r[i];
-    c->r[0] = en, c->v.f[0] = 0;
-    guest_call(c, FN_EN_SPEED);
-    for (int i = 0; i < 16; i++) c->r[i] = saved[i];
-    c->v.f[0] = s0;
+    en_speed(c, en, 0.0f);
+    held = en;
 }
 
 // MHGU_SUMMON=<cm>: the same placing, and the monster stays free: for testing how it fights without looking for it. It is
@@ -266,7 +283,7 @@ static void damage(Cpu *c) {
         uint32_t pl = local_player();
         LOG("[dummy] hit: part %u, damage %d, kind %u, update %u, %.1f ms, aim %.2f, scale %.3f\n", c->r[1], (int)c->r[2], c->r[3],
             g_updates, (double)(plat_now_ns() / 100000ull) / 10.0, pl ? (double)LDF(pl + 0x14b8) : 0.0, (double)LDF(g_dummy + 0x60));
-        c->r[2] = 1;
+        if (!g_real) c->r[2] = 1;
     }
     fnhook_call_original(c, FN_EN_DAMAGE);
 }
@@ -492,6 +509,10 @@ void dummy_init(void) {
     if (s && *s) g_slot = atoi(s) & 3;
     s = getenv("MHGU_DUMMY_FACE");
     g_face = s && *s && atoi(s);
+    s = getenv("MHGU_DUMMY_REAL");
+    g_real = s && *s && atoi(s);
+    s = getenv("MHGU_DUMMY_ID");
+    if (s && *s) g_id = atoi(s);
     s = getenv("MHGU_DUMMY_SCALE");
     g_scale = s && *s ? strtof(s, NULL) : 0;
     s = getenv("MHGU_DUMMY_AIM");

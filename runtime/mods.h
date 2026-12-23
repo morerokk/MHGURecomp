@@ -60,6 +60,7 @@ void netrate_init(void);  // (debug) MHGU_NETRATE: network sends against the fra
 void netrate_udp(uint32_t len);
 void kotrace_init(void);  // (debug) MHGU_KOTRACE: large monster KO (stun) events (runtime/hle/kotrace.c)
 void dummy_set(float dist_cm, float turn_degrees);  // (debug) the control file's "dummy <cm> <degrees>"
+void dummy_set_id(int id);  // (debug) the control file's "dummyid <n>": which large monster
 void hitsync_init(void);  // multiplayer: hits as the hunter who made them saw them (runtime/net/hitsync.c)
 void partsync_init(void);  // multiplayer: part breaks reach the other games at once (runtime/net/partsync.c)
 void emsync_init(void);  // multiplayer: small monster sync's flood cap (runtime/net/emsync.c)

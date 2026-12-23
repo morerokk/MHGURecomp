@@ -735,6 +735,8 @@ static void control_poll(void) {
                 LOG("[control] anisotropic filtering %dx\n", config_live_aniso());
             } else if (!strcmp(cmd, "dummy")) {
                 dummy_set(strtof(arg, NULL), strtof(arg2, NULL));
+            } else if (!strcmp(cmd, "dummyid")) {
+                dummy_set_id(atoi(arg));
             } else {
                 unsigned long n = arg[0] ? strtoul(arg, NULL, 10) : 8, delay = strtoul(arg2, NULL, 10);
                 uint64_t at = g_present_count + 1 + delay;

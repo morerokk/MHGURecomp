@@ -50,9 +50,11 @@
 //     game reads its own code, so a mod that adds cases, or runs the action some other way (the copy keeps it going), or
 //     hooks the switch (then that weapon isn't judged), makes those actions known on that game;
 //   - damage: each report is paired with its copy's hit on the same monster within PAIR_NS (the copy hits about one
-//     network delay after the hunter, the report arrives about one delay after the hit); after PAIR_MIN pairs, reports
-//     adding up to more than PAIR_RATIO times the copy's hits in those pairs (a damage cheat counted only on the
-//     hunter's own game). Unpaired hits (lag) don't count either way, and pairs where the copy did more pull it down.
+//     network delay after the hunter, the report arrives about one delay after the hit), and only a pair on the same
+//     part counts: with lag the monster stands and turns differently on the two games, so an honest hunter's swing at
+//     the head is a hit on a leg here, for far less damage. After PAIR_MIN such pairs, reports adding up to more than
+//     PAIR_RATIO times the copy's hits, and PAIR_HIGH of the pairs each over it (a damage cheat counted only on the
+//     hunter's own game raises every hit; a swing paired with the next one only some). Unpaired hits don't count.
 // Autokick ([Multiplayer] AutokickCheaters, default Off): in a hub this game hosts (whoever posted the quest), the checks
 // run with lag compensation off too, and a weapon class, a style or weapon actions this game has nothing for
 // (TRUST_KICK: never the damage, which real lag can trip, nor an unknown weapon piece) send that hunter away from the
@@ -240,6 +242,7 @@ static bool large(uint32_t en, uint32_t *info) {
 #define PAIR_NS       1500000000ull
 #define PAIR_MIN      20
 #define PAIR_RATIO_X10 13         // 1.3
+#define PAIR_HIGH_X4  3           // 3/4
 enum { TRUST_WEAPON = 1, TRUST_STYLE = 2, TRUST_MOVES = 4, TRUST_DAMAGE = 8, TRUST_CLASS = 16 };
 // What an autokick acts on: only the signs nothing but a mod gives. Not the damage check (real lag can trip it) nor an
 // unknown weapon piece (id 0 can also be the game taking a weapon off).
@@ -253,9 +256,9 @@ static volatile int g_trust_reset;
 static uint32_t g_slot_pl[4];  // the copy the state below is about
 static uint64_t g_bad_at[4];
 static struct { uint32_t pl, st, no; uint64_t at; } g_pend[4];  // a copy's action with no case here, until it's clear
-typedef struct { uint64_t at; uint16_t id; int dmg; } PHit;
+typedef struct { uint64_t at; uint16_t id; int part, dmg; } PHit;
 #define PQ 24
-static struct { PHit rep[PQ], copy[PQ]; int nrep, ncopy, pairs; int64_t rep_dmg, copy_dmg; } g_pair[4];
+static struct { PHit rep[PQ], copy[PQ]; int nrep, ncopy, pairs, high; int64_t rep_dmg, copy_dmg; } g_pair[4];
 
 static uint32_t quest_no(void) {
     uint32_t q = LD32(G_SQUEST);
@@ -507,7 +510,13 @@ static void pair_drop_old(PHit *q, int *n, uint64_t now) {
     *n = k;
 }
 
-static void pair_add(int slot, bool report, uint16_t id, int dmg) {
+// (parts: the damage to each of the monster's 8 parts; a hit does it to one)
+static void pair_add(int slot, bool report, uint16_t id, const int16_t *parts) {
+    int dmg = 0, part = 0;
+    for (int i = 0; i < 8; i++) {
+        dmg += parts[i];
+        if (parts[i] > parts[part]) part = i;
+    }
     if (slot < 0 || slot > 3 || g_distrust[slot]) return;
     uint64_t now = plat_now_ns();
     typeof(g_pair[0]) *p = &g_pair[slot];
@@ -516,19 +525,25 @@ static void pair_add(int slot, bool report, uint16_t id, int dmg) {
     int *nother = report ? &p->ncopy : &p->nrep, *nmine = report ? &p->nrep : &p->ncopy;
     for (int i = 0; i < *nother; i++) {
         if (other[i].id != id) continue;
-        int r = report ? dmg : other[i].dmg, cp = report ? other[i].dmg : dmg;
+        int r = report ? dmg : other[i].dmg, cp = report ? other[i].dmg : dmg, opart = other[i].part;
         memmove(&other[i], &other[i + 1], sizeof *other * (size_t)(*nother - i - 1));
         (*nother)--;
+        if (part != opart) {
+            if (g_log) LOG("[hitsync] slot %d: report %d paired with its copy's %d, on another part (%d, %d): not compared\n", slot, r, cp,
+                           report ? part : opart, report ? opart : part);
+            return;
+        }
         p->pairs++, p->rep_dmg += r, p->copy_dmg += cp;
-        if (g_log) LOG("[hitsync] slot %d: report %d paired with its copy's %d (%d pairs: %lld against %lld)\n", slot, r, cp, p->pairs,
-                       (long long)p->rep_dmg, (long long)p->copy_dmg);
-        if (p->pairs >= PAIR_MIN && p->rep_dmg * 10 > p->copy_dmg * PAIR_RATIO_X10)
-            distrust(slot, TRUST_DAMAGE, "its reports did %lld damage where its copy did %lld, in %d hits both made", (long long)p->rep_dmg,
-                     (long long)p->copy_dmg, p->pairs);
+        p->high += r * 10 > cp * PAIR_RATIO_X10;
+        if (g_log) LOG("[hitsync] slot %d: report %d paired with its copy's %d, part %d (%d pairs: %lld against %lld, %d too high)\n", slot, r,
+                       cp, part, p->pairs, (long long)p->rep_dmg, (long long)p->copy_dmg, p->high);
+        if (p->pairs >= PAIR_MIN && p->rep_dmg * 10 > p->copy_dmg * PAIR_RATIO_X10 && p->high * 4 >= p->pairs * PAIR_HIGH_X4)
+            distrust(slot, TRUST_DAMAGE, "its reports did %lld damage where its copy did %lld, in %d hits both made on the same part",
+                     (long long)p->rep_dmg, (long long)p->copy_dmg, p->pairs);
         return;
     }
     if (*nmine == PQ) memmove(mine, mine + 1, sizeof *mine * (PQ - 1)), (*nmine)--;
-    mine[(*nmine)++] = (PHit){now, id, dmg};
+    mine[(*nmine)++] = (PHit){now, id, part, dmg};
 }
 
 typedef struct { uint8_t p[P_SIZE], react[EN_REACT_SIZE], hit; uint16_t info_flags; } Snap;
@@ -653,7 +668,7 @@ static void hit(Cpu *c) {
         __atomic_add_fetch(&g_st[slot].copy, 1, __ATOMIC_RELAXED);
         __atomic_add_fetch(&g_st[slot].copy_dmg, (uint32_t)d, __ATOMIC_RELAXED);
         if (g_log) LOG("[hitsync] slot %d's copy %s monster %u: damage %d, ignored\n", slot, shot ? "shot" : "hit", LD16(info + INFO_ID), d);
-        pair_add(slot, false, LD16(info + INFO_ID), d);
+        pair_add(slot, false, LD16(info + INFO_ID), parts);
         return;
     }
     if (!owner && slot == me) {  // our hunter's hit on a monster someone else runs: to the owner
@@ -759,7 +774,7 @@ static void en_apply(Cpu *c) {
             __atomic_add_fetch(&g_st[s].applied, 1, __ATOMIC_RELAXED);
             __atomic_add_fetch(&g_st[s].applied_dmg, (uint32_t)d, __ATOMIC_RELAXED);
             if (g_log) LOG("[hitsync] report %u from slot %d applied: monster %u, damage %d, HP now %d\n", take[i].seq, s, id, d, (int)LD32(info + INFO_HP));
-            pair_add(s, true, id, d);
+            pair_add(s, true, id, take[i].parts);
         }
         memcpy(c->r, saved, sizeof saved);
         c->v.f[0] = s0;
