@@ -439,7 +439,7 @@ static const MField mf_ImTextureData[] = {
     {60, 64, 8, MF_RAW, 1, 0},
     {68, 72, 0, MF_DATA, 1, 0},
     {72, 80, 7, MF_RAW, 0, 0},
-    {79, 87, 1, MF_RAW, 1, 0},
+    {79, 87, 1, MF_RAW, 2, 0},
 };
 static const MField mf_ImTextureRect[] = {
     {0, 0, 8, MF_RAW, 0, 0},

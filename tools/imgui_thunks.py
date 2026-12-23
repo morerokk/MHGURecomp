@@ -63,6 +63,10 @@ WRITABLE = {('ImGuiIO', 'FontDefault'), ('ImGuiIO', 'UserData'), ('ImFontConfig'
 READONLY = {('ImGuiInputTextCallbackData', 'BufTextLen'), ('ImGuiInputTextCallbackData', 'BufSize'),
             ('ImTextureData', 'TexID'), ('ImTextureData', 'Format'), ('ImTextureData', 'Width'),
             ('ImTextureData', 'Height'), ('ImTextureData', 'BytesPerPixel')}
+# read-only except in an object the plugin made itself (ro 2, RO_OWN in runtime/forge_imgui.c): a plugin retiring a texture
+# of its own says so here, as ImGui's SetStatus(Destroyed) otherwise asks for the texture again (Better Monster
+# Information's diagrams). In a font atlas's texture it would have ImGui free one the atlas still uses.
+OWN_WRITABLE = {('ImTextureData', 'WantDestroyNextFrame')}
 # structs whose guest field offsets runtime/forge_imgui.c reads by name (GOFF_<struct>_<field>)
 GOFF_STRUCTS = {'ImGuiInputTextCallbackData'}
 
@@ -334,7 +338,8 @@ INTERNAL = internal_fields()
 
 
 def ro_flags(name):
-    """For each leaf of layout(name) (the same walk as _layout): whether plugins may only read it (WRITABLE above)."""
+    """For each leaf of layout(name) (the same walk as _layout): whether plugins may only read it (WRITABLE above; 2:
+    OWN_WRITABLE)."""
     out, unit = [], None
     for f in STRUCTS[name]:
         if 'bitfield' in f:  # (a unit of bit-fields: read-only if one of them is)
@@ -354,6 +359,8 @@ def ro_flags(name):
             lv = [True]
         if (name, fname) in WRITABLE:
             lv = [False] * len(lv)
+        elif (name, fname) in OWN_WRITABLE:
+            lv = [2] * len(lv)
         elif fname.startswith('_') or (name, fname) in INTERNAL or (name, fname) in READONLY:
             lv = [True] * len(lv)
         out += lv * f.get('size', 1)

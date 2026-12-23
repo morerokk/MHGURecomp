@@ -296,6 +296,15 @@ ryuldn and test_jit/test_lift tests.
   own mhgurecomp.ini, which Better Monster Information reads for its settings and 0.23.3 had refused), an unknown texture id draws nothing; Forge's thread
   blocks kept on the host; inflate's state checked first (its first version refused a real stream: wnext is unset while
   there is no window, seen at the title).
+  A plugin's change to a read-only ImGui field is logged once per field ("a plugin changed ImTextureData at +79..."),
+  not for ImGuiIO and the like. ImTextureData.WantDestroyNextFrame is writable again (2026-12-23) in a texture the plugin
+  made (OWN_WRITABLE, tools/imgui_thunks.py): Better Monster Information retires each part diagram with it before
+  loading the next, and without it ImGui's SetStatus(Destroyed) asked for the texture again, so every diagram after the
+  first stayed "..." (#583, 0.23.3 to 0.23.5). A font atlas's textures keep it read-only: ImGui would free one in use.
+- Not from that review, though reported with it (#582): Armor Fusion wants the game's own first instruction at 0x75bac0,
+  which Wishlist and Skill Simulator hook, and GU Reward Box at main+0x56e808, which Better Skillinfo hooks. Both refuse
+  the same way on 0.23.2. Reward Box starts when it loads before Better Skillinfo; Armor Fusion hooks after every
+  plugin's start, so no load order helps.
 Not done (decisions): the friend secret sent in plain to the hub server, passcodes enforced by the joiner only, direct
 UDP's address exchange on by default, mod/cheat lists shared without a setting, NVN host pointers in guest memory (a
 handle table), the remaining imgui_internal thunks, hardening flags and release builds without the debug switches,

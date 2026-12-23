@@ -131,7 +131,9 @@ static uint32_t ig_str_out(const char *s) {
 
 // ------------------------------------------------------------------ mirrors
 enum { MF_RAW, MF_SIZE, MF_STR, MF_OBJ, MF_DATA, MF_FN };
-// offsets in the guest / host layout; ro: the plugin's changes are not carried over (pull only)
+// offsets in the guest / host layout; ro: the plugin's changes are not carried over (pull only), RO_OWN: but for an
+// object the plugin made
+enum { RO_OWN = 2 };
 typedef struct { uint32_t g, h, n; uint8_t kind, ro; uint16_t type; } MField;
 typedef struct { const char *name; uint32_t gsize, hsize; const MField *f; uint32_t nf; bool hot; } MType;
 
@@ -139,7 +141,8 @@ typedef struct { const char *name; uint32_t gsize, hsize; const MField *f; uint3
 #include "forge_imgui_thunks.inc"
 #undef FORGE_IMGUI_TABLES
 
-enum { M_OWN_GUEST = 1, M_OWN_HOST = 2 };  // the guest block is ours / the host object is ours (plugin's object)
+// the guest block is ours / the host object is ours (plugin's object) / a constructor the plugin called made it
+enum { M_OWN_GUEST = 1, M_OWN_HOST = 2, M_MADE = 4 };
 typedef struct { void *host; uint32_t guest; uint16_t type; uint8_t flags; uint8_t *shadow; } Mirror;
 
 #define MAXM 8192   // mirrors (slots of the two hash tables: twice that)
@@ -255,13 +258,28 @@ static void pull(Mirror *m) {
     }
 }
 
+// A read-only field the plugin changed: logged once per field, as the plugin may count on it. (Not the text input
+// callback's, whose changes are taken elsewhere, nor ImGuiIO and the like, looked at in every call.)
+static void ro_ignored(const Mirror *m, uint32_t i) {
+    static uint64_t told[MTYPES];
+    const MType *t = &mtypes[m->type];
+    const MField *f = &t->f[i];
+    if (t->hot || i >= 64 || f->kind == MF_FN || (m->flags & M_OWN_HOST) || m->type == T_ImGuiInputTextCallbackData) return;
+    if ((told[m->type] >> i & 1) || !memcmp((uint8_t *)G2H(m->guest) + f->g, m->shadow + f->g, f->kind == MF_RAW ? f->n : 4)) return;
+    told[m->type] |= 1ull << i;
+    LOG("[forge] a plugin changed %s at +%u, which plugins can only read: ignored\n", t->name, f->g);
+}
+
 // guest -> host: the fields the plugin changed (not the read-only ones)
 static void push(Mirror *m) {
     const MType *t = &mtypes[m->type];
     uint8_t *g = G2H(m->guest), *h = m->host, *s = m->shadow;
     for (uint32_t i = 0; i < t->nf; i++) {
         const MField *f = &t->f[i];
-        if (f->ro) continue;
+        if (f->ro && !(f->ro == RO_OWN && (m->flags & (M_MADE | M_OWN_HOST)))) {
+            ro_ignored(m, i);
+            continue;
+        }
         if (f->kind == MF_RAW) {
             if (!memcmp(g + f->g, s + f->g, f->n)) continue;
             for (uint32_t k = 0; k < f->n; k++)  // (byte by byte: the host may have changed its neighbours since)
@@ -395,7 +413,12 @@ static const char *ig_numfmt(uint32_t g, int kind) {
 
 // an object handed to the plugin / a new one it asked for (constructors)
 static uint32_t m_out(const void *h, int type) { return mirror_of(h, type, true); }
-static uint32_t m_out_new(const void *h, int type) { return mirror_of(h, type, true); }
+static uint32_t m_out_new(const void *h, int type) {
+    uint32_t g = mirror_of(h, type, true);
+    Mirror *m = g ? find_guest(g) : NULL;
+    if (m) m->flags |= M_MADE;
+    return g;
+}
 
 // an object from the plugin: its host object, brought up to date
 // A mirror of another type at that address: the host's object is not handed over as this one (ImGui would use it with
