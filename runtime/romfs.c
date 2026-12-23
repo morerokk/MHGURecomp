@@ -32,6 +32,7 @@ typedef struct {
     char *rpath;        // path inside the RomFS
     int8_t partial;     // (a mod's archive) arc_partial against the file it replaces, found ahead: 1 yes, 2 no, 0 not
                         // yet; 3 from nativeNX/partial/ (merged over the file, never in its place)
+    uint64_t mods;      // the mods it is from: bits, by overlay
 } File;
 struct Dir {
     char *name;
@@ -275,6 +276,7 @@ static void check_ahead(Dir *dst, Dir *src) {
 
 // overlay `src` onto `dst`: its files replace or join dst's, its folders merge. Names match in any case (a mod's
 // nativenx/ is the game's nativeNX/: Windows doesn't tell them apart either); the game's own spelling stays.
+static uint64_t g_mod_bit;  // (the overlay being applied)
 static int merge(Dir *dst, Dir *src) {
     int changed = 0;
     for (int i = 0; i < src->nfiles; i++) {
@@ -298,6 +300,7 @@ static int merge(Dir *dst, Dir *src) {
                 free(d->path);
                 d->path = strdup(merged);
                 d->size = msize;
+                d->mods |= g_mod_bit;
                 changed++;
                 continue;
             }
@@ -311,6 +314,7 @@ static int merge(Dir *dst, Dir *src) {
                     free(d->path);
                     d->path = strdup(merged);
                     d->size = (uint64_t)st.st_size;
+                    d->mods |= g_mod_bit;
                     changed++;
                     continue;
                 }
@@ -329,10 +333,12 @@ static int merge(Dir *dst, Dir *src) {
             free(d->path);
             d->path = strdup(f->path);
             d->size = f->size;
+            d->mods = g_mod_bit;
         } else {
             File *n = calloc(1, sizeof *n);
             n->name = strdup(f->name), n->path = strdup(f->path), n->size = f->size, n->mtime = f->mtime;
             n->change = f->change;
+            n->mods = g_mod_bit;
             add_file(dst, n);
         }
         changed++;
@@ -535,6 +541,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         uint64_t t = plat_now_ns();
         Dir *part = partial_folders() ? take_partial(ov[i]) : NULL;  // (applied after the mod's other files)
         check_ahead(root, ov[i]);  // (after the mods before it: those it layers over)
+        g_mod_bit = 1ull << i;
         int n = merge(root, ov[i]);
         LOG("[romfs] mod %s: %d files in %.1f s (%d archive(s) checked against the game's, %d merged)\n", overlays[i],
             n, (plat_now_ns() - t) / 1e9, g_arcs_compared, g_arcs_merged);
@@ -709,6 +716,16 @@ const char *romfs_host_path(const char *rpath) {
     for (int i = 0; i < g_nfiles; i++)  // (rare: movies)
         if (!strcasecmp(g_files[i]->rpath, rpath)) return g_files[i]->path;
     return NULL;
+}
+
+bool romfs_file_info(const char *rpath, uint64_t *size, uint64_t *mods) {
+    while (*rpath == '/') rpath++;
+    for (int i = 0; i < g_nfiles; i++) {
+        if (strcasecmp(g_files[i]->rpath, rpath)) continue;
+        *size = g_files[i]->size, *mods = g_files[i]->mods;
+        return true;
+    }
+    return false;
 }
 
 uint64_t romfs_read(uint8_t *dst, uint64_t off, uint64_t size) {

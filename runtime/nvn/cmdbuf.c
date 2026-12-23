@@ -43,6 +43,12 @@ static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t size) {
     return r;
 }
 
+// What the frame in a buffer that went past the game's memory was drawing (frame_report.c)
+static void report_frame(const NvnCmdBuf *cb) {
+    const uint64_t pieces[2][2] = {{cb->game_mem, cb->game_used}, {cb->mem, cb->used}};
+    nvn_frame_report(pieces, 2);
+}
+
 // How much command memory the game's frames use, in the log once each as a frame first passes half, three quarters and
 // nine tenths of the game's memory, then for each further 2 MB of the extra room: a few lines a session at most.
 // Measured when the game hands its memory back between recordings (its per-frame reset; memory a callback adds while
@@ -104,6 +110,7 @@ NVN(nvnCommandBufferAddCommandMemory) {  // (cmd, pool, ptrdiff_t offset, size_t
     cb->size = size;
     cb->used = 0;
     cb->in_ovf = false;
+    cb->game_mem = mem;
     cb->game_size = size;
 }
 NVN(nvnCommandBufferAddControlMemory) { (void)c; NVN_NOOP(); }
@@ -131,9 +138,12 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
     for (int tries = 0; !cb->mem || cb->used + size + JUMP_RESERVE > cb->size; tries++) {
         if (!cb->callback || tries == 2) {
             if (overflow(cb, size)) continue;
-            if (cb->in_ovf)
-                FATAL("nvn: out of command memory (need %u): a frame filled the game's %.1f MB and the %u MB of extra "
-                      "room\n", size, cb->game_size / 1048576.0, CMD_OVF_SIZE >> 20);
+            if (cb->in_ovf) {  // (FATAL, with what the frame was drawing before the backtrace, which can't tell)
+                rt_log("FATAL: nvn: out of command memory (need %u): a frame filled the game's %.1f MB and the %u MB of "
+                       "extra room\n", size, cb->game_size / 1048576.0, CMD_OVF_SIZE >> 20);
+                report_frame(cb);
+                rt_fatal_trace();
+            }
             FATAL("nvn: out of command memory (need %u)\n", size);
         }
         uint32_t saved[16];
@@ -161,6 +171,8 @@ NVN(nvnCommandBufferEndRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
     rec(c, cb, CMD_END, 0);
     cb->recording = false;
+    static bool told;  // (the first frame past the game's memory: now, as drawing that much may fail too)
+    if (cb->in_ovf && !told) told = true, report_frame(cb);
     RET64(cb->start);
 }
 NVN(nvnCommandBufferIsRecording) { RET(cb_of(A(0))->recording); }

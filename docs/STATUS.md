@@ -2460,6 +2460,26 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   Quest 101 plain and with the installed mods, about 50 s
   each: nothing refused. Not checked: a plugin built with vectorization, a phone, AArch64 hardware.
 
+## Out of command memory: what the frame was drawing (issue #537, 2026-12-23)
+
+A frame that fills the game's 20 MB of command memory (cmdbuf.c: 8 MB of extra room, then FATAL) now logs what it was
+drawing, as the backtrace only ever shows the game's render thread replaying its draw queue (runtime/nvn/frame_report.c):
+    [nvn] that frame: 28.0 MB for 33346 draws. What it was drawing, the most first:
+    [nvn]    99.3%  33140 draws  model otomo\mod\ot132\o_helm132, of arc\otomo\mod\132\h.arc: from mod Some Mod
+- The frame's records are still in memory: each draw's bytes go to the model whose vertex buffer it uses, else to the
+  file of the texture bound first for it. The names come from the game's resource manager, the mods from the RomFS
+  (romfs_file_info: which overlays a file is from or was merged from).
+- Whose the archive is: a mod's (all of them, for a merged one), the game's own, or "another file, loaded by a plugin"
+  when its size isn't that of the file of its name (Skin Loader keeps its skins in the save folder). An archive nested
+  in another (map_com\m04 holds shell\st000) counts as that one.
+- When: before the FATAL's backtrace, and once a session for the first frame that needed the extra room, as its
+  recording ends (drawing that many can fail too: "descriptor pools exhausted" with 300000 draws).
+- Not told: who asked for the draws. A plugin that has the game draw one of its own models thousands of times shows up
+  as that model, from the game.
+- Tested on Windows (quest 205, one draw repeated by a test-only build): both cases, with no mods and with three
+  (one archive merged from two), a swapped and a nested archive by poking memory. Not tested: with Skin Loader itself,
+  a real runaway mod, Android / Linux in game (the arm64 objects compile).
+
 ## Mod lists: link protocol 5 (2026-12-13, uncommitted)
 
 Each game tells the others which mods and cheat codes it runs, so a later change can show them (nothing shows them

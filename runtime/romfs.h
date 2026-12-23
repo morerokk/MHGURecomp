@@ -21,3 +21,6 @@ const char *romfs_file_at(uint64_t off);
 // The host file behind a RomFS path ("nativeNX/movie/movie00.mp4", a leading '/' allowed; a mod's copy if one
 // replaces it), or NULL.
 const char *romfs_host_path(const char *rpath);
+// A RomFS path's file: its size, and the mods it is from or was merged from (bit i for overlays[i] of romfs_open; 0: the
+// game's own). False: no such file.
+bool romfs_file_info(const char *rpath, uint64_t *size, uint64_t *mods);

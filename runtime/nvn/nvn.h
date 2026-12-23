@@ -115,6 +115,9 @@ typedef struct NvnSync {
 } NvnSync;
 
 // ---- command recording (stored in guest command memory)
+// frame_report.c: what was drawn by the records in those pieces of command memory (address, bytes used), to the log
+void nvn_frame_report(const uint64_t (*pieces)[2], int npieces);
+
 typedef struct {
     uint64_t mem;    // current command memory chunk (record address: cmd_ptr)
     uint64_t size;   // chunk size
@@ -124,10 +127,10 @@ typedef struct {
     bool recording;
     uint64_t guest;  // the guest NVNcommandBuffer*
     // extra room past the game's memory (cmdbuf.c rec): slot + 1 (0: none yet), whether recording into it, and the
-    // game's chunk size and the bytes of it used before
+    // game's chunk, its size and the bytes of it used before
     int ovf;
     bool in_ovf;
-    uint64_t game_size, game_used;
+    uint64_t game_mem, game_size, game_used;
 } NvnCmdBuf;
 
 // Records live in the game's command memory (guest addresses), or past it in the port's own extra room: there an
