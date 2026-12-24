@@ -327,7 +327,7 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // (exec.c vk_present_draw_hdr: the game's picture straight into the HDR10 / scRGB window image, as the composition
     // image + hdr.c's encode_frag would make it; h: x gamma (0 sRGB), y tone mapper (0 vanilla), z the picture is
-    // BT.2020; lum: x game white, y UI white, z peak (nits), w output (1 PQ, 2 scRGB))
+    // BT.2020, w scRGB's 1.0 in nits (hdr.c SCRGB_NITS: 203 on macOS, else 80); lum: x game white, y UI white, z peak (nits), w output (1 PQ, 2 scRGB))
     if (!strcmp(name, "present.frag.out")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
@@ -362,7 +362,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "  if (pc.h.z > 0.5) nits = (vanilla ? to_bt2020(clamp(from_bt2020(lin), 0.0, 1.0)) : lin) * s;\n"
                "  else nits = to_bt2020((vanilla ? clamp(lin, 0.0, 1.0) : lin) * s);\n"
                "  nits = clamp(nits, 0.0, pc.lum.z);\n"
-               "  o = vec4(pc.lum.w > 1.5 ? from_bt2020(nits) / 80.0 : pq(nits), 1.0);\n"
+               "  o = vec4(pc.lum.w > 1.5 ? from_bt2020(nits) / pc.h.w : pq(nits), 1.0);\n"
                "}\n";
     }
     if (!strcmp(name, "clear.vert")) {

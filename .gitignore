@@ -2,6 +2,12 @@
 /generated/
 /build/
 /obj/
+/build-linux/
+/obj-linux/
+/app/
+/release/
+/third_party/macos-deps/
+*.dylib
 # any side build (build-linux, build-android, build-v2, ...)
 /build-*/
 /obj-*/
