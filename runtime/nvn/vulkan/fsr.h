@@ -4,6 +4,8 @@
 #include "shaders.h"
 #include "vk.h"
 
+struct FfxVkPortableImage;
+
 // A draw as the game recorded it, before its render pass begins (exec.c draw()).
 typedef struct {
     NvnTexture *color0, *depth;  // its render targets (colour target 0, depth / stencil)
@@ -26,6 +28,19 @@ void vk_fsr_draw(const FsrDraw *d);        // exec.c draw(): may run FSR (the st
 // depth target of a pass whose colour targets have stand-ins.
 NvnTexture *vk_fsr_map(NvnTexture *t, bool depth);
 NvnTexture *vk_fsr_present(NvnTexture *t);  // device.c backend_present: the texture to show (its stand-in)
+// FG: true after the game's final draw (the full-screen image -> the window texture): exec.c draw() records it once
+// more, and until vk_fsr_replay_end it reads the picture as it was before the HUD and writes one of its own.
+bool vk_fsr_replay_begin(const FsrDraw *d);
+void vk_fsr_replay_end(void);
+// (framegen.c) an image of its own in GENERAL, and it as FFX takes it
+bool vk_own_image(TexBackend *b, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage);
+// A compute pipeline from GLSL and a set for it (framegen.c's light method uses them too)
+bool make_compute(const char *src, const char *name, const VkDescriptorType *types, uint32_t n, uint32_t push,
+                  VkDescriptorSetLayout *set_layout, VkPipelineLayout *layout, VkPipeline *pipe);
+typedef struct { VkDescriptorType type; TexBackend *img; VkBuffer buf; VkDeviceSize off, size; bool linear; } Bind;
+VkDescriptorSet make_set(VkDescriptorSetLayout layout, const Bind *b, uint32_t n);
+struct FfxVkPortableImage vk_ffx_image(TexBackend *b, VkImageUsageFlags usage);
+bool vk_fsr_scene_depth(NvnTexture *t);  // t is the 3D scene's depth and the HUD has not begun (exec.c, FG)
 bool vk_fsr_input(NvnTexture *t);  // t is the full-screen image FSR upscales (kept RGBA8: textures.c vk_rt_widen)
 
 // ---- object motion ([Upscaler] ObjectMotion): a scene draw is drawn a second time through a variant of its vertex
