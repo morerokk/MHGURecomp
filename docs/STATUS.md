@@ -279,6 +279,9 @@ ryuldn and test_jit/test_lift tests.
 - Android: env.txt takes only a list of switches (android.c env_allowed), not MHGU_GAME_LIB, and the debug command
   file is off there; a custom Vulkan driver is the app's own choice, kept in its private preferences with the file's
   SHA-256 (docs/CUSTOM-DRIVERS.md: players re-pick once); a game import refuses a document name with `/` or `..`.
+  0.23.3 to 0.24.0 turned every imported driver down ("isn't in .../files/drivers/", #601): vk_driver.c compared SDL's
+  resolved folder (/data/data/<package>) as text with Java's /data/user/0/<package>, a link to it. Both are resolved
+  first now (driver_path_inside, driver_recovery.c; make test-driver-recovery).
 - Files: forge_imgui.ini is read by the overlay itself and only [Window]/[Table] sections in range reach ImGui; mod
   and plugin fonts are checked (sizes, tables) before ImGui, and stb_truetype reads a CFF (.otf) font only within its
   CFF table (imstb_truetype.h "MHGU": the table's length instead of 512 MB, damaged INDEXes and dicts give empty

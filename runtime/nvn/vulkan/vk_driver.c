@@ -73,13 +73,15 @@ bool vk_driver_init(void) {
     // imported or approved in the Drivers screen, and only while that copy's SHA-256 is still the one approved. env.txt
     // and vulkan_driver.txt are in the files folder, which other apps can write: neither decides it any more
     // (android_load_env leaves env.txt's MHGU_VK_DRIVER out). And only a file in the app's own drivers folder.
+    // (Compared resolved, never as text: SDL gives the folder as /data/data/<package>, Java as /data/user/0/<package>,
+    // and where the second is a link to the first a text compare turned every driver down: #601.)
     const char *path = getenv("MHGU_VK_DRIVER");
     if (path && *path) snprintf(chosen, sizeof chosen, "%s", path);
     if (!chosen[0]) return false;  // (the system driver: the guard is never armed for it)
     const char *internal = SDL_GetAndroidInternalStoragePath();
     char own[1100];
-    snprintf(own, sizeof own, "%s/drivers/", internal ? internal : "/nonexistent");
-    if (strncmp(chosen, own, strlen(own)) || strstr(chosen, "/../")) {
+    snprintf(own, sizeof own, "%s/drivers", internal ? internal : "/nonexistent");
+    if (!driver_path_inside(chosen, own)) {
         LOG("[vk] driver %s isn't in %s: not opened, the game starts on the system driver\n", chosen, own);
         chosen[0] = 0;
         return false;

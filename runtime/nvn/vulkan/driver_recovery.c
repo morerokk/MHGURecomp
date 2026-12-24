@@ -5,8 +5,8 @@
 // behind, and the next start then runs on the system driver with the choice forgotten, so the app opens again. Nothing
 // here knows about Vulkan: it is files in the files folder, which is what makes it possible to test without a device.
 #ifndef _WIN32
-// (fsync, fileno, O_DIRECTORY: plain POSIX, no GNU extension, so the test can build it with -std=c11)
-#define _POSIX_C_SOURCE 200809L
+// (fsync, fileno, O_DIRECTORY, realpath: POSIX with XSI, no GNU extension, so the test can build it with -std=c11)
+#define _XOPEN_SOURCE 700
 #endif
 
 #include "driver_recovery.h"
@@ -34,6 +34,29 @@ static bool joined(char *out, size_t size, const char *home, const char *name) {
     if (!home || !*home) return false;
     int n = snprintf(out, size, "%s/%s", home, name);
     return n > 0 && (size_t)n < size;
+}
+
+// `path` resolved, malloc'd. NULL: it doesn't exist.
+static char *resolved(const char *path) {
+#ifdef _WIN32
+    return _access(path, 0) == 0 ? _fullpath(NULL, path, 0) : NULL;  // (links kept: only the test runs here)
+#else
+    return realpath(path, NULL);
+#endif
+}
+
+bool driver_path_inside(const char *path, const char *dir) {
+    char *p = resolved(path), *d = resolved(dir);
+    size_t n = d ? strlen(d) : 0;
+#ifdef _WIN32
+    const char slash = '\\';
+#else
+    const char slash = '/';
+#endif
+    bool inside = p && n && !strncmp(p, d, n) && p[n] == slash && p[n + 1];
+    free(p);
+    free(d);
+    return inside;
 }
 
 // A rename in `dir` goes to the disc's own cache too, not only the kernel's: the next start has to see what this one

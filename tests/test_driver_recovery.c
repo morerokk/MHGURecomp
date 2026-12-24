@@ -3,6 +3,9 @@
 // files: the files folder is a temporary one ("make test-driver-recovery" makes it). The last case runs whole starts in
 // the order the app does them (the Java side's copy of the choice, the runtime's guard, the first frame) to show a driver
 // that dies, the recovery from it, and that the same driver can be picked again afterwards.
+#ifndef _WIN32
+#define _XOPEN_SOURCE 700  // (symlink, with -std=c11)
+#endif
 #include "driver_recovery.h"
 
 #include <stdio.h>
@@ -251,6 +254,7 @@ static void check_system_start(const char *home) {
     free(env);
 }
 
+#ifndef _WIN32
 // ---- a start that dies is a process that ends with the marker still on the disk: a child that exits in the middle
 // of launch() leaves exactly that, with no chance to clean up
 static void case_death(void) {
@@ -266,6 +270,7 @@ static void case_death(void) {
     CHECK(launch(home, RUN_DRIVER) == RUN_RECOVERED);  // (and the start after it)
     check_system_start(home);
 }
+#endif
 
 static void case_launches(void) {
     // A driver that opens and then takes the app down: the next start is on the system driver, the choice is gone from
@@ -292,6 +297,44 @@ static void case_launches(void) {
     CHECK(launch(legacy, RUN_DRIVER) == RUN_SYSTEM && !there(legacy, DRIVER_RECOVERY_MARKER));
 }
 
+// Which files count as the app's own drivers (driver_path_inside), whichever way the folder is spelled.
+static void case_inside(void) {
+    char home[1100], drivers[1200], so[1300], path[1400];
+    snprintf(home, sizeof home, "%s", folder("inside"));
+    folder("inside/drivers");
+    folder("inside/drivers/turnip");
+    folder("inside/drivers-other");
+    snprintf(drivers, sizeof drivers, "%s/drivers", home);
+    snprintf(so, sizeof so, "%s/turnip/vulkan.so", drivers);
+    put(home, "drivers/turnip/vulkan.so", "x");
+    put(home, "drivers-other/vulkan.so", "x");
+    put(home, "outside.so", "x");
+    CHECK(driver_path_inside(so, drivers));
+    CHECK(!driver_path_inside(in(path, sizeof path, home, "outside.so"), drivers));
+    CHECK(!driver_path_inside(in(path, sizeof path, home, "drivers-other/vulkan.so"), drivers));
+    CHECK(!driver_path_inside(in(path, sizeof path, home, "drivers/../outside.so"), drivers));
+    CHECK(!driver_path_inside(in(path, sizeof path, home, "drivers/turnip/missing.so"), drivers));
+    CHECK(!driver_path_inside(drivers, drivers));
+    CHECK(!driver_path_inside(so, "/nonexistent/drivers"));
+#ifndef _WIN32
+    // #601: the folder reached through a link (/data/user/0 -> /data/data), either side being the linked spelling.
+    char alias[1200], alias_drivers[1300], alias_so[1400];
+    snprintf(alias, sizeof alias, "%s-alias", home);
+    unlink(alias);
+    CHECK(symlink("inside", alias) == 0);
+    snprintf(alias_drivers, sizeof alias_drivers, "%s/drivers", alias);
+    snprintf(alias_so, sizeof alias_so, "%s/turnip/vulkan.so", alias_drivers);
+    CHECK(driver_path_inside(alias_so, drivers));
+    CHECK(driver_path_inside(so, alias_drivers));
+    CHECK(!driver_path_inside(in(path, sizeof path, alias, "outside.so"), drivers));
+    // A link in the drivers folder that leads out of it is not one of its files.
+    in(path, sizeof path, drivers, "turnip/link.so");
+    unlink(path);
+    CHECK(symlink("../../outside.so", path) == 0);
+    CHECK(!driver_path_inside(path, drivers));
+#endif
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) { printf("usage: %s <scratch dir>\n", argv[0]); return 2; }
     snprintf(root, sizeof root, "%s", argv[1]);
@@ -302,12 +345,14 @@ int main(int argc, char **argv) {
     case_death();
 #endif
     case_launches();
+    case_inside();
     if (fails) {
         printf("FAILED: %d check(s)\n", fails);
         return 1;
     }
     printf("PASS: marker written whole and named its driver, the choice forgotten without losing other settings, the "
            "legacy file and a stale choice cleared, a retry when it can't be cleared, a start that died (a child "
-           "process) recovered from, and the driver picked again\n");
+           "process) recovered from, the driver picked again, and only files in the drivers folder taken, however it is "
+           "spelled\n");
     return 0;
 }

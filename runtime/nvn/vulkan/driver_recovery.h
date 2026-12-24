@@ -41,3 +41,8 @@ void driver_recovery_disarm(const char *home);
 // only when no saved choice is left, so a choice that couldn't be cleared is tried again rather than resurrected.
 // `cleared` gets what was removed, for the log. True: the marker is gone (the next start is an ordinary one).
 bool driver_recovery_forget_choice(const char *home, char *cleared, size_t size);
+
+// Is the file `path` inside the folder `dir`? Both are resolved first, links and `..` included, so two spellings of one
+// folder agree: on many devices /data/user/0 is a link to /data/data, and Android's own calls give either (#601).
+// False too when either doesn't exist.
+bool driver_path_inside(const char *path, const char *dir);
