@@ -1029,10 +1029,15 @@ static void ui_group_remember(int v) {
     int i = (int)(ui_nknown++ % UI_KNOWN);
     ui_group_known[i].z = ui_group.z, ui_group_known[i].x = ui_group.x0, ui_group_known[i].y = ui_group.y0, ui_group_known[i].v = v;
 }
+static bool ui_quest_hud(void) { return ui_clock_frame + 1 >= g_present_count; }  // (the quest clock is on screen)
 // The anchor the group's pieces so far get: their own when they agree, else one from where the group sits (-1: agree)
 static int ui_group_vanchor(void) {
     bool agree = true;
     for (int i = 1; i < ui_group.n; i++) agree &= ui_group.p[i].vanchor == ui_group.p[0].vanchor;
+    // A quest's HUD: layer 100 goes Bottom but for the target cam and the menus, which is wrong for a panel wholly in the
+    // top third (a mod's Melody Effects list under the health bar, y 43..106, issue 577). It only went Top while the
+    // target cam shared its group: with the Start menu open, which hides that, it dropped 80 at 16:10.
+    if (agree && ui_group.p[0].vanchor == 2 && ui_group.ymax < 240.0f && ui_quest_hud()) return 0;
     if (agree) return -1;
     float above = ui_group.ymin, below = 720.0f - ui_group.ymax;  // (piece centres: the edges and corners lie on the frame)
     return above < 0.5f * below ? 0 : below < 0.5f * above ? 2 : 1;
@@ -3947,7 +3952,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         // 105.0: Minimap & Target Cam
                         anchor = ANCHOR_RIGHT;
                         vanchor = V_TOP;
-                    } else if (fabsf(pos_z - 101.0f) < 0.5f && ui_clock_frame + 1 >= g_present_count && pos_x > 480.0f &&
+                    } else if (fabsf(pos_z - 101.0f) < 0.5f && ui_quest_hud() && pos_x > 480.0f &&
                                pos_x < 800.0f && pos_y > 480.0f && pos_y < 540.0f) {
                         // 101.0 in a quest: the mounting, pinned and fishing bars (hud10_other_g.gui; pieces x 518..774,
                         // y 512..520), each one picture over the middle. The fallback sent the end cap and the monster's

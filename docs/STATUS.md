@@ -2588,7 +2588,9 @@ unchanged, so 5 plays with 4 and 3 as 4 did with 3 (a station says the host's ve
    (the Palico Scout's "Rotate" prompt); text of layer 94 drawn on a 97 window right after it, inside it, is part of
    that window (the Hub Info's Canteen rows went Centre, out of their Top box at 16:10, 2026-11-24). In a quest the mounting,
    pinned and fishing bars (layer 101, y 512..520, x 518..774) go Centre whole: their right end went Right (issue 596,
-   2026-12-24). Wider than 16:9, a group of windows (97, 98, 100) with some in both halves of the canvas is placed window by
+   2026-12-24). In a quest a layer 100
+   group wholly above y 240 goes Top, not Bottom (a mod's melody list dropped 80 at 16:10 with the Start menu open, issue
+   577, 2026-12-24). Wider than 16:9, a group of windows (97, 98, 100) with some in both halves of the canvas is placed window by
    window, each by its own side (exec.c ui_group_hwindows: a frame is nine pieces in a fixed order): the Trader's inbox and
    menus jumped to the centre while the details window between them was up (2026-12-24). MHGU_CONTROL `hudtrace` logs a frame's HUD quads and their anchors. Left: the HUD's layout elsewhere (title, town, quest board, item box) unverified; at Edges
    the Hunter Arts prompt goes right with its layer; whether an off-screen 3D view (equipment box preview, guild
