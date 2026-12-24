@@ -2586,7 +2586,9 @@ unchanged, so 5 plays with 4 and 3 as 4 did with 3 (a station says the host's ve
    bar; a window's pieces up to 470 apart are one group (the Weapon Controls sheet's back parchment, 436 high), and a window stacked right on another of its layer
    that went the other way takes the pair's anchor with it (the chat log's "Chat" label over its box)
    (the Palico Scout's "Rotate" prompt); text of layer 94 drawn on a 97 window right after it, inside it, is part of
-   that window (the Hub Info's Canteen rows went Centre, out of their Top box at 16:10, 2026-11-24). MHGU_CONTROL `hudtrace` logs a frame's HUD quads and their anchors. Left: the HUD's layout elsewhere (title, town, quest board, item box) unverified; at Edges
+   that window (the Hub Info's Canteen rows went Centre, out of their Top box at 16:10, 2026-11-24). In a quest the mounting,
+   pinned and fishing bars (layer 101, y 512..520, x 518..774) go Centre whole: their right end went Right (issue 596,
+   2026-12-24). MHGU_CONTROL `hudtrace` logs a frame's HUD quads and their anchors. Left: the HUD's layout elsewhere (title, town, quest board, item box) unverified; at Edges
    the Hunter Arts prompt goes right with its layer; whether an off-screen 3D view (equipment box preview, guild
    card) uses one of the three cameras (they are left alone unless 16:9).
 10. Keyboard remapping: an ini [Keyboard] section, one line per Switch button (`A = Mouse2`, `B = Space`; SDL key

@@ -985,6 +985,7 @@ static bool ui_frontend_pass;  // this pass draws a front-end screen (Main Menu,
 static uint64_t ui_frontend_frame = UINT64_MAX;
 static bool ui_stamp_pass;  // this pass draws the Quest Complete stamp (its borders, layer 97 at x 640, y 53 / 687, came first)
 static bool ui_results_pass, ui_results_last;  // this pass / the last pass with HUD in it draws the quest results screen
+static uint64_t ui_clock_frame = UINT64_MAX;  // the frame (g_present_count) that last drew the quest clock: a quest's HUD
 static bool ui_meownster_pass;  // this pass draws the Meownster Hunters return screen (its map frame, layer 105, came first)
 volatile int g_hudtrace_active;  // (debug) MHGU_CONTROL "hudtrace": log every HUD quad of the next frame and its anchor (device.c)
 
@@ -3864,6 +3865,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     } else if (fabsf(pos_z - 103.0f) < 0.5f) {
                         // 103.0: In-hunt Status HUD & Item Selector
                         // Status HUD (Clock, HP bar, Stamina, gauges, palico status: y < 500) -> Left anchor
+                        if (pos_x < 60.0f && pos_y < 70.0f) ui_clock_frame = g_present_count;  // (drawn before the bars of 101)
                         // Item Selector wheel (y >= 500) -> Right anchor
                         // The bowgun's ammo list (held L) stands over the item bar, x 970..1242, y 360..568: by height it was
                         // split at 500, its upper rows Left / Top, a gap in the middle. So the right side (x >= 900) is the item
@@ -3882,6 +3884,13 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                         // 105.0: Minimap & Target Cam
                         anchor = ANCHOR_RIGHT;
                         vanchor = V_TOP;
+                    } else if (fabsf(pos_z - 101.0f) < 0.5f && ui_clock_frame + 1 >= g_present_count && pos_x > 480.0f &&
+                               pos_x < 800.0f && pos_y > 480.0f && pos_y < 540.0f) {
+                        // 101.0 in a quest: the mounting, pinned and fishing bars (hud10_other_g.gui; pieces x 518..774,
+                        // y 512..520), each one picture over the middle. The fallback sent the end cap and the monster's
+                        // head (x >= 650) Right, away from the bar with Edges / 21:9.
+                        anchor = ANCHOR_CENTER;
+                        vanchor = V_BOTTOM;
                     } else {
                         // General fallback for other layers
                         if (pos_x <= 430.0f) anchor = ANCHOR_LEFT;
