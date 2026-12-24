@@ -39,6 +39,7 @@ Default: Off. With FSR off nothing of it runs (every hook point is behind `g_fsr
     ObjectMotion = On      ; motion vectors of moving characters / monsters from their geometry (Off: camera only)
     Reactive = 0.9         ; reactive mask strength on the game's moving-object mask, 0 (off) .. 1
     AnimSurf = On          ; surfaces animated through their texture: reactive + the current frame mixed in there
+    FrameGeneration = Off  ; Off / Light / FSR frame generation, 2x (below); takes effect at the next start
 
 With FSR on and Borderless, FSR upscales to the screen (in the picture's shape), not to Resolution. Texture LOD bias
 log2(render / output) on mipmapped samplers (-0.58 at Quality). More test overrides: `MHGU_FSR_ANIMSURF`,
@@ -52,6 +53,39 @@ resets, camera match, where the HUD started), `MHGU_FSR_MVCHECK=1` (with the log
 `MHGU_FSR_DEBUG=1` (FFX's own input checks), `MHGU_FSR_FP16=0` (FSR 3.1's 32-bit float shaders instead of the 16-bit
 ones; issue #529, static on RADV), `MHGU_JITTER_TEST=x,y` (a constant picture shift, FSR on or off),
 `MHGU_JITTER_LOG=1` (every camera capture).
+
+## Frame generation (FrameGeneration = Light / FSR; runtime/nvn/vulkan/framegen.c)
+
+Two methods, both at the output size, both need FSR (the upscaler) on and HDR off; otherwise it is off with a `[fg]`
+log line. Test override `MHGU_FG=0|1|2`. The older value `On` means `Light`.
+
+- `Light`: one compute pass of our own along the game's motion vectors, no optical flow. Each pixel searches for the
+  vector that leads to it, once with the closest surface around it and once without, and keeps the one whose two
+  samples agree better; what is covered in one picture comes from the other. Thin moving edges are less clean than
+  FSR's, and what has no vector (flames, shadows) is not followed. On an RX 9070 XT at 3440x1440 NativeAA: 190 + 190
+  frames a second against 150 + 150 with FSR and 215 without. Runs on Vulkan 1.1 too (there with SGSR 2).
+- `FSR`: AMD FidelityFX 1.1.4 frame interpolation + optical flow (third_party/fsr-vulkan), plain Vulkan. Needs Vulkan
+  1.2, subgroup quad + arithmetic operations in compute, extended storage image formats and storage reads / writes
+  without a format.
+
+- Only frames with a 3D scene that FSR upscaled get a generated frame; others (loading, plain-scaled menus) are
+  presented as always and reset the history.
+- Blended draws into the 3D scene write no depth while it is on: see-through draws that do (faded objects near the
+  camera, glow cards) break generated frames badly. Draws with blending on that only replace (ONE, ZERO), menus and
+  the HUD are left alone. Both pipeline variants are prebuilt; pipelines.bin keeps the game's own state. Off: nothing
+  changes.
+- HUD: FFX gets the picture without the HUD too and takes the presented one wherever the two differ. It is made by
+  recording the game's final draw (brightness / gamma) a second time from a copy of the upscaler's output taken before
+  the first HUD piece (untextured screen-wide quads before it, such as the village's sky gradient, belong to the
+  picture; a menu window's untextured background does not: fsr.c picture_quad). Outside the HUD the two are bit-identical
+  (checked in dumps). In a menu whose HUD waits for its 3D models, the panels drawn before them are taken out again by
+  comparing with the picture before the first of them (fsr.c menu_take).
+- Pacing: a pacer thread presents both pictures, in order, 0.45 of the game's (smoothed) frame interval apart, on a
+  schedule. The game's thread records the next frame meanwhile and waits only when two pairs would be outstanding, or
+  the swapchain has no image to spare, so a GPU-bound game does not lose the half frame; input may be up to a frame
+  older for it. With VSync on a display too slow for two pictures a frame nothing is generated (logged).
+- `MHGU_FG_DUMP=<n>`: every n-th generated frame is saved in shots/ with its neighbours and the HUD-less picture
+  (12 sets at most). `MHGU_FPS=1`: real / generated frames a second and their spacing.
 
 ## Files
 
@@ -246,6 +280,9 @@ better than native + FXAA. Quality and below pay off on slower GPUs or very high
 - Not tested in game: UltraPerformance, the hunter creation and equipment preview screens (the character select
   was), a large monster in a fight (only herbivores in quest 101's area 2), multiplayer, Alt+Enter / borderless on
   another monitor size.
+- Frame generation: tested only on an RX 9070 XT, Windows, 1280x720 (village, quest 101, character select). Not
+  tested: NVIDIA, Intel, Linux, Android, Steam Deck, window resizes, a large monster in a fight, multiplayer.
+  Screen-space HUD markers that follow world points are held still in generated frames, like the rest of the HUD.
 - Block matching / animated surfaces / HUD layer: see above. FSR 4 was removed on 2026-11-01 (docs/STATUS.md).
 
 ## Test commands (Git Bash; the game must not be running while building)

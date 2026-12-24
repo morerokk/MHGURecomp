@@ -111,7 +111,9 @@ accumulate and generate reactive have an FP16 build, and wave64 selects the same
 modules are byte-identical to the baseline ones). The `FfxShaderBlob` reflection (names, bindings, counts, spaces) is
 read from the SPIR-V: the descriptor variables the optimised module still uses, named by the unoptimised build of the same
 shader (`spirv-opt` strips names). For every pass and every one of the 256 option values (wave64 and FP16 bits included)
-it matched the reflection of AMD's pre-built headers (removed from this subset) exactly.
+it matched the reflection of AMD's pre-built headers (removed from this subset) exactly. The frame interpolation and optical flow passes are built the same way
+(`src/ffx_fi_shaderblobs.cpp`, `src/ffx_of_shaderblobs.cpp`; see `README.md`): what is said below about generated
+headers and tools of the upstream port does not apply to this subset.
 
 The backend smoke tests deliberately hide
 `vkGetBufferMemoryRequirements2KHR` from the injected device procedure loader.

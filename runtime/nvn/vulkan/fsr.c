@@ -52,6 +52,7 @@
 
 #include "../../camera_jitter.h"
 #include "../../kernel.h"
+#include "framegen.h"
 #include "fsr.h"
 #include "shaders.h"
 #include "sgsr2.h"
@@ -67,6 +68,10 @@ typedef struct {
     uint32_t fmt, w, h;  // what it stands in for: NVN format, size
 } Stand;
 static Stand st_h, st_p, st_d;  // the full-screen image H, the window texture P, the depth target
+// FG: H as it was before the HUD, and the window texture made from that by the game's final draw
+static Stand st_hl, st_pl;
+static bool hl_pending, hl_ok, pl_drawn, replaying;  // (this frame: the copy is due / taken, the draw done again; doing it now)
+static FgFrame fg_info;                  // this frame's camera (run_fsr)
 
 static TexBackend *stand_image(NvnTexture *of, uint32_t w, uint32_t h, bool storage) {
     TexBackend *src = of->backend;
@@ -125,7 +130,8 @@ static NvnTexture *stand(Stand *s, NvnTexture *of, uint32_t w, uint32_t h, bool 
     snprintf(s->fake.label, sizeof s->fake.label, "fsr stand-in");
     s->fmt = of->format, s->w = of->width, s->h = of->height;
     LOG("[fsr] %ux%u stand-in for the %ux%u %s (format %d)\n", w, h, of->width, of->height,
-        s == &st_h ? "full-screen image" : s == &st_p ? "window texture" : "depth target", b->format);
+        s == &st_h ? "full-screen image" : s == &st_p ? "window texture" : s == &st_hl ? "HUD-less full-screen image"
+        : s == &st_pl ? "HUD-less window texture" : "depth target", b->format);
     return &s->fake;
 }
 
@@ -419,7 +425,7 @@ static const char BYPASS_GLSL[] =
     "    imageStore(img, p, vec4(mix(o.rgb, catmull_rom(rpos + pc.shift), w), o.a));\n"
     "}\n";
 
-static bool own_image(TexBackend *b, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
+bool vk_own_image(TexBackend *b, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
                             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
@@ -438,7 +444,7 @@ static bool own_image(TexBackend *b, VkFormat f, uint32_t w, uint32_t h, VkImage
 }
 
 // A compute pipeline from GLSL: bindings of the given types (0, 1, ...), push constants of push bytes.
-static bool make_compute(const char *src, const char *name, const VkDescriptorType *types, uint32_t n, uint32_t push,
+bool make_compute(const char *src, const char *name, const VkDescriptorType *types, uint32_t n, uint32_t push,
                          VkDescriptorSetLayout *set_layout, VkPipelineLayout *layout, VkPipeline *pipe) {
     size_t nw = 0;
     uint32_t *spv = vk_glsl_to_spirv(src, STAGE_COMPUTE, name, &nw);
@@ -465,8 +471,7 @@ static bool make_compute(const char *src, const char *name, const VkDescriptorTy
 }
 
 // A descriptor set of n bindings (0, 1, ...): images (sampled with a nearest sampler, or storage) and buffers.
-typedef struct { VkDescriptorType type; TexBackend *img; VkBuffer buf; VkDeviceSize off, size; bool linear; } Bind;
-static VkDescriptorSet make_set(VkDescriptorSetLayout layout, const Bind *b, uint32_t n) {
+VkDescriptorSet make_set(VkDescriptorSetLayout layout, const Bind *b, uint32_t n) {
     static const VkComponentMapping id = {0};
     VkDescriptorSet set = vk_alloc_set(layout);
     VkDescriptorImageInfo ii[12];
@@ -528,10 +533,10 @@ static bool prep_init(void) {
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (!make_compute(PREP_GLSL, "fsr_prep", prep_types, 3, 80, &prep_set_layout, &prep_layout, &prep_pipe) ||
         !make_compute(FINISH_GLSL, "fsr_finish", finish_types, 8, 16, &finish_set_layout, &finish_layout, &finish_pipe) ||
-        !own_image(&img_depth, VK_FORMAT_R32_SFLOAT, rw, rh, u) || !own_image(&img_mv, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) ||
-        !own_image(&img_mvf, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) || !own_image(&img_react, VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
-        !own_image(&img_sil[0], VK_FORMAT_R32_SFLOAT, rw, rh, u) || !own_image(&img_sil[1], VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
-        !own_image(&img_vel, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+        !vk_own_image(&img_depth, VK_FORMAT_R32_SFLOAT, rw, rh, u) || !vk_own_image(&img_mv, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) ||
+        !vk_own_image(&img_mvf, VK_FORMAT_R32G32_SFLOAT, rw, rh, u) || !vk_own_image(&img_react, VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
+        !vk_own_image(&img_sil[0], VK_FORMAT_R32_SFLOAT, rw, rh, u) || !vk_own_image(&img_sil[1], VK_FORMAT_R32_SFLOAT, rw, rh, u) ||
+        !vk_own_image(&img_vel, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh, u | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
         return false;
     if (g_fsr_objvel && !objvel_init()) {
         LOG("[fsr] object motion could not be set up: camera motion only\n");
@@ -542,7 +547,7 @@ static bool prep_init(void) {
     VmaAllocationInfo info;
     bool want_check = getenv("MHGU_FSR_MVCHECK") != NULL;
     if ((want_check || g_config.fsr_animsurf) &&
-        !own_image(&img_prev, VK_FORMAT_R8G8B8A8_UNORM, rw, rh, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT))
+        !vk_own_image(&img_prev, VK_FORMAT_R8G8B8A8_UNORM, rw, rh, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT))
         want_check = false, g_config.fsr_animsurf = 0;
     if (g_config.fsr_animsurf) {
         static const VkDescriptorType anim_types[] = {
@@ -556,7 +561,7 @@ static bool prep_init(void) {
         uint32_t tw = (rw + 7) / 8, th = (rh + 7) / 8;
         anim_on = make_compute(ANIM_GLSL, "fsr_animsurf", anim_types, 9, 32, &anim_set_layout, &anim_layout, &anim_pipe) &&
                   make_compute(BYPASS_GLSL, "fsr_animsurf_bypass", bypass_types, 3, 16, &bypass_set_layout, &bypass_layout, &bypass_pipe) &&
-                  own_image(&img_tile[0], VK_FORMAT_R8G8B8A8_UNORM, tw, th, u) && own_image(&img_tile[1], VK_FORMAT_R8G8B8A8_UNORM, tw, th, u) &&
+                  vk_own_image(&img_tile[0], VK_FORMAT_R8G8B8A8_UNORM, tw, th, u) && vk_own_image(&img_tile[1], VK_FORMAT_R8G8B8A8_UNORM, tw, th, u) &&
                   vmaCreateBuffer(g_vk.vma, &bi, &host, &anim_buf, &anim_mem, &info) == VK_SUCCESS;
         if (anim_on) anim_sums = info.pMappedData;
         else LOG("[fsr] animated surfaces could not be set up: off\n");
@@ -1033,7 +1038,7 @@ static bool ctx_make(void) {
     return true;
 }
 
-static FfxVkPortableImage ffx_image(TexBackend *b, VkImageUsageFlags usage) {
+FfxVkPortableImage vk_ffx_image(TexBackend *b, VkImageUsageFlags usage) {
     FfxVkPortableImage i = {.structSize = sizeof i};
     if (!b) return i;
     i.image = b->image, i.format = b->format, i.extent = (FfxVkPortableExtent2D){b->width, b->height};
@@ -1542,14 +1547,14 @@ static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture
         if (dt > 100.0f) dt = 100.0f;
         last_dispatch_ns = now;
         FfxVkPortableUpscaleDispatchInfo di = {.structSize = sizeof di, .commandBuffer = cb};
-        di.color = ffx_image(hb, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+        di.color = vk_ffx_image(hb, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-        di.depth = ffx_image(&img_depth, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-        di.motionVectors = ffx_image(&img_mvf, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-        di.exposure = ffx_image(NULL, 0);
-        di.reactiveMask = ffx_image(react ? &img_react : NULL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
-        di.transparencyAndCompositionMask = ffx_image(NULL, 0);
-        di.output = ffx_image(ob, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+        di.depth = vk_ffx_image(&img_depth, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        di.motionVectors = vk_ffx_image(&img_mvf, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        di.exposure = vk_ffx_image(NULL, 0);
+        di.reactiveMask = vk_ffx_image(react ? &img_react : NULL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+        di.transparencyAndCompositionMask = vk_ffx_image(NULL, 0);
+        di.output = vk_ffx_image(ob, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         static float jsign[2] = {0, 0};  // (debug) MHGU_FSR_JITTER_SIGN=sx,sy: other sign conventions, to check this one
         if (!jsign[0]) {
@@ -1589,12 +1594,111 @@ static bool run_fsr(NvnTexture *h, NvnTexture *hs, NvnTexture *depth, NvnTexture
     if (anim) anim_bypass(cb, hb, ob, cam->jitter);  // (animated surfaces: the current input there)
     prev_store(cb, hb);
     if (reset) n_reset++;
+    if (g_fg_on) {  // FG: the camera of this frame (row-vector view: its columns are right, up, back)
+        float n = cam->near, f = cam->far;
+        fg_info = (FgFrame){.reset = reset, .depth = &img_depth, .motion = &img_mvf, .rw = rw, .rh = rh,
+                            .jitter = {cam->jitter[0], cam->jitter[1]}, .cam_near = n, .cam_far = f, .fovy = cam->fovy};
+        for (int i = 0; i < 3; i++)
+            fg_info.right[i] = cam->view[i * 4], fg_info.up[i] = cam->view[i * 4 + 1], fg_info.forward[i] = -cam->view[i * 4 + 2],
+            fg_info.eye[i] = (float)e1[i];
+    }
     prev_cam = *cam;
     prev_fsr_present = g_present_count;
     return true;
 }
 
 // The start of the HUD: FSR (or scaling) into H', then H, P, D are replaced from here on.
+// FG: the picture without the HUD, kept for the final draw done again (vk_fsr_replay_begin). Taken not as soon as FSR has
+// run but before the first HUD piece on it: the game's first 2D draws can be untextured screen-wide quads (in the
+// village a pale gradient over the sky), which belong to the picture; taken without them, frame generation would hold
+// everything under them still, as if it were HUD.
+// An untextured quad can be a HUD piece too: a menu window's background (the item box's list), which taken for picture
+// slid away with the camera. Those are placed by a matrix (the first vertex uniform buffer) on the HUD's 1280x720 canvas,
+// their corners 10 from the centre before it.
+static bool picture_quad(const FsrDraw *d) {
+    if (d->ntex || d->count > 4) return false;
+    if (d->depth_test || !d->nvubuf || d->vubuf[1] < 64 || !d->vubuf[0] || d->vubuf[0] >= GUEST_SPACE - 64) return true;
+    const float *m = G2H((uint32_t)d->vubuf[0]);
+    if (m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1.0f) return true;  // (not such a matrix)
+    bool origin = fabsf(m[12]) <= 1.0f && fabsf(m[13]) <= 1.0f, centre = fabsf(m[12] - 640.0f) < 1.0f && fabsf(m[13] - 360.0f) < 1.0f;
+    return origin || (centre && fabsf(m[0]) >= 60.0f && fabsf(m[5]) >= 34.0f);
+}
+// A HUD that waited for a menu's 3D models (menu_cams_late: the equipment boxes, the smithy) has the menu's panels in the
+// picture already, and frame generation would drag them along with the scene behind them. So the picture is also kept as
+// it was before the first of them (menu_take), and shown there in the one without the HUD: the places where the two
+// differ. (The models count as HUD as well: they stand still between two frames, as the panels do.)
+static const char MENU_GLSL[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(binding = 0) uniform sampler2D before;\n"  // render size, both of this frame: jittered alike
+    "layout(binding = 1) uniform sampler2D after;\n"
+    "layout(binding = 2, rgba8) uniform writeonly image2D o;\n"
+    "layout(push_constant) uniform PC { vec2 jitter; } pc;\n"
+    "void main() {\n"
+    "  ivec2 px = ivec2(gl_GlobalInvocationID.xy), size = imageSize(o), rs = textureSize(before, 0);\n"
+    "  if (any(greaterThanEqual(px, size))) return;\n"
+    "  vec2 at = (vec2(px) + 0.5) / vec2(size) * vec2(rs) + pc.jitter;\n"
+    "  ivec2 p = ivec2(floor(at));\n"
+    "  bool menu = false;\n"
+    "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {\n"  // (the upscaler spreads an edge by about a pixel)
+    "    ivec2 q = clamp(p + ivec2(x, y), ivec2(0), rs - 1);\n"
+    "    menu = menu || any(greaterThan(abs(texelFetch(before, q, 0).rgb - texelFetch(after, q, 0).rgb), vec3(1.5 / 255.0)));\n"
+    "  }\n"
+    "  if (menu) imageStore(o, px, vec4(textureLod(before, at / vec2(rs), 0.0).rgb, 1.0));\n"
+    "}\n";
+static VkDescriptorSetLayout menu_set_layout;
+static VkPipelineLayout menu_layout;
+static VkPipeline menu_pipe;
+static TexBackend img_menu;
+static bool menu_ok;  // (this frame: img_menu is taken)
+
+static void menu_take(void) {
+    TexBackend *h = vk_tex(g_h, true);
+    if (h->format != VK_FORMAT_R8G8B8A8_UNORM || h->width != rw || h->height != rh) return;
+    if (!menu_pipe) {
+        static bool failed;
+        const VkDescriptorType s = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, t[3] = {s, s, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+        if (failed) return;
+        if (!vk_own_image(&img_menu, h->format, rw, rh, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            !make_compute(MENU_GLSL, "fsr_menu", t, 3, 8, &menu_set_layout, &menu_layout, &menu_pipe)) {
+            failed = true, menu_pipe = VK_NULL_HANDLE;
+            LOG("[fg] menus with 3D models: their panels cannot be kept apart\n");
+            return;
+        }
+    }
+    VkImageCopy cp = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {rw, rh, 1}};
+    vk_end_pass();
+    vk_full_barrier(vk_cmd());
+    vkCmdCopyImage(vk_cmd(), h->image, VK_IMAGE_LAYOUT_GENERAL, img_menu.image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    vk_full_barrier(vk_cmd());
+    menu_ok = true;
+}
+
+static void hudless_take(void) {
+    hl_pending = false;
+    NvnTexture *hl = stand(&st_hl, g_h, ow, oh, true);
+    if (!hl) return;
+    TexBackend *from = st_h.fake.backend, *to = hl->backend;
+    VkImageCopy cp = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {ow, oh, 1}};
+    vk_end_pass();
+    vk_full_barrier(vk_cmd());
+    vkCmdCopyImage(vk_cmd(), from->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+    vk_full_barrier(vk_cmd());
+    if (menu_ok) {
+        const Bind b[3] = {LINEAR(&img_menu), SAMPLED(vk_tex(g_h, true)), STORAGE(to)};
+        VkDescriptorSet set = make_set(menu_set_layout, b, 3);
+        VkCommandBuffer cb = vk_cmd();
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, menu_pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, menu_layout, 0, 1, &set, 0, NULL);
+        vkCmdPushConstants(cb, menu_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, fg_info.jitter);
+        vkCmdDispatch(cb, (ow + 7) / 8, (oh + 7) / 8, 1);
+        vk_full_barrier(cb);
+    }
+    hl_ok = true;
+}
+
 static void hud_start(const char *why) {
     vk_end_pass();
     NvnTexture *hs = stand(&st_h, g_h, ow, oh, true);
@@ -1608,6 +1712,7 @@ static void hud_start(const char *why) {
     bool scene = depth && (dn >= 16 || (dn && (menu_models_late || menu_cams_late))) && have_cam;
     frame_fsr = scene && run_fsr(g_h, hs, depth, frame_mask(), &cam);
     if (!frame_fsr) scale_to_stand(g_h, hs);
+    hl_pending = frame_fsr && g_fg_on;  // FG: hudless_take, once the screen-wide quads are on it
     {  // every change between FSR and plain scaling, with the reason (always logged; at most 500 lines)
         static int last = -1, nlog;
         const char *why_not = frame_fsr ? NULL : !depth || dn < 16 ? "no 3D scene this frame (fewer than 16 depth-writing draws)"
@@ -1630,7 +1735,18 @@ static void hud_start(const char *why) {
                  h_late, dn);
 }
 
-void vk_fsr_draw(const FsrDraw *d) {
+bool vk_fsr_replay_begin(const FsrDraw *d) {
+    if (replaying || !redirect || !frame_fsr || !hl_ok || !d->color0 || d->color0 == g_h || !presented_texture(d->color0) ||
+        d->color0->width != rw || d->color0->height != rh)
+        return false;
+    bool reads_h = false;
+    for (int i = 0; i < d->ntex; i++) reads_h |= d->tex[i] == g_h;
+    return replaying = reads_h;
+}
+
+void vk_fsr_replay_end(void) { replaying = false; }
+
+static void fsr_draw(const FsrDraw *d) {
     if (!frame_open) frame_begin();
     last_target = d->color0;
     last_src = d->ntex ? d->tex[0] : NULL;
@@ -1659,6 +1775,7 @@ void vk_fsr_draw(const FsrDraw *d) {
         if (!menu_2d && d->depth_test && scene_depth_draws(d->depth) >= 16) { h_late++; return; }  // (late 3D, see the top)
         if (!menu_2d) menu_2d = true, scene_depth(&menu_2d_scene);
         bool late = menu_models_late || menu_cams_late;  // (menus: their models first)
+        if (late && g_fg_on && menu_2d_scene >= 16 && !menu_ok && !picture_quad(d)) menu_take();
         if (late && (menu_models < menu_models_late || menu_cams < menu_cams_late || d->depth_write)) return;
         hud_start(late ? "after the menu's 3D models" : "first HUD draw");
         return;
@@ -1670,8 +1787,24 @@ void vk_fsr_draw(const FsrDraw *d) {
     }
 }
 
+void vk_fsr_draw(const FsrDraw *d) {
+    if (replaying) return;
+    fsr_draw(d);
+    if (!hl_pending || (d->color0 == g_h && picture_quad(d))) return;
+    bool uses_h = d->color0 == g_h;
+    for (int i = 0; i < d->ntex; i++) uses_h |= d->tex[i] == g_h;
+    if (uses_h) hudless_take();
+}
+
 NvnTexture *vk_fsr_map(NvnTexture *t, bool depth) {
     if (!redirect || !t) return t;
+    if (replaying && !depth) {  // FG: the final draw again, from and into the HUD-less stand-ins
+        if (t == g_h) return &st_hl.fake;
+        if (presented_texture(t) && t->width == rw && t->height == rh) {
+            NvnTexture *s = stand(&st_pl, t, ow, oh, false);
+            if (s) return pl_drawn = true, s;
+        }
+    }
     if (t == g_h) return &st_h.fake;
     if (depth) {
         if (t->backend && t->width == rw && t->height == rh) {
@@ -1688,6 +1821,7 @@ NvnTexture *vk_fsr_map(NvnTexture *t, bool depth) {
 }
 
 bool vk_fsr_input(NvnTexture *t) { return g_fsr_on && t == g_h; }
+bool vk_fsr_scene_depth(NvnTexture *t) { return g_fsr_on && !redirect && t && t->width == rw && t->height == rh; }
 
 NvnTexture *vk_fsr_present(NvnTexture *t) {
     NvnTexture *show = t;
@@ -1701,6 +1835,16 @@ NvnTexture *vk_fsr_present(NvnTexture *t) {
         if (g_h != last_src) LOG("[fsr] full-screen image: %p %ux%u (nvn format %#x)\n", (void *)last_src, last_src->width,
                                  last_src->height, last_src->format);
         g_h = last_src;
+    }
+    if (g_fg_on) {  // FG: this frame's pictures (framegen.c); not the whole set: nothing is generated
+        if (hl_pending) hudless_take();
+        FgFrame f = fg_info;
+        TexBackend *hudless = !hl_ok ? NULL : show == &st_h.fake ? st_hl.fake.backend
+                              : show == &st_p.fake && pl_drawn ? st_pl.fake.backend : NULL;
+        f.valid = frame_fsr && redirect && hudless;
+        if (f.valid) f.color = show->backend, f.hudless = hudless;
+        vk_fg_frame(&f);
+        hl_ok = pl_drawn = menu_ok = false;
     }
     // jitter: on while frames are scene frames, off after 3 that are not
     if (frame_fsr) not_scene = 0;
@@ -1828,4 +1972,5 @@ void vk_fsr_init(void) {
     LOG("[fsr] on (%s): %ux%u -> %ux%u, sharpness %.2f, fp16 %d, object motion %s, reactive %.2f\n",
         sgsr2 ? "SGSR 2" : "FSR 3.1", rw, rh, ow, oh, g_config.fsr_sharpness, g_vk.fsr_fp16,
         g_fsr_objvel ? "on" : "off", g_config.fsr_reactive);
+    vk_fg_init(rw, rh, ow, oh);  // FG: [Upscaler] FrameGeneration (framegen.c)
 }

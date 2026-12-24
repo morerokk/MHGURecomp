@@ -13,8 +13,7 @@
 #endif
 
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
-/* vendoring patch: frame generation (FI/OF) is not vendored; define
- * FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN=1 with the full upstream tree to restore it. */
+/* vendoring patch: frame generation (FI/OF) is built when FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN=1 (the Makefile sets it) */
 #if defined(FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN) && FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN
 #include <FidelityFX/host/ffx_frameinterpolation.h>
 #include <FidelityFX/host/ffx_opticalflow.h>
@@ -73,6 +72,42 @@ static FfxErrorCode trackedCreateBackendContext(
         activeBackendCreateTracker->created = true;
     return result;
 }
+
+#if defined(FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN) && FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN
+/* (MHGU Recomp) The frame interpolation and optical flow sources ignore fpCreatePipeline's result, and the Vulkan
+ * backend a blob that could not be built (the shaders compile at run time): both are kept here for Create. */
+struct PipelineCreateTracker {
+    FfxCreatePipelineFunc original = nullptr;
+    FfxErrorCode error = FFX_OK;
+};
+
+thread_local PipelineCreateTracker* activePipelineCreateTracker = nullptr;
+
+static FfxErrorCode trackedCreatePipeline(
+    FfxInterface* backendInterface,
+    FfxEffect effect,
+    FfxPass pass,
+    uint32_t permutationOptions,
+    const FfxPipelineDescription* pipelineDescription,
+    FfxUInt32 effectContextId,
+    FfxPipelineState* outPipeline)
+{
+    PipelineCreateTracker* tracker = activePipelineCreateTracker;
+    if (tracker == nullptr || tracker->original == nullptr)
+        return static_cast<FfxErrorCode>(FFX_ERROR_INCOMPLETE_INTERFACE);
+    FfxShaderBlob blob{};
+    FfxErrorCode result = backendInterface->fpGetPermutationBlobByIndex(
+        effect, static_cast<FfxPass>(pass), FFX_BIND_COMPUTE_SHADER_STAGE, permutationOptions, &blob);
+    if (result == FFX_OK && blob.data == nullptr)
+        result = FFX_ERROR_BACKEND_API_ERROR;
+    if (result == FFX_OK)
+        result = tracker->original(backendInterface, effect, pass, permutationOptions, pipelineDescription,
+                                   effectContextId, outPipeline);
+    if (result != FFX_OK)
+        tracker->error = result;
+    return result;
+}
+#endif
 
 static FfxVkPortableResult fromFfxResult(FfxErrorCode result)
 {
@@ -681,8 +716,8 @@ extern "C" FfxVkPortableResult ffxVkPortableUpscaleContextDestroy(
 }
 
 #if !(defined(FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN) && FFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN)
-/* vendoring patch: frame generation is not part of this subset. The
- * public entry points stay linkable and report UNSUPPORTED. */
+/* vendoring patch: a build without frame generation keeps the public entry points linkable, reporting
+ * UNSUPPORTED. */
 extern "C" FfxVkPortableResult ffxVkPortableFrameGenerationContextCreate(
     const FfxVkPortableDeviceInfo* deviceInfo,
     const FfxVkPortableFrameGenerationCreateInfo* createInfo,
@@ -845,9 +880,15 @@ extern "C" FfxVkPortableResult ffxVkPortableFrameGenerationContextCreate(
         opticalFlowDescription.backendInterface.fpCreateBackendContext, false};
     opticalFlowDescription.backendInterface.fpCreateBackendContext = trackedCreateBackendContext;
     activeBackendCreateTracker = &opticalFlowTracker;
+    PipelineCreateTracker opticalFlowPipelines{opticalFlowDescription.backendInterface.fpCreatePipeline, FFX_OK};
+    opticalFlowDescription.backendInterface.fpCreatePipeline = trackedCreatePipeline;
+    activePipelineCreateTracker = &opticalFlowPipelines;
     FfxErrorCode ffxResult = ffxOpticalflowContextCreate(
         &result->opticalFlowContext, &opticalFlowDescription);
     activeBackendCreateTracker = nullptr;
+    activePipelineCreateTracker = nullptr;
+    if (ffxResult == FFX_OK)
+        ffxResult = opticalFlowPipelines.error;
     if (ffxResult != FFX_OK) {
         if (opticalFlowTracker.created)
             ffxOpticalflowContextDestroy(&result->opticalFlowContext);
@@ -869,9 +910,15 @@ extern "C" FfxVkPortableResult ffxVkPortableFrameGenerationContextCreate(
         interpolationDescription.backendInterface.fpCreateBackendContext, false};
     interpolationDescription.backendInterface.fpCreateBackendContext = trackedCreateBackendContext;
     activeBackendCreateTracker = &interpolationTracker;
+    PipelineCreateTracker interpolationPipelines{interpolationDescription.backendInterface.fpCreatePipeline, FFX_OK};
+    interpolationDescription.backendInterface.fpCreatePipeline = trackedCreatePipeline;
+    activePipelineCreateTracker = &interpolationPipelines;
     ffxResult = ffxFrameInterpolationContextCreate(
         &result->interpolationContext, &interpolationDescription);
     activeBackendCreateTracker = nullptr;
+    activePipelineCreateTracker = nullptr;
+    if (ffxResult == FFX_OK)
+        ffxResult = interpolationPipelines.error;
     if (ffxResult != FFX_OK) {
         if (interpolationTracker.created)
             ffxFrameInterpolationContextDestroy(&result->interpolationContext);

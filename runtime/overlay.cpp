@@ -77,6 +77,8 @@ extern "C" volatile uint64_t g_present_count;  // (runtime/rt.h: frames the game
 
 extern "C" {
 void vk_lock(void);
+void vk_queue_lock(void);
+void vk_queue_unlock(void);
 void vk_unlock(void);
 SDL_Window *ui_window(void);
 bool shader_prewarm_progress(uint64_t *done, uint64_t *total);  // (runtime/nvn/vulkan/exec.c)
@@ -1559,7 +1561,9 @@ void overlay_frame(void *cpu) {
                 bool create = tex->Status == ImTextureStatus_WantCreate;
                 tex_update_rect_clamp(tex);
                 vk_lock();
+                vk_queue_lock();
                 ImGui_ImplVulkan_UpdateTexture(tex);
+                vk_queue_unlock();
                 if (create && tex->TexID == ImTextureID_Invalid) tex_failed |= tex_create_failed(tex);
                 vk_unlock();
             }
@@ -1656,7 +1660,9 @@ static void loading_frame(VkCommandBuffer cb, const OverlayTarget *t) {
             if (tex->Status != ImTextureStatus_OK) {
                 bool create = tex->Status == ImTextureStatus_WantCreate;
                 tex_update_rect_clamp(tex);
+                vk_queue_lock();
                 ImGui_ImplVulkan_UpdateTexture(tex);
+                vk_queue_unlock();
                 if (create && tex->TexID == ImTextureID_Invalid && tex_create_failed(tex)) return;
             }
     ImGui_ImplVulkan_RenderDrawData(dd, cb);

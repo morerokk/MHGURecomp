@@ -378,6 +378,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(fsr_objmotion);
     SAME(fsr_reactive);
     SAME(fsr_animsurf);
+    SAME(framegen);
     SAME(vsync);
     SAME(shader_prewarm);
     SAME(jit);
@@ -2230,6 +2231,7 @@ void reset_section() {
         c.fsr_objmotion = f.fsr_objmotion;
         c.fsr_reactive = f.fsr_reactive;
         c.fsr_animsurf = f.fsr_animsurf;
+        c.framegen = f.framegen;
         c.show_fps = f.show_fps;
         c.show_battery = f.show_battery;
         c.show_temperature = f.show_temperature;
@@ -2888,6 +2890,9 @@ std::vector<Row> main_rows() {
             add_bool(r, "fsr.motion", "Object motion", &c.fsr_objmotion, ini("ObjectMotion"));
             number(r, "fsr.reactive", tr("Reactive mask"), &c.fsr_reactive, lo("Reactive"), hi("Reactive"), .05f, ini("Reactive"));
             add_bool(r, "fsr.surfaces", "Animated surfaces", &c.fsr_animsurf, ini("AnimSurf"));
+            add_choice(r, "fsr.framegen", "Frame generation", c.framegen, {tr("Off"), tr("Light"), tr("FSR 3.1")},
+                       [](int v) { s.draft.framegen = v; }, ini("FrameGeneration"));
+            r.back().help = tr("A generated frame between each two of the game's. Light costs very little; FSR 3.1 costs more. Takes effect after a restart.");
         }
         header(r, "hdr.header", "HDR");
         add_bool(r, "hdr", "HDR", &c.hdr, ini("HDR"));

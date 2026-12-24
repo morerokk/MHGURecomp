@@ -3032,3 +3032,28 @@ the process with _exit: a module's shutdown is called from there, after vkDevice
 is an export (mhgu_engine_module_api) read before the entry is called: refused after the entry had run, a newer module could
 have written past the host's table and left hooks into a library about to be unloaded. MhguHost.port_version is what a module
 checks against the port's internals, which are not an API. The fault report names the modules that were loaded.
+
+## Frame generation: menu windows (2026-12-24)
+
+The item box list's background slid away with the camera in generated frames: every untextured quad before the first
+textured one counted as part of the 3D picture. Only screen-wide ones do now. With the camera moving as the box opens,
+43% (Light) and 63% (FSR) of the list's pixels were wrong in a generated frame, now none. Menus that draw 3D models over a
+scene (the Smithy's preview) have a rule of their own (fsr.c menu_take), not seen at work yet.
+
+## Frame generation: review fixes (2026-12-23)
+
+A second method, `Light` (docs/FSR-PORT.md), and fixes from a code review: the pacer when generation fails mid-frame,
+the blended-depth rule limited to the 3D scene and to real blends, FG off back to 3 frames ahead and the game's state
+in pipelines.bin, the display-rate check for every VSync mode, Light's edges, Light on Vulkan 1.1. Checked on an RX 9070
+XT, Windows: quest 101 and the village, resizes, minimising, the menu, MHGU_VK11=1 with SGSR 2, FSR made to fail while
+running; the validation layer reports the same with it off, on and failing. Light's shader was chosen offline against 28
+real middle frames: 10% less error at moving edges than its first version, 20% fewer clearly wrong pixels there. Not looked
+into: a present that blocks under FIFO holding the queue lock (driver dependent). Untested: other vendors and systems.
+
+## FSR 3.1 frame generation (2026-12-22, branch feat/frame-generation)
+
+`[Upscaler] FrameGeneration` (default Off), runtime/nvn/vulkan/framegen.c; how it works: docs/FSR-PORT.md. Checked on an
+RX 9070 XT (Windows, 1280x720): quest 101 at ~34 real + 34 generated frames a second (36 without), presented 15 / 14 ms
+apart. The validation layer (with synchronization validation) reports the same messages with it off and on: a shader
+output without an attachment, one 1D image viewed as 2D, and PRESENT_AFTER_WRITE on the swapchain (all there before,
+not fixed here). Untested: other vendors and systems, window resizes, a large monster in a fight, multiplayer.

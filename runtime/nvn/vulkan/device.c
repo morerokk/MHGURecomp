@@ -23,6 +23,7 @@
 #include "../../engine_module.h"
 #include "../../overlay.h"
 #include "../../settings_locale.h"
+#include "framegen.h"
 #include "fsr.h"
 #include "hdr.h"
 #include "vk.h"
@@ -71,6 +72,11 @@ void vk_lock(void) {
 }
 
 void vk_unlock(void) { pthread_mutex_unlock(&g_vk_mutex); }
+
+// The queue's own lock: FG's pacer thread presents on it without the Vulkan lock (framegen.c)
+static pthread_mutex_t g_queue_mutex = PTHREAD_MUTEX_INITIALIZER;
+void vk_queue_lock(void) { pthread_mutex_lock(&g_queue_mutex); }
+void vk_queue_unlock(void) { pthread_mutex_unlock(&g_queue_mutex); }
 
 // ================================================================== instance / device
 static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT type,
@@ -421,6 +427,16 @@ static void create_device(void) {
         // (both, or neither; MHGU_FSR_FP16=0: neither, FSR's 32-bit float shaders, issue #529's RADV static)
         bool fp16_off = getenv("MHGU_FSR_FP16") && !atoi(getenv("MHGU_FSR_FP16"));
         f12.shaderFloat16 = b->shaderInt16 = g_vk.fsr_fp16 = f12_have.shaderFloat16 && h->shaderInt16 && !fp16_off;
+        if (g_config.framegen) {  // FG (framegen.c): its shaders also use subgroup operations and more storage formats
+            VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+            VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
+            vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+            VkSubgroupFeatureFlags need = VK_SUBGROUP_FEATURE_QUAD_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+            b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;
+            g_vk.fg_features = (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) && (sg.supportedOperations & need) == need &&
+                               h->shaderStorageImageExtendedFormats && h->shaderStorageImageReadWithoutFormat &&
+                               h->shaderStorageImageWriteWithoutFormat;
+        }
     }
     if (!h->shaderInt64)
         LOG(maxwell_no_int64 ? "[vk] no shaderInt64: shaders in 32-bit integers\n"
@@ -777,7 +793,9 @@ static void create_swapchain(void) {
         LOG("[hdr] off\n");
     }
     swapchain_hdr = want_hdr;
-    uint32_t count = caps.minImageCount + 1 < 3 ? 3 : caps.minImageCount + 1;
+    // (FG presents two pictures a frame: one image more)
+    uint32_t extra = g_fg_on ? 4 : 1, floor_n = g_fg_on ? 6 : 3;
+    uint32_t count = caps.minImageCount + extra < floor_n ? floor_n : caps.minImageCount + extra;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > SC_MAX) count = SC_MAX;
     // The window image is drawn upright and the system turns it to the screen (a phone's screen is portrait at
@@ -835,6 +853,7 @@ static void create_swapchain(void) {
     if (n > SC_MAX) FATAL("the window's swapchain has %u images (asked for %u): at most %d are supported\n", n, count, SC_MAX);
     g_vk.sc_count = n;
     vkGetSwapchainImagesKHR(g_vk.dev, g_vk.swapchain, &g_vk.sc_count, g_vk.sc_images);
+    vk_fg_set_spare((int)g_vk.sc_count - (int)caps.minImageCount);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) {
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_vk.sc_images[i],
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = sf.format,
@@ -852,16 +871,19 @@ static void create_swapchain(void) {
 }
 
 static void recreate_swapchain(void) {
+    vk_fg_flush();
+    vk_fg_swapchain_stale();  // (the old one's: dealt with here)
     vk_wait_seq(vk_pending_seq() - 1);
     vkDeviceWaitIdle(g_vk.dev);
     create_swapchain();
 }
 
 VkRenderPass vk_window_pass(void) { return sc_pass; }
+bool vk_present_is_fifo(void) { return !strcmp(present_name, "fifo"); }
 
 // ================================================================== frames
 // Acquire semaphores rotate per frame in flight; a slot is reused once the submission that waited on it is done.
-#define FRAMES 3
+#define FRAMES 6  // (FG acquires two images a frame)
 static VkSemaphore acquire_sem[FRAMES], done_sem[SC_MAX];
 static uint64_t slot_seq[FRAMES];
 static int slot;
@@ -915,6 +937,7 @@ static bool make_surface(void *win) {
 
 #ifdef __ANDROID__
 static void surface_destroy(void) {
+    vk_fg_flush();
     vk_wait_seq(vk_pending_seq() - 1);
     vkDeviceWaitIdle(g_vk.dev);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) {
@@ -1017,17 +1040,17 @@ static bool frame_begin(bool direct) {
     if (configured_msaa < 0) configured_msaa = g_config.msaa;
     if (msaa != configured_msaa) { vk_set_msaa((uint32_t)msaa); configured_msaa = msaa; }
     if (!swapchain_ready || !g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height ||
-        config_live_vsync() != swapchain_vsync || hdr_wanted() != swapchain_hdr) {
+        config_live_vsync() != swapchain_vsync || hdr_wanted() != swapchain_hdr || vk_fg_swapchain_stale()) {
         step_begin(STEP_SWAPCHAIN);
         recreate_swapchain();
         step_end();
     }
     if (!swapchain_ready || !g_vk.swapchain) return false;
-    slot = (slot + 1) % FRAMES;
+    slot = (slot + 1) % (g_fg_on ? FRAMES : FRAMES / 2);  // (without FG: as many frames ahead as ever)
     if (!acquire_sem[slot]) acquire_sem[slot] = binary_semaphore();
     vk_wait_seq(slot_seq[slot]);
     step_begin(STEP_ACQUIRE);
-    VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
+    VkResult r = vk_fg_acquire(g_vk.swapchain, acquire_sem[slot], &cur_frame.image);
     step_end();
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         step_begin(STEP_SWAPCHAIN);
@@ -1035,7 +1058,7 @@ static bool frame_begin(bool direct) {
         step_end();
         if (!swapchain_ready) return false;
         step_begin(STEP_ACQUIRE);
-        r =vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
+        r = vk_fg_acquire(g_vk.swapchain, acquire_sem[slot], &cur_frame.image);
         step_end();
     }
 #ifdef __ANDROID__
@@ -1098,7 +1121,9 @@ static void *shot_thread(void *arg) {
 // End the window image's render pass and present it. shot_path: also save the window image as PNG (shot_notify:
 // with a notice on screen once it is written). True: the image was presented (vkQueuePresentKHR succeeded, or
 // SUBOPTIMAL, which still presents); false: nothing reached the screen (out of date, surface lost, other errors).
-static bool frame_end(const char *shot_path, bool shot_notify) {
+// paced (FG: not 0): the pacer presents it; the generated picture (generated, submitted as paced) and the real one
+// after it.
+static bool frame_end(const char *shot_path, bool shot_notify, uint64_t paced, bool generated) {
     if (!cur_frame.ok) return false;
     VkCommandBuffer cb = vk_cmd();
     vkCmdEndRenderPass(cb);
@@ -1149,9 +1174,16 @@ static bool frame_end(const char *shot_path, bool shot_notify) {
     step_end();
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done_sem[img],
                            .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
-    step_begin(STEP_PRESENT);
-    VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
-    step_end();
+    VkResult r = VK_SUCCESS;
+    if (paced) {
+        vk_fg_pace_present(g_vk.swapchain, img, done_sem[img], generated ? paced : 0, generated);
+    } else {
+        step_begin(STEP_PRESENT);
+        vk_queue_lock();
+        r = vkQueuePresentKHR(g_vk.queue, &pi);
+        vk_queue_unlock();
+        step_end();
+    }
     bool presented = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
     // (Android says SUBOPTIMAL whenever the system turns the image: a new swapchain would be no better. A new
     // window size is caught in frame_begin.)
@@ -1231,6 +1263,7 @@ static VkImageView user_tex_view(uint32_t tex, const void *view) {
 void backend_present(NvnTexture *t) {
     extern void vi_apply_framerate(void);
     vi_apply_framerate();
+    if (g_fg_on) vk_fg_tick();  // FG: the game's frame interval, as its presents arrive
     vk_lock();
     if (vk_hdr_tracking()) vk_hdr_present(t);  // (HDR: learns the frame's full-screen image, hdr.c)
     if (g_fsr_on) t = vk_fsr_present(t);  // FSR: its output-size picture with the HUD (fsr.c)
@@ -1244,6 +1277,30 @@ void backend_present(NvnTexture *t) {
     extern bool g_shot_notify;        // (runtime/host_input.c: the screenshot key's)
     extern char g_burst_name[200];
     extern int g_burst_left, g_burst_index;
+    // FG: the picture between the last frame and this one, presented first; this one follows half a frame later
+    uint64_t paced = 0;
+    bool fg = g_fg_on;  // (as it was: a pass that fails turns FG off, with pictures still with the pacer)
+    TexBackend *gen = fg ? vk_fg_generate() : NULL;
+    if (fg) {
+        // This frame's GPU work goes off first. Then, before a generated frame, the pacer may still hold the last pair
+        // (the game goes on recording while it waits its turn). Else everything is presented first.
+        vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
+        if (gen) vk_fg_wait_room();
+        else vk_fg_flush();
+    }
+    if (gen) {
+        uint64_t seq = vk_pending_seq();
+        if (frame_begin(false)) {
+            double ww = g_vk.sc_extent.width, wh = g_vk.sc_extent.height, s = fmin(ww / t->width, wh / t->height);
+            double vw = t->width * s, vh = t->height * s;
+            vk_present_draw(vk_cmd(), gen, (float)((ww - vw) / 2), (float)((wh - vh) / 2), (float)vw, (float)vh);
+            OverlayTarget ot = {g_vk.inst, g_vk.phys, g_vk.dev, g_vk.qfam, g_vk.queue, g_vk.pcache, sc_pass,
+                                g_vk.sc_extent.width, g_vk.sc_extent.height};
+            overlay_draw(vk_cmd(), &ot);
+            if (frame_end(NULL, false, seq, true)) paced = seq;
+        }
+    }
+    if (gen && !paced) vk_fg_flush();  // (the generated picture was not queued: the real one is presented from here)
     // HDR: a frame nothing is drawn over (no overlay, no screenshot, which reads the composition image) goes straight
     // into the window image (hdr.c vk_hdr_out_params). MHGU_HDR_COMPOSE=1: always through the composition image.
     static int force_compose = -1;
@@ -1291,10 +1348,11 @@ void backend_present(NvnTexture *t) {
         }
         // A frame that reached the screen: the startup guard's marker goes (vk_driver_presented, vk_driver.c). Not when
         // the present failed (out of date, surface lost): that frame never showed, so the guard stays.
-        if (frame_end(shot ? path : NULL, notify)) vk_driver_presented();
+        if (frame_end(shot ? path : NULL, notify, paced, false)) vk_driver_presented();
     } else {
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
+    if (g_fg_on) vk_fg_after_present();
     g_frames++;
     g_present_count = g_frames;
     { void vk_latewrite_frame(void); vk_latewrite_frame(); }  // (debug) MHGU_LATE_WRITES (exec.c)
@@ -1345,7 +1403,8 @@ static void exit_handler(void) {
         pthread_mutex_unlock(&g_vk_mutex);
     }
     if (g_vk.dev) {
-        vkDeviceWaitIdle(g_vk.dev);
+        vk_fg_flush();
+        if (vk_fg_idle()) vkDeviceWaitIdle(g_vk.dev);  // (else the pacer is inside a present: the queue is not ours)
         pipeline_cache_save();
     }
     engine_modules_shutdown();  // (its own atexit handler was registered before this one, so it would never run)
@@ -1451,7 +1510,7 @@ static void *loading_thread(void *arg) {
             OverlayTarget ot = {g_vk.inst, g_vk.phys, g_vk.dev, g_vk.qfam, g_vk.queue, g_vk.pcache, sc_pass,
                                 g_vk.sc_extent.width, g_vk.sc_extent.height};
             overlay_loading(vk_cmd(), &ot);
-            frame_end(NULL, false);
+            frame_end(NULL, false, 0, false);
             n++;
         }
         vk_unlock();

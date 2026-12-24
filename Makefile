@@ -247,17 +247,21 @@ IMGUIFLAGS := -O2 -g -fvisibility=hidden -DCIMGUI_NO_EXPORT -I$(IMGUI) -I$(IMGUI
 # with the system vulkan-memory-allocator package are unaffected)
 RTFLAGS  := -O2 -g -fno-strict-aliasing -Wall -Wno-unused-function -Iruntime -Ithird_party/vk_mem_alloc -I$(IMGUI) -Ithird_party/enet/include -Ithird_party/sgsr2/src $(OSFLAGS) $(LIB_INC) $(VK_DEFS)
 # FSR 3.1 temporal upscaler (runtime/nvn/vulkan/fsr.c): third_party/fsr-vulkan = AMD FidelityFX SDK 1.1.4's FSR 3.1.4
-# upscaler (host scheduler, Vulkan backend, its GLSL) + a portable C wrapper, all MIT. No AMD binaries: the shaders are
-# compiled with shaderc from the embedded GLSL when first used (src/ffx_fsr3_shaderblobs.cpp), linked into the executable.
+# upscaler and 1.1.4 frame interpolation + optical flow (host schedulers, Vulkan backend, their GLSL) + a portable C
+# wrapper, all MIT. No AMD binaries: the shaders are compiled with shaderc from the embedded GLSL when first used
+# (src/ffx_*shaderblobs.cpp), linked into the executable.
 FSR      := third_party/fsr-vulkan
 FFX      := $(FSR)/upstream/ffx-1.1.4/sdk
 FSR_SRC  := $(FSR)/src/ffx_vk_portable.c $(FSR)/src/ffx_vk_fsr3_portable.cpp $(FSR)/src/ffx_fsr3_shaderblobs.cpp \
-            $(FSR)/src/ffx_fsr3_glsl.c \
+            $(FSR)/src/ffx_fsr3_glsl.c $(FSR)/src/ffx_fg_glsl.c $(FSR)/src/ffx_fi_shaderblobs.cpp \
+            $(FSR)/src/ffx_of_shaderblobs.cpp \
             $(addprefix $(FFX)/src/,shared/ffx_assert.cpp shared/ffx_message.cpp shared/ffx_object_management.cpp \
               shared/ffx_breadcrumbs_list.cpp components/fsr3upscaler/ffx_fsr3upscaler.cpp backends/vk/ffx_vk.cpp \
+              components/frameinterpolation/ffx_frameinterpolation.cpp components/opticalflow/ffx_opticalflow.cpp \
               backends/shared/ffx_shader_blobs.cpp)
 FSR_OBJ  := $(patsubst $(FSR)/%,$(O)/fsr/%.o,$(FSR_SRC))
-FSRFLAGS := -O2 -w $(VK_DEFS) -DFFX_VK_PORTABLE_HAS_FSR3_UPSCALER=1 -DFFX_FSR3UPSCALER=1 -DDISABLE_FFX_DEBUG_BREAK=1 $(OSFLAGS) $(LIB_INC) \
+FSRFLAGS := -O2 -w $(VK_DEFS) -DFFX_VK_PORTABLE_HAS_FSR3_UPSCALER=1 -DFFX_FSR3UPSCALER=1 \
+            -DFFX_VK_PORTABLE_HAS_FSR3_FRAMEGEN=1 -DFFX_FI=1 -DFFX_OF=1 -DDISABLE_FFX_DEBUG_BREAK=1 $(OSFLAGS) $(LIB_INC) \
             -I$(FSR)/include -I$(FFX)/include -I$(FFX)/src/shared -I$(FFX)/src/components -I$(FFX)/src/backends/shared \
             -I$(FFX)/src/backends/shared/blob_accessors
 # the GLSL embedded by ffx_fsr3_glsl.c (assembler .incbin, paths relative to the directory make runs in)
@@ -265,6 +269,14 @@ FFX_GPU  := $(FFX)/include/FidelityFX/gpu
 FFX_PASS := $(FFX)/src/backends/vk/shaders/fsr3upscaler
 $(O)/fsr/src/ffx_fsr3_glsl.c.o: FSRFLAGS += -DFFX_GPU_DIR='"$(FFX_GPU)"' -DFFX_PASS_DIR='"$(FFX_PASS)"'
 $(O)/fsr/src/ffx_fsr3_glsl.c.o: $(wildcard $(FFX_GPU)/*.h $(FFX_GPU)/*/*.h $(FFX_PASS)/*.glsl)
+# the same for frame generation's (ffx_fg_glsl.c: frameinterpolation/ and opticalflow/)
+FFX_SHADERS := $(FFX)/src/backends/vk/shaders
+$(O)/fsr/src/ffx_fg_glsl.c.o: FSRFLAGS += -DFFX_GPU_DIR='"$(FFX_GPU)"' -DFFX_VK_SHADER_DIR='"$(FFX_SHADERS)"'
+$(O)/fsr/src/ffx_fg_glsl.c.o: $(wildcard $(FFX_GPU)/*/*.h $(FFX_SHADERS)/*/*.glsl)
+# the dispatcher includes the accessors' headers by the -DFFX_FI/-DFFX_OF flags, which make does not track: an object from
+# before frame generation is rebuilt because those headers are new
+$(O)/fsr/upstream/ffx-1.1.4/sdk/src/backends/shared/ffx_shader_blobs.cpp.o: $(wildcard $(FFX)/src/backends/shared/blob_accessors/*.h)
+$(addprefix $(O)/fsr/src/,ffx_fsr3_shaderblobs.cpp.o ffx_fi_shaderblobs.cpp.o ffx_of_shaderblobs.cpp.o): $(FSR)/src/ffx_glsl_blob.hpp
 RTFLAGS  += -I$(FSR)/include
 # SGSR 2 (runtime/nvn/vulkan/sgsr2.c): Qualcomm's BSD-3-Clause 2-pass fragment GLSL, embedded with .incbin and compiled
 # with shaderc at run time like the renderer's other shaders. No binaries are shipped.

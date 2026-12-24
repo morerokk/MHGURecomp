@@ -272,6 +272,11 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "AnimSurf = On\n"
     "\n"
+    "; Frame generation: a frame made between each two of the game's, twice as smooth. Needs FSR and SDR (HDR off).\n"
+    "; Off, Light (very cheap, for slower graphics cards) or FSR (AMD FSR 3.1: costs much more)\n"
+    "; Default: Off\n"
+    "FrameGeneration = Off\n"
+    "\n"
     "[Graphics]\n"
     "; How far away people in the villages and the Hubs are still drawn: 1 is the game's distance, 2 twice as far,\n"
     "; 0.5 half as far, 0 no limit\n"
@@ -1003,6 +1008,8 @@ const ConfigSetting g_settings[] = {
     ON_OFF("Upscaler", "ObjectMotion", fsr_objmotion, true),
     {"Upscaler", "Reactive", SET_FLOAT, F(fsr_reactive), 0, 0.0f, 1.0f, NULL, NULL, false, ERR_FSR},
     ON_OFF("Upscaler", "AnimSurf", fsr_animsurf, true),
+    {"Upscaler", "FrameGeneration", SET_CHOICE, F(framegen), 0, 0, 0, "Off|off|0|false|no,Light|light|on|1|true|yes,FSR|fsr|fsr3|2", NULL, true,
+     ERR_UPSCALER},
     {"Graphics", "DrawDistance", SET_FLOAT, F(draw_distance), 0, 0.0f, 10.0f, NULL, NULL, false, ERR_DRAW},
     {"Graphics", "AnisotropicFiltering|Anisotropy|AF", SET_CHOICE, F(aniso), 0, 0, 0, "Off|none|0|1|1x,2x|2,4x|4,8x|8,16x|16",
      aniso_values, false, ERR_MISC},
@@ -1653,12 +1660,14 @@ void config_load(void) {
     if ((e = getenv("MHGU_FSR_QUALITY"))) config_parse(config_setting("FSRQuality"), e, &g_config);
     if ((e = getenv("MHGU_FSR_OBJMOTION"))) g_config.fsr_objmotion = atoi(e) != 0;
     if ((e = getenv("MHGU_FSR_ANIMSURF"))) g_config.fsr_animsurf = atoi(e) != 0;
+    if ((e = getenv("MHGU_FG"))) config_parse(config_setting("FrameGeneration"), e, &g_config);
     if ((e = getenv("MHGU_FSR_SHARPNESS")) && strtof(e, NULL) >= 0.0f && strtof(e, NULL) <= 1.0f) g_config.fsr_sharpness = strtof(e, NULL);
     if ((e = getenv("MHGU_FSR_REACTIVE")) && strtof(e, NULL) >= 0.0f && strtof(e, NULL) <= 1.0f) g_config.fsr_reactive = strtof(e, NULL);
     if (g_config.hdr && g_config.fsr) {  // (FSR's input stays 8-bit: the picture would be SDR-bright, nvn/vulkan/hdr.c)
         LOG("[config] HDR is on: FSR off\n");
         g_config.fsr = 0;
     }
+    if (g_config.framegen && !g_config.fsr) LOG("[config] FrameGeneration needs FSR on (and HDR off): off\n");
 
     int tw = g_config.width, th = g_config.height;  // (Borderless shows the image at the desktop size)
     if (g_config.display_mode == DISPLAY_BORDERLESS) tw = tw < desktop_w ? tw : desktop_w, th = th < desktop_h ? th : desktop_h;
