@@ -2857,6 +2857,17 @@ trampolines (InputText callbacks, size constraints, list getters), mirrors of st
 ImGui plugins at once are written but not exercised by that plugin. MHGU_CONTROL for tests: `sdlkey [ctrl+]<key>`,
 `sdltext <text>`, `mouse <x> <y> [click]`; `mousemove <x> <y> <ms>` moves the camera as mouse look does.
 
+Overlays gone after hours of play (#603, 2026-12-24): fixed. The table of mirrors has 8192 entries and one was let go of
+only when a plugin destroyed its object. What ImGui frees by itself kept its entry: the glyphs of a font size
+(ImFontBaked_FindGlyph; the size's glyph list moves as it grows and goes when ImGui drops the size) and the font atlas's
+textures (a new one per growth or repack). Damage Numbers adds some with hits at new sizes (seen in a hunt); the
+reporter's table, with some 20 plugins, was full after three hours ("too many ImGui objects for plugins" in the log); from then on every plugin got NULL for any
+object it had not asked for before (numbers without glyphs, a mod's first foreground draw list) until a restart.
+mirrors_sweep now drops the mirrors of glyphs no live font size holds and of textures in neither the atlas's nor ImGui's
+list, when the mirrors in use reach twice what the last sweep left (512 at least) and when the table is full; one whose
+object still exists keeps its address. Still full after that: the log names the types. Rig: C:\MHGURecompile\scratch-i603
+(a plugin drawing at random sizes fills the old table in under 20 s; mk.sh builds an exe that logs the counts).
+
 Damage Numbers r30 (2026-10-26; it crashed the port at start, fine on emulators). Four gaps:
 - A hook inside a function (main+0x16dd7c, the end of f_36dc6c, which works out a hit's weak-spot flag): Forge writes
   its jump wherever it is asked, and the port hooked function entries only. forge.c hook_inside: the jump goes into

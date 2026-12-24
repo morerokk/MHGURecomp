@@ -84,7 +84,8 @@ static const char **ig_strarr(uint32_t a, uint32_t n) {
 }
 
 // ------------------------------------------------------------------ guest memory for mirrors and string copies
-static struct { uint32_t addr, size; } g_free[256];
+#define NFREE 8192  // (as many as there can be mirrors: mirrors_sweep lets go of thousands at once)
+static struct { uint32_t addr, size; } g_free[NFREE];
 static int g_nfree;
 
 static uint32_t gmem_alloc(uint32_t size) {
@@ -100,7 +101,7 @@ static uint32_t gmem_alloc(uint32_t size) {
 }
 
 static void gmem_free(uint32_t addr, uint32_t size) {
-    if (g_nfree < 256) g_free[g_nfree].addr = addr, g_free[g_nfree++].size = (size + 15) & ~15u;
+    if (g_nfree < NFREE) g_free[g_nfree].addr = addr, g_free[g_nfree++].size = (size + 15) & ~15u;
 }
 
 // Host strings the plugin reads, copied into guest memory (by their host address; again if the text changed)
@@ -186,13 +187,85 @@ static void table_del(int *t, uint32_t k, int v) {
 
 static uint32_t mtype_gsize(int type) { return mtypes[type].f ? mtypes[type].gsize : 16; }
 
+static void mirror_drop(Mirror *m) {
+    int i = (int)(m - mir);
+    table_del(hidx, hash_ptr((uintptr_t)m->host + (uintptr_t)m->type * 0x10001), i + 1);
+    table_del(gidx, hash_ptr(m->guest), i + 1);
+    for (int k = 0; k < nhot; k++)
+        if (hot[k] == i) hot[k--] = hot[--nhot];
+    if (m->flags & M_OWN_GUEST) gmem_free(m->guest, mtype_gsize(m->type));
+    free(m->shadow);
+    memset(m, 0, sizeof *m);
+    mfree_list[nmfree++] = i;
+}
+
+// Objects ImGui frees on its own, which no call tells us about: a font size's glyphs (moved when the size gets another
+// glyph, freed when ImGui drops the size) and the font atlas's textures (a new one each time it grows or is repacked).
+// Their mirrors stayed, so a plugin drawing at ever new sizes (damage numbers) filled the table over some hours, and
+// every plugin got NULL for any object it had not asked for before: overlays gone until a restart (#603). The mirrors
+// whose object ImGui no longer has are dropped here; one still there keeps its address, however old.
+static bool glyph_alive(const ImFontAtlas *atlas, const void *h) {
+    const ImStableVector_ImFontBaked__32 *pool = &atlas->Builder->BakedPool;
+    for (int i = 0; i < pool->Size; i++) {
+        const ImFontBaked *b = &pool->Blocks.Data[i / 32][i % 32];
+        if ((uintptr_t)h - (uintptr_t)b->Glyphs.Data < (size_t)b->Glyphs.Size * sizeof(ImFontGlyph)) return true;
+    }
+    return false;
+}
+
+static bool texture_alive(const ImFontAtlas *atlas, const void *h) {
+    for (int i = 0; i < atlas->TexList.Size; i++)
+        if (atlas->TexList.Data[i] == h) return true;
+    const ImVector_ImTextureDataPtr *all = &igGetPlatformIO_Nil()->Textures;  // (plugins' registered ones too)
+    for (int i = 0; i < all->Size; i++)
+        if (all->Data[i] == h) return true;
+    return false;
+}
+
+static int sweep_at = 512;  // mirrors in use at which the next sweep is due (twice what the last one left)
+static bool swept_full;     // swept for a full table already, this frame
+static void mirrors_sweep(void) {
+    const ImFontAtlas *atlas = igGetIO_Nil()->Fonts;
+    if (!atlas || !atlas->Builder) return;
+    int dropped = 0;
+    for (int i = 0; i < nmir; i++) {
+        Mirror *m = &mir[i];
+        if (!m->host || (m->flags & (M_MADE | M_OWN_HOST))) continue;  // (a plugin's own: it destroys them)
+        if (m->type == T_ImFontGlyph ? glyph_alive(atlas, m->host) : m->type != T_ImTextureData || texture_alive(atlas, m->host)) continue;
+        mirror_drop(m);
+        dropped++;
+    }
+    if (dropped) {  // (the tables made again: deleted slots make every search for something new longer)
+        memset(hidx, 0, sizeof hidx);
+        memset(gidx, 0, sizeof gidx);
+        for (int i = 0; i < nmir; i++) {
+            if (!mir[i].host) continue;
+            table_put(hidx, hash_ptr((uintptr_t)mir[i].host + (uintptr_t)mir[i].type * 0x10001), i + 1);
+            table_put(gidx, hash_ptr(mir[i].guest), i + 1);
+        }
+    }
+    int live = nmir - nmfree;
+    sweep_at = live * 2 > 512 ? live * 2 : 512;
+}
+
+static void mirrors_full(void) {  // (once: which types, for the report)
+    static bool told;
+    if (told) return;
+    told = true;
+    int n[MTYPES] = {0};
+    for (int i = 0; i < nmir; i++) n[mir[i].type]++;
+    LOG("[forge] too many ImGui objects for plugins: they get no new ones, and overlays may stop showing\n");
+    for (int i = 0; i < MTYPES; i++)
+        if (n[i] >= MAXM / 20) LOG("[forge]   %d x %s\n", n[i], mtypes[i].name);
+}
+
 static Mirror *mirror_new(void *h, int type, uint32_t g, int flags) {
     int i;
+    if (!nmfree && nmir == MAXM && !swept_full) swept_full = true, mirrors_sweep();
     if (nmfree) i = mfree_list[--nmfree];
     else if (nmir < MAXM) i = nmir++;
     else {
-        static bool told;
-        if (!told) told = true, LOG("[forge] too many ImGui objects for plugins\n");
+        mirrors_full();
         return NULL;
     }
     Mirror *m = &mir[i];
@@ -204,18 +277,6 @@ static Mirror *mirror_new(void *h, int type, uint32_t g, int flags) {
     table_put(gidx, hash_ptr(m->guest), i + 1);
     if (mtypes[type].hot && nhot < 64) hot[nhot++] = i;
     return m;
-}
-
-static void mirror_drop(Mirror *m) {
-    int i = (int)(m - mir);
-    table_del(hidx, hash_ptr((uintptr_t)m->host + (uintptr_t)m->type * 0x10001), i + 1);
-    table_del(gidx, hash_ptr(m->guest), i + 1);
-    for (int k = 0; k < nhot; k++)
-        if (hot[k] == i) hot[k--] = hot[--nhot];
-    if (m->flags & M_OWN_GUEST) gmem_free(m->guest, mtype_gsize(m->type));
-    free(m->shadow);
-    memset(m, 0, sizeof *m);
-    mfree_list[nmfree++] = i;
 }
 
 static void pull(Mirror *m);
@@ -969,4 +1030,6 @@ void forge_imgui_run(void *cpu, int which) {
     forge_plugins_imgui(c, which, 0, 0, 0);
     hot_push();
     tex_sync();
+    if (nmir - nmfree >= sweep_at) mirrors_sweep();
+    swept_full = false;
 }
