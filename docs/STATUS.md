@@ -2582,13 +2582,15 @@ unchanged, so 5 plays with 4 and 3 as 4 did with 3 (a station says the host's ve
    (config.c camera_aspect: only a camera whose aspect is a preview box's the renderer drew), so the model is as big and
    as wide as at 16:9, and a prompt just under its box (the Palico Scout's "Rotate") goes with its frame; a preview window beside the menus (the Smithy's
    parchment, the Poogie costume's) goes Top with them, whichever is drawn first; layer 110 outside the loading screen
-   (the bowgun's reticle, lock-on markers) is not stretched and scales about the centre; the bowgun's ammo list (layer 103, right side below y 300; above it the HP and stamina bars' end pieces, at x 1062 when full) goes with the item
+   (the bowgun's reticle, lock-on markers) keeps its shape and the game's own place: the game projects it with the camera it draws with, already in the picture's shape, wider or taller (2026-12-24; by thirds of the canvas it jumped sideways on ultrawide); the bowgun's ammo list (layer 103, right side below y 300; above it the HP and stamina bars' end pieces, at x 1062 when full) goes with the item
    bar; a window's pieces up to 470 apart are one group (the Weapon Controls sheet's back parchment, 436 high), and a window stacked right on another of its layer
    that went the other way takes the pair's anchor with it (the chat log's "Chat" label over its box)
    (the Palico Scout's "Rotate" prompt); text of layer 94 drawn on a 97 window right after it, inside it, is part of
    that window (the Hub Info's Canteen rows went Centre, out of their Top box at 16:10, 2026-11-24). In a quest the mounting,
    pinned and fishing bars (layer 101, y 512..520, x 518..774) go Centre whole: their right end went Right (issue 596,
-   2026-12-24). MHGU_CONTROL `hudtrace` logs a frame's HUD quads and their anchors. Left: the HUD's layout elsewhere (title, town, quest board, item box) unverified; at Edges
+   2026-12-24). Wider than 16:9, a group of windows (97, 98, 100) with some in both halves of the canvas is placed window by
+   window, each by its own side (exec.c ui_group_hwindows: a frame is nine pieces in a fixed order): the Trader's inbox and
+   menus jumped to the centre while the details window between them was up (2026-12-24). MHGU_CONTROL `hudtrace` logs a frame's HUD quads and their anchors. Left: the HUD's layout elsewhere (title, town, quest board, item box) unverified; at Edges
    the Hunter Arts prompt goes right with its layer; whether an off-screen 3D view (equipment box preview, guild
    card) uses one of the three cameras (they are left alone unless 16:9).
 10. Keyboard remapping: an ini [Keyboard] section, one line per Switch button (`A = Mouse2`, `B = Space`; SDL key
