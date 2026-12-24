@@ -293,11 +293,15 @@ static void frame(Cpu *c) {
             uint32_t gc = LD32(0x1a8ca48u), sp = LD32(0x1a85b58u), slot = gc ? LD32(gc + 0x30) : 4;
             uint32_t pl = sp && slot < 4 ? LD32(sp + 0x1c + 4 * slot) : 0;
             // (then the ground height under it, status +0x5b4; the action's sub-state +0x1a1; vertical speed +0x14; our hunter's
-            // action and height)
-            LOG("[em] %08x %.1f ms act %08x pos %.1f %.1f %.1f yaw %d spd %.3f step %.3f pl %.1f %.1f gnd %.1f sub %u vy %.2f pa %04x:%u py %.1f\n", en,
+            // action and height; "fl": status flags +0x1a8; "wall": the walls it touches, +0x7a4; "nw": +0x918 no wall check at
+            // all / +0x919 / +0x91a other wall masks; "rem": what is left of its run, +0x1f0; "t": its target point and "k" the
+            // kind, +0x1d0 / +0x230; "z": its area)
+            LOG("[em] %08x %.1f ms act %08x pos %.1f %.1f %.1f yaw %d spd %.3f step %.3f pl %.1f %.1f gnd %.1f sub %u vy %.2f pa %04x:%u py %.1f fl %08x wall %x nw %u/%u/%u rem %.0f t %.0f %.0f k %u z %u\n", en,
                 (double)(now - g_seen[s].start_ns) / 1e6, act, x, y, z, (int)(LD32(info + 0x54) & 0xffff), LDF(info + 0x398), step,
                 pl ? (double)LDF(pl + 0x40) : 0.0, pl ? (double)LDF(pl + 0x48) : 0.0, (double)LDF(info + 0x5b4), LD8(info + 0x1a1),
-                (double)LDF(info + 0x14), pl ? LD16(pl + 0x2506) : 0u, pl ? LD16(pl + 0x250a) : 0u, pl ? (double)LDF(pl + 0x44) : 0.0);
+                (double)LDF(info + 0x14), pl ? LD16(pl + 0x2506) : 0u, pl ? LD16(pl + 0x250a) : 0u, pl ? (double)LDF(pl + 0x44) : 0.0,
+                LD32(info + 0x1a8), LD32(info + 0x7a4), LD8(info + 0x918), LD8(info + 0x919), LD8(info + 0x91a), (double)LDF(info + 0x1f0),
+                (double)LDF(info + 0x1d0), (double)LDF(info + 0x1d8), LD8(info + 0x230), LD8(en + 0x1054));
         }
     }
     if (__atomic_load_n(&g_sweep, __ATOMIC_ACQUIRE) && !g_req) {

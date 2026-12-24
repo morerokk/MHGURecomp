@@ -130,6 +130,8 @@ static void hold(Cpu *c) {
 
 // MHGU_SUMMON=<cm>: the same placing, and the monster stays free: for testing how it fights without looking for it. It is
 // placed once, and again after 15 s apart (it changed areas, or the hunter was knocked into another: logged, to count them).
+// MHGU_SUMMON_APART=<s>: after that long instead, e.g. 100000 to watch its own trips between areas. Placing it also gives it
+// the hunter's area, whose walls are then the only ones it meets: check the area ("z") in the [em] trace.
 static float g_summon;
 static bool g_summoned;
 static uint64_t g_apart_since;
@@ -152,7 +154,9 @@ static void summon_once(void) {
             g_apart_since = now;
             LOG("[dummy] apart: monster in zone %u, hunter in zone %u\n", LD8(en + OBJ_ZONE), LD8(pl + OBJ_ZONE));
         }
-        if (now - g_apart_since < 15000000000ull) return;
+        static uint64_t apart;
+        if (!apart) apart = (uint64_t)(getenv("MHGU_SUMMON_APART") ? atoi(getenv("MHGU_SUMMON_APART")) : 15) * 1000000000ull + 1;
+        if (now - g_apart_since < apart) return;
         g_apart_since = 0;
     }
     float qx = LDF(pl + OBJ_ROT), qy = LDF(pl + OBJ_ROT + 4), qz = LDF(pl + OBJ_ROT + 8), qw = LDF(pl + OBJ_ROT + 12);
