@@ -3068,6 +3068,17 @@ is an export (mhgu_engine_module_api) read before the entry is called: refused a
 have written past the host's table and left hooks into a library about to be unloaded. MhguHost.port_version is what a module
 checks against the port's internals, which are not an API. The fault report names the modules that were loaded.
 
+## Hitches from slow video memory (2026-12-26, issue #608)
+
+An RTX 3050 Laptop (driver 546.30) hitched every ~28 frames: the transient memory ring sat in video memory the CPU can
+write, parts of which take 15 - 24 ms per MB there instead of 0.2 - 0.4 (the reporter's measurements; not reproduced
+here). exec.c now has two rings. What is only copied (textures, 1 MB a frame, and vertex cache refreshes) goes through
+system RAM. What draws read in place stays in video memory, unless its write speed, measured when a chunk is new and at
+its first two reuses, is below 300 MB/s at two places: then that ring moves to system RAM too, with a `[vk] video memory
+is slow to write here` line in the log. `MHGU_RING_HOST=1` forces that, `0` never measures. GPU time a frame at 4K on an
+RTX 5070 Ti, before / everything in system RAM / only the copies: town 1.05 / 1.14 / 1.05 ms, hunt 1.26 / 1.35 / 1.27.
+AMD iGPU: no difference. The switch was tested with a made-up slow result. Not confirmed yet on the reporter's laptop.
+
 ## Frame generation: menu windows (2026-12-24)
 
 The item box list's background slid away with the camera in generated frames: every untextured quad before the first

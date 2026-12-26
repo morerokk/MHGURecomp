@@ -361,35 +361,78 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
     }
 }
 
-// ================================================================== transient memory ring
+// ================================================================== transient memory rings
 // 32 MB host-visible chunks; a chunk is reused once every submission that allocated from it has completed.
+// Two rings. RING_DRAW: what draws read in place (vertices, indices, uniforms), in video memory the CPU can write where
+// there is any: the GPU reads it faster (4K on an RTX 5070 Ti: 1.05 ms a frame, 1.14 from system RAM). RING_STAGING:
+// what is only copied into images and buffers (1 MB of textures a frame), in system RAM.
+// Issue #608: on an RTX 3050 Laptop (driver 546.30) parts of such video memory chunks take 15 - 24 ms per MB to write
+// instead of 0.2 - 0.4, a hitch each time the ring came round to them. So the draw ring's chunks have their write speed
+// measured, and the ring moves to system RAM for good when one has slow parts.
+// MHGU_RING_HOST=1: the draw ring in system RAM from the start; 0: never measured or moved.
 #define CHUNK_SIZE (32ull << 20)
-typedef struct { VkBuffer buf; VmaAllocation mem; uint8_t *ptr; uint64_t size, used, seq; } Chunk;
-static Chunk *chunks;
-static int nchunks, active = -1;
+enum { RING_DRAW, RING_STAGING, RINGS };
+typedef struct { VkBuffer buf; VmaAllocation mem; uint8_t *ptr; uint64_t size, used, seq; int checks; } Chunk;
+static struct { Chunk *chunks; int n, active; } rings[RINGS] = {{.active = -1}, {.active = -1}};
+static int ring_host = -1;  // the draw ring: 1 in system RAM, 0 in video memory (where the CPU can write it)
+static bool ring_measured = true;
 
-static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
-    Chunk *c = &chunks[nchunks];
+static int new_chunk(int r, uint64_t size) {
+    if (ring_host < 0) {
+        const char *v = getenv("MHGU_RING_HOST");
+        ring_host = v && atoi(v) != 0;
+        ring_measured = !v;
+    }
+    rings[r].chunks = realloc(rings[r].chunks, (rings[r].n + 1) * sizeof(Chunk));
+    Chunk *c = &rings[r].chunks[rings[r].n];
     memset(c, 0, sizeof *c);
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
-                             .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO,
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+    if (r == RING_DRAW)
+        bi.usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VmaAllocationCreateInfo ai = {.usage = r == RING_STAGING || ring_host ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO,
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
     VmaAllocationInfo info;
     VK_CHECK(vmaCreateBuffer(g_vk.vma, &bi, &ai, &c->buf, &c->mem, &info));
     c->ptr = info.pMappedData;
     c->size = size;
-    return nchunks++;
+    // (measured when new and at its first two reuses: a driver may only move it to video memory once the GPU uses it)
+    VkMemoryPropertyFlags mf;
+    vmaGetMemoryTypeProperties(g_vk.vma, info.memoryType, &mf);
+    if (r == RING_DRAW && ring_measured && !ring_host && (mf & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        c->checks = 3;
+    return rings[r].n++;
 }
 
-VkSpan vk_transient(uint64_t size, uint64_t align) {
+// Whether parts of an idle chunk are slow to write: 16 KB at each MB, below 300 MB/s three times in a row (a slow part
+// does ~65, the slowest links in use over 1000), at two places (the slow parts are MBs long). Overwrites the chunk.
+#define SLOW_PROBE 16384
+#define SLOW_NS (SLOW_PROBE * 10ull / 3)
+static bool chunk_slow(Chunk *c) {
+    static const uint8_t src[SLOW_PROBE];
+    int slow = 0;
+    for (uint64_t off = 0; off + SLOW_PROBE <= c->size; off += 1 << 20) {
+        uint64_t best = ~0ull;
+        for (int k = 0; k < 3 && best > SLOW_NS; k++) {
+            uint64_t t = plat_now_ns();
+            memcpy(c->ptr + off, src, SLOW_PROBE);
+            t = plat_now_ns() - t;
+            if (t < best) best = t;
+        }
+        if (best <= SLOW_NS || ++slow < 2) continue;
+        LOG("[vk] video memory is slow to write here (%.0f MB/s, %llu MB into a chunk): vertices and uniforms go in system RAM\n",
+            SLOW_PROBE * 1e3 / best, (unsigned long long)(off >> 20));
+        return true;
+    }
+    return false;
+}
+
+static VkSpan ring_alloc(int r, uint64_t size, uint64_t align) {
     if (align < 16) align = 16;
     uint64_t pending = vk_pending_seq();
-    if (active >= 0) {
-        Chunk *c = &chunks[active];
+    if (rings[r].active >= 0) {
+        Chunk *c = &rings[r].chunks[rings[r].active];
         uint64_t off = (c->used + align - 1) & ~(align - 1);
         if (off + size <= c->size) {
             c->used = off + size;
@@ -399,13 +442,33 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
     }
     uint64_t done = vk_completed_seq();
     int pick = -1;
-    for (int i = 0; i < nchunks; i++)
-        if (i != active && chunks[i].seq <= done && chunks[i].size >= size) { pick = i; break; }
-    if (pick < 0) pick = new_chunk(size > CHUNK_SIZE ? size : CHUNK_SIZE);
-    active = pick;
-    chunks[pick].used = size;
-    chunks[pick].seq = pending;
-    return (VkSpan){chunks[pick].buf, 0, chunks[pick].ptr};
+    for (int i = 0; i < rings[r].n; i++)
+        if (i != rings[r].active && rings[r].chunks[i].seq <= done && rings[r].chunks[i].size >= size) { pick = i; break; }
+    uint64_t fresh = size > CHUNK_SIZE ? size : CHUNK_SIZE;
+    if (pick < 0) pick = new_chunk(r, fresh);
+    if (rings[r].chunks[pick].checks) {
+        rings[r].chunks[pick].checks--;
+        if (chunk_slow(&rings[r].chunks[pick])) {  // every chunk goes once the work that may read it has completed
+            for (int i = 0; i < rings[r].n; i++) vk_defer_buffer(rings[r].chunks[i].buf, rings[r].chunks[i].mem);
+            rings[r].n = 0;
+            ring_host = 1;
+            pick = new_chunk(r, fresh);
+        }
+    }
+    Chunk *c = &rings[r].chunks[pick];
+    rings[r].active = pick;
+    c->used = size;
+    c->seq = pending;
+    return (VkSpan){c->buf, 0, c->ptr};
+}
+
+VkSpan vk_transient(uint64_t size, uint64_t align) { return ring_alloc(RING_DRAW, size, align); }
+VkSpan vk_staging(uint64_t size, uint64_t align) { return ring_alloc(RING_STAGING, size, align); }
+
+VkSpan vk_staging_copy(const void *data, uint64_t size, uint64_t align) {
+    VkSpan s = vk_staging(size ? size : 16, align);
+    if (size) memcpy(s.ptr, data, size);
+    return s;
 }
 
 VkSpan vk_transient_copy(const void *data, uint64_t size, uint64_t align) {
@@ -603,7 +666,7 @@ static bool vcache(uint64_t addr, uint64_t size, VkBuffer *buf) {
         if (n < 0) since = 0;  // (scattered: the whole range)
         else {
             for (int k = 0; k < n; k++) {
-                VkSpan s = vk_transient_copy((uint8_t *)G2H((uint32_t)addr) + rg[k].dstOffset, rg[k].size, 16);
+                VkSpan s = vk_staging_copy((uint8_t *)G2H((uint32_t)addr) + rg[k].dstOffset, rg[k].size, 16);
                 rg[k].srcOffset = s.off;
                 vkCmdCopyBuffer(vk_upload_cmd(), s.buf, e->buf, 1, &rg[k]);
                 stat_copy_bytes += rg[k].size;
@@ -612,7 +675,7 @@ static bool vcache(uint64_t addr, uint64_t size, VkBuffer *buf) {
         }
     }
     if (copy && !since) {
-        VkSpan s = vk_transient_copy(G2H((uint32_t)addr), size, 16);
+        VkSpan s = vk_staging_copy(G2H((uint32_t)addr), size, 16);
         VkBufferCopy rg = {s.off, 0, size};
         vkCmdCopyBuffer(vk_upload_cmd(), s.buf, e->buf, 1, &rg);
         stat_copy_bytes += size;
@@ -5131,7 +5194,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRef *dst) {
     vk_full_barrier(cb);
     bool decode = vk_tex_decoded(b);  // (blocks the GPU can't read: decoded texels, the region's size)
     uint64_t out_row = decode ? (uint64_t)rg[3] * vk_tex_texel_size(b) : (uint64_t)wb * out_bpb;
-    VkSpan s = vk_transient(out_row * (decode ? (uint32_t)rg[4] : hb) * nz, 16);
+    VkSpan s = vk_staging(out_row * (decode ? (uint32_t)rg[4] : hb) * nz, 16);
     uint8_t *blocks = decode ? malloc((uint64_t)wb * fi->bpb * hb) : NULL;
     for (uint32_t z = 0; z < nz; z++) {
         if (decode) {
