@@ -48,20 +48,93 @@ static double interval_ns, dt_ns = 33.3e6;    // the game's frame interval: smoo
 // ------------------------------------------------------------------ the pacer
 // Presents both pictures of a frame, in order, half a frame apart, so the game's thread does not stand still for the
 // wait: it records the next frame meanwhile, and only blocks when two pairs would be outstanding (vk_fg_wait_room).
-// The swapchain is shared with that thread's vkAcquireNextImageKHR (vk_fg_acquire): both under sc_lock.
-static pthread_mutex_t pace_lock = PTHREAD_MUTEX_INITIALIZER, sc_lock = PTHREAD_MUTEX_INITIALIZER;
+// The game's thread draws into pictures of its own (device.c pace_pic), and this one acquires a window image, copies the
+// picture in and presents it, one at a time. With an image acquired while another still waited to be presented, AMD's
+// Windows driver stopped for good when the window lost the focus (Alt+Tab, RX 9070 XT), at any frame rate.
+// While pictures are with this thread the swapchain is its own: everybody else flushes first (vk_fg_flush).
+static pthread_mutex_t pace_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pace_cond = PTHREAD_COND_INITIALIZER, pace_done = PTHREAD_COND_INITIALIZER;
-typedef struct { VkSwapchainKHR swapchain; uint32_t image; VkSemaphore wait; uint64_t seq, half_ns; bool gen; } Job;
-#define JOBS 4
+typedef struct { VkImage picture; uint64_t seq, half_ns; bool gen; } Job;
+#define JOBS FG_PICTURES
 static Job jobs[JOBS];
 static uint32_t job_head;
 static atomic_int job_count;  // queued, the one being presented included
 static atomic_bool stale;
-static bool pacing;     // the pacer thread runs (stays so when generation switches itself off: it may hold pictures)
-static int spare = 4;   // images the swapchain has beyond its minimum: how many may be held and another still acquired
 // (MHGU_FPS) since the last line: pictures shown, the gaps from a generated one to its real one and back
 static bool stats;
 static uint64_t st_t0, st_real, st_gen, st_gap1, st_ngap1, st_gap2, st_ngap2, gen_at, real_at;  // (under pace_lock)
+
+// The copy of a finished picture into the window image, one per job slot; its image acquired and the copy submitted here
+typedef struct { VkCommandBuffer cb; VkFence fence; VkSemaphore acquired; } Copy;
+static Copy copies[JOBS];
+static VkSemaphore copied[SC_MAX];  // (by window image: signalled for its present)
+
+static VkSemaphore semaphore(void) {
+    VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkSemaphore s;
+    VK_CHECK(vkCreateSemaphore(g_vk.dev, &si, NULL, &s));
+    return s;
+}
+
+static bool copies_make(void) {
+    VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                  .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = g_vk.qfam};
+    VkCommandPool pool;
+    if (vkCreateCommandPool(g_vk.dev, &pi, NULL, &pool) != VK_SUCCESS) return false;
+    for (int i = 0; i < JOBS; i++) {
+        VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool,
+                                          .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
+        if (vkAllocateCommandBuffers(g_vk.dev, &ai, &copies[i].cb) != VK_SUCCESS ||
+            vkCreateFence(g_vk.dev, &fi, NULL, &copies[i].fence) != VK_SUCCESS) return false;
+        copies[i].acquired = semaphore();
+    }
+    return true;
+}
+
+// The next window image, with the job's picture copied into it (submitted). An error: no image, nothing to present.
+static VkResult copy_picture(const Job *job, Copy *c, uint32_t *image) {
+    VkResult r;
+    while ((r = vkWaitForFences(g_vk.dev, 1, &c->fence, VK_TRUE, 100000000ull)) == VK_TIMEOUT)
+        if (vk_exiting()) return r;
+    if (r != VK_SUCCESS) return r;
+    while ((r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 100000000ull, c->acquired, VK_NULL_HANDLE, image)) == VK_TIMEOUT ||
+           r == VK_NOT_READY) {
+        if (vk_exiting()) return r;
+        if (r == VK_NOT_READY) SDL_DelayNS(200000);
+    }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return r;
+    if (!copied[*image]) copied[*image] = semaphore();
+    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    VK_CHECK(vkBeginCommandBuffer(c->cb, &bi));
+    // (the picture was drawn by an earlier submission, its render pass left it in TRANSFER_SRC)
+    VkMemoryBarrier drawn = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                             .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
+    VkImageMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                              .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                              .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                              .image = g_vk.sc_images[*image], .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &drawn, 0, NULL, 1, &b);
+    VkImageCopy rg = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                      .extent = {g_vk.sc_extent.width, g_vk.sc_extent.height, 1}};
+    vkCmdCopyImage(c->cb, job->picture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, b.dstAccessMask = 0;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    VK_CHECK(vkEndCommandBuffer(c->cb));
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = 1, .pWaitSemaphores = &c->acquired,
+                       .pWaitDstStageMask = &stage, .commandBufferCount = 1, .pCommandBuffers = &c->cb,
+                       .signalSemaphoreCount = 1, .pSignalSemaphores = &copied[*image]};
+    VK_CHECK(vkResetFences(g_vk.dev, 1, &c->fence));
+    vk_queue_lock();
+    VkResult sr = vkQueueSubmit(g_vk.queue, 1, &si, c->fence);
+    vk_queue_unlock();
+    VK_CHECK(sr);
+    return r;
+}
 
 static void *pacer(void *arg) {
     (void)arg;
@@ -70,21 +143,24 @@ static void *pacer(void *arg) {
     for (;;) {
         while (!atomic_load(&job_count)) pthread_cond_wait(&pace_cond, &pace_lock);
         Job job = jobs[job_head];
+        Copy *copy = &copies[job_head];
         pthread_mutex_unlock(&pace_lock);
         if (job.seq) vk_wait_seq(job.seq);  // (a generated picture: not timed before it exists)
+        uint32_t image = 0;
+        VkResult r = vk_exiting() ? VK_NOT_READY : copy_picture(&job, copy, &image);
+        bool have = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
         uint64_t now = plat_now_ns(), due = last + job.half_ns;
-        if (due > now) SDL_DelayPrecise(due - now);
+        if (have && due > now) SDL_DelayPrecise(due - now);
         // (the schedule, not the clock: waking late or a slow present must not add up, or the pacer limits the game)
         last = due > now ? due : now;
-        VkResult r = VK_SUCCESS;
-        if (!vk_exiting()) {
-            VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &job.wait,
-                                   .swapchainCount = 1, .pSwapchains = &job.swapchain, .pImageIndices = &job.image};
-            pthread_mutex_lock(&sc_lock);
+        if (have && !vk_exiting()) {
+            VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
+                                   .pWaitSemaphores = &copied[image], .swapchainCount = 1, .pSwapchains = &g_vk.swapchain,
+                                   .pImageIndices = &image};
             vk_queue_lock();
             r = vkQueuePresentKHR(g_vk.queue, &pi);
             vk_queue_unlock();
-            pthread_mutex_unlock(&sc_lock);
+            if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) copied[image] = VK_NULL_HANDLE;  // (may be left signalled)
         }
 #ifdef __ANDROID__  // (SUBOPTIMAL: said whenever the system turns the image, device.c frame_end)
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) atomic_store(&stale, true);
@@ -122,32 +198,25 @@ static void wait_jobs(int most) {
 
 void vk_fg_flush(void) { wait_jobs(0); }
 bool vk_fg_idle(void) { return !atomic_load(&job_count); }
-void vk_fg_set_spare(int n) { spare = n > 0 ? n : 0; }
 void vk_fg_wait_room(void) { wait_jobs(2); }  // (the last frame's pair may still be waiting its turn: the game keeps recording)
 
-void vk_fg_pace_present(VkSwapchainKHR swapchain, uint32_t image, VkSemaphore wait, uint64_t seq, bool gen) {
+uint32_t vk_fg_picture(void) {
     wait_jobs(JOBS - 1);
+    pthread_mutex_lock(&pace_lock);
+    uint32_t i = (job_head + (uint32_t)atomic_load(&job_count)) % JOBS;
+    pthread_mutex_unlock(&pace_lock);
+    return i;
+}
+
+void vk_fg_pace_present(VkImage picture, uint64_t seq, bool gen) {
     // (a little under half: where the pacer is what limits, the game's interval then shrinks to what the GPU can do)
     double half = interval_ns * 0.45;
     if (half > 33e6) half = 33e6;
     pthread_mutex_lock(&pace_lock);
-    jobs[(job_head + (uint32_t)atomic_load(&job_count)) % JOBS] = (Job){swapchain, image, wait, seq, (uint64_t)half, gen};
+    jobs[(job_head + (uint32_t)atomic_load(&job_count)) % JOBS] = (Job){picture, seq, (uint64_t)half, gen};
     atomic_fetch_add(&job_count, 1);
     pthread_cond_signal(&pace_cond);
     pthread_mutex_unlock(&pace_lock);
-}
-
-VkResult vk_fg_acquire(VkSwapchainKHR swapchain, VkSemaphore signal, uint32_t *image) {
-    if (!pacing) return vkAcquireNextImageKHR(g_vk.dev, swapchain, UINT64_MAX, signal, VK_NULL_HANDLE, image);
-    wait_jobs(spare);  // (more held than that and an acquire may wait for ever, some loaders ignore its timeout)
-    for (;;) {  // (never waiting while the lock is held: the pacer needs it to present, which is what frees an image)
-        pthread_mutex_lock(&sc_lock);
-        VkResult r = vkAcquireNextImageKHR(g_vk.dev, swapchain, 0, signal, VK_NULL_HANDLE, image);
-        pthread_mutex_unlock(&sc_lock);
-        if (r != VK_NOT_READY && r != VK_TIMEOUT) return r;
-        if (vk_exiting()) return r;
-        SDL_DelayNS(200000);
-    }
 }
 
 bool vk_fg_swapchain_stale(void) { return atomic_exchange(&stale, false); }
@@ -281,10 +350,10 @@ void vk_fg_init(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t o
         FfxVkPortableResult r = ffxVkPortableFrameGenerationContextCreate(&di, &ctx_ci, &ctx);
         if (r != FFX_VK_PORTABLE_OK) { ctx = NULL; off("the context could not be created", r); return; }
     }
+    if (!copies_make()) { off("the pacer could not be set up", 0); return; }
     pthread_t th;
     if (pthread_create(&th, NULL, pacer, NULL) != 0) { off("the pacer thread could not be started", 0); return; }
     pthread_detach(th);
-    pacing = true;
     stats = getenv("MHGU_FPS") != NULL;
     g_fg_on = true;
     LOG("[fg] frame generation on (%s): %ux%u (depth and motion %ux%u), ready in %.1f s\n", light ? "Light" : "FSR 3.1", ow, oh,

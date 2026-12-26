@@ -21,14 +21,14 @@ void vk_fg_frame(const FgFrame *f);  // fsr.c, at each present
 
 // device.c backend_present, in this order:
 void vk_fg_tick(void);                   // once per present, as it arrives: the game's frame interval
-void vk_fg_set_spare(int n);              // the swapchain's images beyond its minimum (device.c create_swapchain)
 bool vk_fg_idle(void);                   // no picture is with the pacer
 void vk_fg_flush(void);                  // waits until every paced picture is presented (before the swapchain is remade)
 void vk_fg_wait_room(void);              // waits until at most one paced pair is left (before a generated frame)
 TexBackend *vk_fg_generate(void);        // records the generated picture; NULL: none to show this frame
 void vk_fg_after_present(void);          // (MHGU_FG_DUMP, the log)
-// Hands a finished window image to the pacer (generated: with its submission; else 0).
-void vk_fg_pace_present(VkSwapchainKHR swapchain, uint32_t image, VkSemaphore wait, uint64_t seq, bool generated);
-// vkAcquireNextImageKHR, sharing the swapchain with the pacer.
-VkResult vk_fg_acquire(VkSwapchainKHR swapchain, VkSemaphore signal, uint32_t *image);
+#define FG_PICTURES 4
+uint32_t vk_fg_picture(void);            // which of the FG_PICTURES to draw the next paced one into (waits until it is free)
+// Hands a submitted picture (window size and format, left in TRANSFER_SRC) to the pacer, which copies it into a window
+// image and presents that (generated: with its submission; else 0).
+void vk_fg_pace_present(VkImage picture, uint64_t seq, bool generated);
 bool vk_fg_swapchain_stale(void);        // a paced present found the swapchain out of date (read once)
