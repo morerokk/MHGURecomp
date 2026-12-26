@@ -81,9 +81,12 @@ log line. Test override `MHGU_FG=0|1|2`. The older value `On` means `Light`.
   (checked in dumps). In a menu whose HUD waits for its 3D models, the panels drawn before them are taken out again by
   comparing with the picture before the first of them (fsr.c menu_take).
 - Pacing: a pacer thread presents both pictures, in order, 0.45 of the game's (smoothed) frame interval apart, on a
-  schedule. The game's thread records the next frame meanwhile and waits only when two pairs would be outstanding, or
-  the swapchain has no image to spare, so a GPU-bound game does not lose the half frame; input may be up to a frame
-  older for it. With VSync on a display too slow for two pictures a frame nothing is generated (logged).
+  schedule. The game's thread draws into pictures of its own (device.c pace_pic) and records the next frame meanwhile; it
+  waits only when two pairs would be outstanding, so a GPU-bound game does not lose the half frame; input may be up to a
+  frame older for it. The pacer acquires a window image, copies the picture in and presents it, one at a time: with an
+  image acquired while another waited to be presented, AMD's Windows driver stopped for good on Alt+Tab (RX 9070 XT;
+  within 9 s of switching back and forth, at 60 fps too). It costs some speed above about 100 real frames a second.
+  With VSync on a display too slow for two pictures a frame nothing is generated (logged).
 - `MHGU_FG_DUMP=<n>`: every n-th generated frame is saved in shots/ with its neighbours and the HUD-less picture
   (12 sets at most). `MHGU_FPS=1`: real / generated frames a second and their spacing.
 

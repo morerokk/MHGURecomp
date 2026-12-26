@@ -753,6 +753,46 @@ static VkRenderPass window_pass(VkFormat fmt, bool clear, VkImageLayout final) {
     return rp;
 }
 
+// FG: the pictures the pacer takes to the window (framegen.c), of the window's size and format. Made with the swapchain,
+// when neither the GPU nor the pacer uses the old ones.
+static struct { VkImage image; VmaAllocation mem; VkImageView view; VkFramebuffer fb; } pace_pic[FG_PICTURES];
+static VkRenderPass pace_pass;  // (compatible with sc_pass: the same pipelines)
+static bool pace_ready;
+
+static void pace_free(void) {
+    pace_ready = false;
+    for (int i = 0; i < FG_PICTURES; i++) {
+        if (pace_pic[i].fb) vkDestroyFramebuffer(g_vk.dev, pace_pic[i].fb, NULL);
+        if (pace_pic[i].view) vkDestroyImageView(g_vk.dev, pace_pic[i].view, NULL);
+        if (pace_pic[i].image) vmaDestroyImage(g_vk.vma, pace_pic[i].image, pace_pic[i].mem);
+    }
+    memset(pace_pic, 0, sizeof pace_pic);
+}
+
+static void pace_make(VkFormat fmt, VkExtent2D ext) {
+    pace_pass = window_pass(fmt, true, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    pace_ready = true;
+    for (int i = 0; i < FG_PICTURES && pace_ready; i++) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fmt,
+                                .extent = {ext.width, ext.height, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                    .format = fmt, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        VkFramebufferCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = pace_pass,
+                                      .attachmentCount = 1, .pAttachments = &pace_pic[i].view, .width = ext.width,
+                                      .height = ext.height, .layers = 1};
+        pace_ready = vmaCreateImage(g_vk.vma, &ci, &ai, &pace_pic[i].image, &pace_pic[i].mem, NULL) == VK_SUCCESS &&
+                     (vi.image = pace_pic[i].image, vkCreateImageView(g_vk.dev, &vi, NULL, &pace_pic[i].view)) == VK_SUCCESS &&
+                     vkCreateFramebuffer(g_vk.dev, &fi, NULL, &pace_pic[i].fb) == VK_SUCCESS;
+    }
+    if (pace_ready) return;
+    LOG("[fg] no memory for the pictures between the game and the window: only the game's own are shown\n");
+    pace_free();
+}
+
 // A retained handle is not usable when creation was deferred for a zero-sized surface.
 static bool swapchain_ready;
 
@@ -796,9 +836,8 @@ static void create_swapchain(void) {
         LOG("[hdr] off\n");
     }
     swapchain_hdr = want_hdr;
-    // (FG presents two pictures a frame: one image more)
-    uint32_t extra = g_fg_on ? 4 : 1, floor_n = g_fg_on ? 6 : 3;
-    uint32_t count = caps.minImageCount + extra < floor_n ? floor_n : caps.minImageCount + extra;
+    uint32_t count = caps.minImageCount + 1 < 3 ? 3 : caps.minImageCount + 1;
+    bool pace = g_fg_on && !out && (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT);  // (copied into)
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > SC_MAX) count = SC_MAX;
     // The window image is drawn upright and the system turns it to the screen (a phone's screen is portrait at
@@ -815,7 +854,8 @@ static void create_swapchain(void) {
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
         .imageFormat = sf.format, .imageColorSpace = sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
-        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      (pace ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0),
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = xf,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = present_mode(), .clipped = VK_TRUE,
         .oldSwapchain = old};
@@ -856,7 +896,6 @@ static void create_swapchain(void) {
     if (n > SC_MAX) FATAL("the window's swapchain has %u images (asked for %u): at most %d are supported\n", n, count, SC_MAX);
     g_vk.sc_count = n;
     vkGetSwapchainImagesKHR(g_vk.dev, g_vk.swapchain, &g_vk.sc_count, g_vk.sc_images);
-    vk_fg_set_spare((int)g_vk.sc_count - (int)caps.minImageCount);
     for (uint32_t i = 0; i < g_vk.sc_count; i++) {
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_vk.sc_images[i],
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = sf.format,
@@ -867,6 +906,8 @@ static void create_swapchain(void) {
                                       .height = ext.height, .layers = 1};
         VK_CHECK(vkCreateFramebuffer(g_vk.dev, &fi, NULL, g_hdr_out ? &hdr_fb[i] : &sc_fb[i]));
     }
+    pace_free();
+    if (pace) pace_make(sf.format, ext);
     if (g_hdr_out) hdr_send_metadata(true);
     swapchain_ready = true;
     LOG("[vk] swapchain %ux%u, %u images (asked for %u), format %d%s, %s\n", ext.width, ext.height, g_vk.sc_count, count,
@@ -886,7 +927,7 @@ bool vk_present_is_fifo(void) { return !strcmp(present_name, "fifo"); }
 
 // ================================================================== frames
 // Acquire semaphores rotate per frame in flight; a slot is reused once the submission that waited on it is done.
-#define FRAMES 6  // (FG acquires two images a frame)
+#define FRAMES 3
 static VkSemaphore acquire_sem[FRAMES], done_sem[SC_MAX];
 static uint64_t slot_seq[FRAMES];
 static int slot;
@@ -996,7 +1037,8 @@ static bool surface_ready(void) {
 }
 #endif
 
-typedef struct { uint32_t image; VkSemaphore acquired; bool ok, direct; } Frame;  // (direct: HDR, no composition image)
+typedef struct { uint32_t image; VkSemaphore acquired; bool ok, direct, paced; } Frame;  // (direct: HDR, no composition
+// image; paced: FG, image is one of pace_pic, not the window's)
 static Frame cur_frame;
 
 // A stuck present, logged: the window calls that can block with no timeout of their own (vk_wait_seq logs after 10 s by
@@ -1026,8 +1068,9 @@ static void step_end(void) {
 // Acquire the next window image and begin its render pass (cleared to black). false: nothing to draw into.
 // direct (HDR): the HDR window image's own pass instead of the composition image's, for a frame nothing is drawn over
 // (cur_frame.direct says whether it is: not once HDR turned off here).
-static bool frame_begin(bool direct) {
-    cur_frame.ok = cur_frame.direct = false;
+// paced (FG): into a picture for the pacer instead of a window image; no window image is acquired here.
+static bool frame_begin(bool direct, bool paced) {
+    cur_frame.ok = cur_frame.direct = cur_frame.paced = false;
     int w, h;
     SDL_GetWindowSizeInPixels(ui_window(), &w, &h);
     if (!w || !h || ui_window_away() || (SDL_GetWindowFlags(ui_window()) & SDL_WINDOW_MINIMIZED)) {
@@ -1049,11 +1092,19 @@ static bool frame_begin(bool direct) {
         step_end();
     }
     if (!swapchain_ready || !g_vk.swapchain) return false;
-    slot = (slot + 1) % (g_fg_on ? FRAMES : FRAMES / 2);  // (without FG: as many frames ahead as ever)
+    VkFramebuffer fb;
+    if (paced) {
+        if (!pace_ready) return false;
+        cur_frame.image = vk_fg_picture();
+        cur_frame.paced = true;
+        fb = pace_pic[cur_frame.image].fb;
+        goto draw;
+    }
+    slot = (slot + 1) % FRAMES;
     if (!acquire_sem[slot]) acquire_sem[slot] = binary_semaphore();
     vk_wait_seq(slot_seq[slot]);
     step_begin(STEP_ACQUIRE);
-    VkResult r = vk_fg_acquire(g_vk.swapchain, acquire_sem[slot], &cur_frame.image);
+    VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
     step_end();
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         step_begin(STEP_SWAPCHAIN);
@@ -1061,7 +1112,7 @@ static bool frame_begin(bool direct) {
         step_end();
         if (!swapchain_ready) return false;
         step_begin(STEP_ACQUIRE);
-        r = vk_fg_acquire(g_vk.swapchain, acquire_sem[slot], &cur_frame.image);
+        r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
         step_end();
     }
 #ifdef __ANDROID__
@@ -1070,13 +1121,15 @@ static bool frame_begin(bool direct) {
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
     cur_frame.acquired = acquire_sem[slot];
     slot_seq[slot] = vk_pending_seq();
+    fb = g_hdr_out ? compose_fb : sc_fb[cur_frame.image];
+draw:;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);  // (the game's image is complete before it is sampled)
     vk_step(cb, "the window picture, %ux%u", g_vk.sc_extent.width, g_vk.sc_extent.height);
     VkClearValue black = {.color.float32 = {0, 0, 0, 1}};
     cur_frame.direct = direct && g_hdr_out;
-    VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = cur_frame.direct ? hdr_clear_pass : sc_pass,
-                                .framebuffer = cur_frame.direct ? hdr_fb[cur_frame.image] : g_hdr_out ? compose_fb : sc_fb[cur_frame.image],
+    VkRenderPassBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = cur_frame.direct ? hdr_clear_pass : paced ? pace_pass : sc_pass,
+                                .framebuffer = cur_frame.direct ? hdr_fb[cur_frame.image] : fb,
                                 .renderArea = {{0, 0}, g_vk.sc_extent}, .clearValueCount = 1, .pClearValues = &black};
     vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport vp = {0, 0, (float)g_vk.sc_extent.width, (float)g_vk.sc_extent.height, 0, 1};
@@ -1124,15 +1177,16 @@ static void *shot_thread(void *arg) {
 // End the window image's render pass and present it. shot_path: also save the window image as PNG (shot_notify:
 // with a notice on screen once it is written). True: the image was presented (vkQueuePresentKHR succeeded, or
 // SUBOPTIMAL, which still presents); false: nothing reached the screen (out of date, surface lost, other errors).
-// paced (FG: not 0): the pacer presents it; the generated picture (generated, submitted as paced) and the real one
-// after it.
-static bool frame_end(const char *shot_path, bool shot_notify, uint64_t paced, bool generated) {
+// A paced picture (FG, frame_begin) goes to the pacer, which presents it: the generated one, then the real one.
+static bool frame_end(const char *shot_path, bool shot_notify, bool generated) {
     if (!cur_frame.ok) return false;
     VkCommandBuffer cb = vk_cmd();
     vkCmdEndRenderPass(cb);
     VkSpan shot = {0};
     uint32_t img = cur_frame.image;
-    bool hdr = g_hdr_out != HDR_OUT_NONE;
+    bool hdr = g_hdr_out != HDR_OUT_NONE, paced = cur_frame.paced;
+    VkImage drawn = paced ? pace_pic[img].image : g_vk.sc_images[img];
+    VkImageLayout left = paced ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;  // (by its pass)
     if (shot_path && hdr) {  // (HDR) the composition image (GENERAL): the SDR picture with the overlay
         uint32_t w = compose.width, h = compose.height;
         shot = vk_readback((uint64_t)w * h * 8);
@@ -1153,33 +1207,34 @@ static bool frame_end(const char *shot_path, bool shot_notify, uint64_t paced, b
         vkCmdEndRenderPass(cb);
         hdr_send_metadata(false);
     }
-    if (shot_path && !hdr) {  // PRESENT_SRC -> TRANSFER_SRC, copy, back
+    if (shot_path && !hdr) {  // -> TRANSFER_SRC, copy, back
         uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
         shot = vk_readback((uint64_t)w * h * 4);
         VkImageMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                                  .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT, .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                  .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT, .oldLayout = left,
                                   .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                  .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = g_vk.sc_images[img],
+                                  .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = drawn,
                                   .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
         VkBufferImageCopy rg = {.bufferOffset = shot.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
-        vkCmdCopyImageToBuffer(cb, g_vk.sc_images[img], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot.buf, 1, &rg);
+        vkCmdCopyImageToBuffer(cb, drawn, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot.buf, 1, &rg);
         b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         b.dstAccessMask = 0;
         b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        b.newLayout = left;
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     }
-    if (!done_sem[img]) done_sem[img] = binary_semaphore();
+    if (!paced && !done_sem[img]) done_sem[img] = binary_semaphore();
     uint64_t seq = vk_pending_seq();
     step_begin(STEP_SUBMIT);
-    vk_submit_extra(cur_frame.acquired, done_sem[img]);
+    if (paced) vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
+    else vk_submit_extra(cur_frame.acquired, done_sem[img]);
     step_end();
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done_sem[img],
                            .swapchainCount = 1, .pSwapchains = &g_vk.swapchain, .pImageIndices = &img};
     VkResult r = VK_SUCCESS;
     if (paced) {
-        vk_fg_pace_present(g_vk.swapchain, img, done_sem[img], generated ? paced : 0, generated);
+        vk_fg_pace_present(drawn, generated ? seq : 0, generated);
     } else {
         step_begin(STEP_PRESENT);
         vk_queue_lock();
@@ -1281,7 +1336,7 @@ void backend_present(NvnTexture *t) {
     extern char g_burst_name[200];
     extern int g_burst_left, g_burst_index;
     // FG: the picture between the last frame and this one, presented first; this one follows half a frame later
-    uint64_t paced = 0;
+    bool paced = false;
     bool fg = g_fg_on;  // (as it was: a pass that fails turns FG off, with pictures still with the pacer)
     TexBackend *gen = fg ? vk_fg_generate() : NULL;
     if (fg) {
@@ -1292,15 +1347,14 @@ void backend_present(NvnTexture *t) {
         else vk_fg_flush();
     }
     if (gen) {
-        uint64_t seq = vk_pending_seq();
-        if (frame_begin(false)) {
+        if (frame_begin(false, true)) {
             double ww = g_vk.sc_extent.width, wh = g_vk.sc_extent.height, s = fmin(ww / t->width, wh / t->height);
             double vw = t->width * s, vh = t->height * s;
             vk_present_draw(vk_cmd(), gen, (float)((ww - vw) / 2), (float)((wh - vh) / 2), (float)vw, (float)vh);
             OverlayTarget ot = {g_vk.inst, g_vk.phys, g_vk.dev, g_vk.qfam, g_vk.queue, g_vk.pcache, sc_pass,
                                 g_vk.sc_extent.width, g_vk.sc_extent.height};
             overlay_draw(vk_cmd(), &ot);
-            if (frame_end(NULL, false, seq, true)) paced = seq;
+            paced = frame_end(NULL, false, true);
         }
     }
     if (gen && !paced) vk_fg_flush();  // (the generated picture was not queued: the real one is presented from here)
@@ -1310,7 +1364,7 @@ void backend_present(NvnTexture *t) {
     if (force_compose < 0) force_compose = getenv("MHGU_HDR_COMPOSE") && atoi(getenv("MHGU_HDR_COMPOSE"));
     bool direct = g_hdr_out && !force_compose && !overlay_busy() && !g_shot_request[0] && g_burst_left <= 0 &&
                   !shot_frame(g_frames + 1);
-    if (frame_begin(direct)) {
+    if (frame_begin(direct, paced)) {
         static int last_direct = -1, nlog;
         if (g_hdr_out && last_direct != (int)cur_frame.direct && nlog < 20) {
             nlog++;
@@ -1351,7 +1405,7 @@ void backend_present(NvnTexture *t) {
         }
         // A frame that reached the screen: the startup guard's marker goes (vk_driver_presented, vk_driver.c). Not when
         // the present failed (out of date, surface lost): that frame never showed, so the guard stays.
-        if (frame_end(shot ? path : NULL, notify, paced, false)) vk_driver_presented();
+        if (frame_end(shot ? path : NULL, notify, false)) vk_driver_presented();
     } else {
         vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE);
     }
@@ -1509,11 +1563,11 @@ static void *loading_thread(void *arg) {
     for (;;) {
         vk_lock();
         bool game = g_frames != 0;
-        if (!game && frame_begin(false)) {
+        if (!game && frame_begin(false, false)) {
             OverlayTarget ot = {g_vk.inst, g_vk.phys, g_vk.dev, g_vk.qfam, g_vk.queue, g_vk.pcache, sc_pass,
                                 g_vk.sc_extent.width, g_vk.sc_extent.height};
             overlay_loading(vk_cmd(), &ot);
-            frame_end(NULL, false, 0, false);
+            frame_end(NULL, false, false);
             n++;
         }
         vk_unlock();
