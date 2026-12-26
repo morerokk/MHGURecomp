@@ -356,8 +356,11 @@ static void unlock_script(Cpu *c) {
 }
 
 // The quests take 50 ms to 1 s to load, on the job's own thread: the game goes on, and ui_update holds the counter's
-// menu as it is until they are in.
-static bool g_list_pending;
+// menu as it is until they are in, for up to 5 s. A quest whose file fails to load never counts as loaded, so its job
+// never ends: the menu then goes on with what is there (g_list_late), and L / R wait for the job, as starting it again
+// waits for the old one to end, for ever. A job that is only slow gets the menu made again when it is done.
+#define LIST_WAIT_NS 5000000000ull
+static bool g_list_pending, g_list_late;
 static uint64_t g_list_ns;
 static void reload_list(Cpu *c, uint32_t sel) {
     g_list_ns = plat_now_ns();
@@ -428,14 +431,17 @@ static void ui_update(Cpu *c) {
     if (a && hub_area(LD8(a)) && (st == UI_RANK_MENU || st == UI_STAR_MENU) && !LD8(ui + UI_TARGET)) {
         bool swap = on ? (pressed & ((1ull << BTN_L) | (1ull << BTN_R))) != 0 : g_village;  // (off: back to the Hub's quests)
         uint32_t sel = LD32(G_SELECTOR);
-        if (!g_list_pending && (swap || g_list_stale)) {
+        if (g_list_late && call1(c, FN_LIST_DONE, sel)) g_list_late = false, g_list_pending = true;
+        if (!g_list_pending && !g_list_late && (swap || g_list_stale)) {
             if (swap) g_village = !g_village;
             reload_list(c, sel);
         }
         if (g_list_pending) {
             g_prompt_ns = plat_now_ns();
-            if (!call1(c, FN_LIST_DONE, sel)) return;
+            bool done = call1(c, FN_LIST_DONE, sel);
+            if (!done && plat_now_ns() - g_list_ns < LIST_WAIT_NS) return;
             g_list_pending = false;
+            g_list_late = !done;
             // the categories (quest numbers per star...) are built anew too, as when a stage starts, for the new mode
             g_in_list_order = true;
             call1(c, FN_CATEGORIES, sel);
@@ -443,8 +449,8 @@ static void ui_update(Cpu *c) {
             ST8(ui + UI_STATE, 0);  // (lays the menu out again)
             // state 0's own guide preset: a preset change skips the state's step, so the menu was gone for a frame
             ST32(ui + UI_GUIDE, 2);
-            LOG("[vqhub] quest counter: %s quests, %u listed (loaded in %.0f ms)\n", g_village ? "Village" : "Hub",
-                LD32(sel + SEL_COUNT), (plat_now_ns() - g_list_ns) / 1e6);
+            LOG("[vqhub] quest counter: %s quests, %u listed (loaded in %.0f ms)%s\n", g_village ? "Village" : "Hub",
+                LD32(sel + SEL_COUNT), (plat_now_ns() - g_list_ns) / 1e6, done ? "" : ", still loading");
         }
     }
     if (st == 0) g_unlocks = 0;  // (the counter opens)

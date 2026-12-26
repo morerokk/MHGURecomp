@@ -581,6 +581,12 @@ the game open a cache for those (0x5d8028 / 0x5d806c, 1024 answers), the quest c
 the list job's thread asks scripts too: villagehub.c keeps the answers itself, from the counter's opening on. The longest
 frame is now 12 ms to the Village list and 27 ms to the Hub's (12 of it 0x723da4, asked for each quest).
 
+The wait ends after 5 s (2026-12-26): a quest whose file fails to load (a damaged or badly modded one) never gets its loaded
+bit, so the list job never ends, and the counter was locked up for good. The menu then goes on with the list as it is; L / R
+are ignored while that job runs, as starting it again (0x5b7fd8) waits for the old one to end and hung the game. If the job
+was only slow, the menu is made again when it is done. Tested with 16 zero bytes as questData_0000101.ext, and with a job
+held up for 8 s.
+
 Definitive Edition's Village quests missing after an area load (2026-12-26): with the Village list still selected, the
 counter's first opening listed 481 quests instead of 547, until L / R was pressed twice. The mod unlocks a quest of its own
 when its star's category holds an unlocked one of the game's, and the categories were still those of the area load's short
