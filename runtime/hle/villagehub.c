@@ -15,7 +15,7 @@
 // run with +0x4c reading 1 for their duration (the game thread; the counter UI only in its menus, see
 // as_village_menu). Quests are then accepted, posted and departed on as at the Hub's counter; the game loads a Village
 // quest anywhere (its data is in its own arc, quest\q<number>).
-// The switch: the list job runs again (as at the area's loading; ~0.4 s the first time, then a few ms) and the UI goes
+// The switch: the list job runs again (as at the area's loading; 0.1-0.2 s, the menu waits as it is) and the UI goes
 // back to its first state, which lays out the menu anew. Only in the rank menu (UI state 1) and star menu (2): in the
 // quest list L / R page through a quest's details.
 // Maps: a Village quest's supply box holds one Map (a Hub quest's four). Started from the Hub or the Pub (the test
@@ -55,6 +55,7 @@
 #define FN_LIST_LOAD      0x5b7fd8u   // sQuestSelector: start the list job
 #define FN_LIST_DONE      0x5b8070u   // sQuestSelector: the list job has finished
 #define FN_CATEGORIES     0x5ba8fcu   // sQuestSelector: build the categories anew (at a stage's start)
+#define FN_UNLOCK_SCRIPT  0x5b2174u   // (-, quest number) -> its unlock script's answer for this save
 #define FN_QUEST_LOOKUP   0x5ba50cu   // (selector, quest number) -> its rQuestData (DLC, loaded, or in the list)
 #define FN_QUEST_UNLOCKED 0x74af8cu   // (quest number, 0xff, 0) -> unlocked in this save (the counters' check)
 #define G_RESOURCES       0x2326a64u  // the resource manager * (vtable +0x30: getResource(dti, path, mode))
@@ -62,6 +63,8 @@
 #define DTI_ARCHIVE       0x2324df0u  // rArchive
 #define FN_RES_RELEASE    0xa87660u   // (resource): drops a reference
 #define RES_FLAGS         0x50u       // resource: bit 0 loaded
+#define QD_COUNT          0x64u       // rQuestData: its quests' number, +0x6c the quests (+0x8 quest number)
+#define QD_QUESTS         0x6cu
 #define GC_LANGUAGE       0xa5u       // sGameControl: the game's language (from the save)
 #define LANG_CHT          7
 #define LANG_CHS          8
@@ -72,6 +75,8 @@
 #define G_SELECTOR        0x1a8ae38u  // sQuestSelector *
 #define GC_AREA_TYPE      0x4cu
 #define UI_STATE          0x3cu       // uUIQuestCounter: 1 rank menu, 2 star menu, 5 quest list
+#define UI_TARGET         0x2438u     // uUIQuestCounter: the Target panel is open
+#define UI_GUIDE          0x243cu     // uUIQuestCounter: the button guide preset it set last (0x982e70)
 #define UI_RANK_MENU      1
 #define UI_STAR_MENU      2
 #define AREA_HUB          0
@@ -132,6 +137,7 @@ static bool locked_village_quest(Cpu *c, uint32_t q) {
     return !(call4(c, FN_QUEST_UNLOCKED, q, 0xff, 0, 0) & 0xff);
 }
 
+static _Thread_local bool g_in_filter;  // on the list job's thread: see category_get
 static uint32_t g_list_also;  // (debug) MHGU_VQ_LIST, see villagehub_init
 static void quest_filter(Cpu *c) {
     uint32_t q = c->r[1], type = c->r[2];
@@ -139,7 +145,9 @@ static void quest_filter(Cpu *c) {
     if (!village_active()) { fnhook_call_original(c, FN_QUEST_FILTER); return; }
     if (g_village && hub_area((uint8_t)type)) c->r[2] = AREA_VILLAGE;
     fnhook_call_original(c, FN_QUEST_FILTER);
+    g_in_filter = true;
     if ((c->r[0] & 1) && hub_area((uint8_t)type) && locked_village_quest(c, q)) c->r[0] = 0;
+    g_in_filter = false;
     if (g_trace) {
         static uint8_t seen[8][10][2];
         uint32_t ok = c->r[0] & 1, group = q / 10000 % 10;
@@ -162,7 +170,11 @@ static void category_build(Cpu *c) {
         LOG("[vqhub] categories built: %u quest(s) asked for that the list lacks, not loaded\n", g_skipped);
 }
 static void category_fill(Cpu *c) { as_village(c, FN_CATEGORY_FILL); }
-static void category_get(Cpu *c) { as_village(c, FN_CATEGORY_GET); }
+// (Definitive Edition asks from the list job's thread too: not changing the area type there, the game is running)
+static void category_get(Cpu *c) {
+    if (g_in_filter) fnhook_call_original(c, FN_CATEGORY_GET);
+    else as_village(c, FN_CATEGORY_GET);
+}
 static void ui_rows(Cpu *c) { as_village(c, FN_UI_ROWS); }
 
 // The counter UI sees a village only while it lays out and shows the rank and star menus (states 0-2). In the quest
@@ -265,8 +277,19 @@ void villagehub_tick(Cpu *c) {
     LOG("[vqhub] Village quest text bundle let go: left the Hub / Pub (area type %u)\n", a ? LD8(a) : 0xffu);
 }
 
+static bool g_in_list_order;  // the categories are built from the list
 static void quest_lookup(Cpu *c) {
     uint32_t sel = c->r[0], q = c->r[1], args[2] = {c->r[0], c->r[1]};
+    // (the game looks through the list from its start for each quest of it: from the last one found on, it's the next)
+    static uint32_t at;
+    uint32_t listed = LD32(sel + SEL_LIST), count = g_in_list_order ? LD32(sel + SEL_COUNT) : 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t k = (at + i) % count, r = LD32(listed + 4 * k);
+        if (!(LD8(r + RES_FLAGS) & 1) || !LD32(r + QD_COUNT) || LD32(LD32(r + QD_QUESTS) + 8) != q) continue;
+        at = k;
+        RET(r);
+        return;
+    }
     fnhook_call_original(c, FN_QUEST_LOOKUP);
     uint32_t a = area_addr();
     if (!c->r[0] && g_in_categories) g_skipped++;
@@ -282,7 +305,7 @@ static void quest_lookup(Cpu *c) {
             village_group(q) ? "a Village quest this save hasn't unlocked" : "not in this save's quest list");
         return;
     }
-    // (while the list job still runs, after reload_list's wait, it may list the quest yet, and an entry added now
+    // (while the list job still runs, it may list the quest yet, and an entry added now
     // races its own: with Definitive Edition's ~520 Village quests on a cold start, a 9-star quest the counter asked
     // for went in 84 times, as the job went on writing the list. Asked again every frame: added once it's done.)
     if (!call1(c, FN_LIST_DONE, sel)) return;
@@ -310,24 +333,46 @@ static void quest_lookup(Cpu *c) {
     fnhook_call_original(c, FN_QUEST_LOOKUP);
 }
 
-static bool g_list_pending;  // the list job outlasted reload_list's wait: categories again once it is done
-static void reload_list(Cpu *c) {
-    uint32_t sel = LD32(G_SELECTOR);
-    if (!sel) return;
-    uint64_t t0 = plat_now_ns();
+// Lets the counter's list go, as the game does when an area is left (0x5b651c). The list job frees only the array: the
+// quests in it stayed loaded until the game was closed, 8 files each (its data and its text in 7 languages). After a few
+// switches with Definitive Edition's quests they filled the game's table of loaded files (15360): a file that finds no
+// place there loads but is never found, so hunters had no body and areas no map (#573).
+static void release_list(Cpu *c, uint32_t sel) {
+    uint32_t list = LD32(sel + SEL_LIST), n = LD32(sel + SEL_COUNT);
+    ST32(sel + SEL_COUNT, 0);
+    for (uint32_t i = 0; i < n; i++) call1(c, FN_RES_RELEASE, LD32(list + 4 * i));
+}
+
+// The counter's rank menu asks for up to 240 quests whether they are unlocked, a script each: 45 ms for the Hub's. The
+// answers are kept from the counter's opening on (nothing is unlocked while it is open), for its menus alone.
+static _Thread_local bool g_in_menu;  // (the list job asks too, on its thread)
+static uint32_t g_unlock[2048], g_unlocks;  // quest number << 1 | unlocked
+static void unlock_script(Cpu *c) {
+    uint32_t q = c->r[1];
+    for (uint32_t i = 0; g_in_menu && i < g_unlocks; i++)
+        if (g_unlock[i] >> 1 == q) { RET(g_unlock[i] & 1); return; }
+    fnhook_call_original(c, FN_UNLOCK_SCRIPT);
+    if (g_in_menu && g_unlocks < 2048) g_unlock[g_unlocks++] = q << 1 | (c->r[0] & 1);
+}
+
+// The quests take 50 ms to 1 s to load, on the job's own thread: the game goes on, and ui_update holds the counter's
+// menu as it is until they are in.
+static bool g_list_pending;
+static uint64_t g_list_ns;
+static void reload_list(Cpu *c, uint32_t sel) {
+    g_list_ns = plat_now_ns();
     g_reloading = true;
-    g_list_stale = false;
+    if (call1(c, FN_LIST_DONE, sel)) release_list(c, sel);  // (a job still running is using it)
+    if (g_list_stale) {
+        // Definitive Edition unlocks a quest of its own when its star's category has an unlocked one of the game's. The
+        // area load's short list has few of those, so its categories kept 66 quests out: empty ones lock nothing.
+        call1(c, FN_CATEGORIES, sel);
+        g_unlocks = 0;
+        g_list_stale = false;
+    }
     call1(c, FN_LIST_LOAD, sel);
     g_reloading = false;
-    while (!call1(c, FN_LIST_DONE, sel) && plat_now_ns() - t0 < 5000000000ull)
-        plat_sleep_until_ns(plat_now_ns() + 1000000);
-    // the categories (quest numbers per star...) are built anew too, as when a stage starts, for the new mode
-    call1(c, FN_CATEGORIES, sel);
-    // (a job still running after the wait has listed only part: the last stars' rows would stay missing, so the
-    // categories are built again when it finishes, see ui_update)
-    g_list_pending = !call1(c, FN_LIST_DONE, sel);
-    LOG("[vqhub] quest counter: %s quests, %u listed (loaded in %.0f ms)%s\n", g_village ? "Village" : "Hub",
-        LD32(sel + SEL_COUNT), (plat_now_ns() - t0) / 1e6, g_list_pending ? ", still loading" : "");
+    g_list_pending = true;
 }
 
 // The prompt for the switch: "(R) Village Quests" / "(R) Hub Quests" in the bottom right button guide while the
@@ -379,21 +424,33 @@ static void ui_update(Cpu *c) {
     uint32_t ui = c->r[0], a = area_addr();
     uint8_t st = LD8(ui + UI_STATE);
     bool on = config_live_village_in_hub();
-    if (a && hub_area(LD8(a)) && (st == UI_RANK_MENU || st == UI_STAR_MENU)) {
+    // (not under the Target panel: state 0 waits for it to close, and only the menu's own states close it)
+    if (a && hub_area(LD8(a)) && (st == UI_RANK_MENU || st == UI_STAR_MENU) && !LD8(ui + UI_TARGET)) {
         bool swap = on ? (pressed & ((1ull << BTN_L) | (1ull << BTN_R))) != 0 : g_village;  // (off: back to the Hub's quests)
-        if (swap) g_village = !g_village;
         uint32_t sel = LD32(G_SELECTOR);
-        if (swap || g_list_stale) {
-            reload_list(c);
-            ST8(ui + UI_STATE, 0);  // (lays the menu out again)
-        } else if (g_list_pending && sel && call1(c, FN_LIST_DONE, sel)) {
+        if (!g_list_pending && (swap || g_list_stale)) {
+            if (swap) g_village = !g_village;
+            reload_list(c, sel);
+        }
+        if (g_list_pending) {
+            g_prompt_ns = plat_now_ns();
+            if (!call1(c, FN_LIST_DONE, sel)) return;
             g_list_pending = false;
+            // the categories (quest numbers per star...) are built anew too, as when a stage starts, for the new mode
+            g_in_list_order = true;
             call1(c, FN_CATEGORIES, sel);
-            ST8(ui + UI_STATE, 0);
-            LOG("[vqhub] quest counter: the list finished loading, %u listed\n", LD32(sel + SEL_COUNT));
+            g_in_list_order = false;
+            ST8(ui + UI_STATE, 0);  // (lays the menu out again)
+            // state 0's own guide preset: a preset change skips the state's step, so the menu was gone for a frame
+            ST32(ui + UI_GUIDE, 2);
+            LOG("[vqhub] quest counter: %s quests, %u listed (loaded in %.0f ms)\n", g_village ? "Village" : "Hub",
+                LD32(sel + SEL_COUNT), (plat_now_ns() - g_list_ns) / 1e6);
         }
     }
+    if (st == 0) g_unlocks = 0;  // (the counter opens)
+    g_in_menu = true;
     as_village_menu(c, FN_UI_UPDATE);
+    g_in_menu = false;
     st = LD8(ui + UI_STATE);
     bool want = on && a && hub_area(LD8(a)) && (st == UI_RANK_MENU || st == UI_STAR_MENU);
     if (want) g_prompt_ns = plat_now_ns();
@@ -536,5 +593,6 @@ void villagehub_init(void) {
     fnhook_set(FN_CATEGORY_GET, hle_register("villagehub:category_get", category_get));
     fnhook_set(FN_UI_ROWS, hle_register("villagehub:ui_rows", ui_rows));
     fnhook_set(FN_UI_UPDATE, hle_register("villagehub:ui_update", ui_update));
+    fnhook_set(FN_UNLOCK_SCRIPT, hle_register("villagehub:unlock_script", unlock_script));
     fnhook_set(FN_UI_DRAW, hle_register("villagehub:ui_draw", ui_draw));
 }
