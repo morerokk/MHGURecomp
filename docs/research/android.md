@@ -237,6 +237,12 @@ by the TexBackend's address: reusing it handed out the old image's view = device
 pending, waited for while the panel reads one). Tested on one monitor with the windowed mode (resized tall, wide, a
 quick series of sizes, F11 both ways, Wallpaper, the kept place). MHGU_SECOND_DISPLAY_WINDOW is now this mode at a size.
 
+The map panel always shows the minimap's whole square, 986,97..1242,353 on the 1280x720 canvas (2026-12-26, issue #616).
+It used to fit the largest piece drawn: with the map taken that is this same square, but without one only the hunter's own
+zone (128x128, anywhere in it), so the panel zoomed in there and markers in other zones were off it. The game draws the map
+picture when the pouch holds a Map (item 0x6b3; 0x81baa0): poking one into a pouch slot shows it for a test. Checked with
+and without it on every stage of the Village quests, and the zone view (a tap). Not tested: a signal in multiplayer.
+
 ## Open questions
 
 - Minimum device: arm64; Android 10+, Vulkan 1.1 with shaderInt64; a Shield TV (3 GB RAM) runs it; other devices roughly Snapdragon 865 /
