@@ -3236,23 +3236,48 @@ typedef struct Pipe {
     uint64_t t_req;
     struct Pipe *next;  // (Prog.prewarm)
 } Pipe;
-#define PIPE_TAB 8192
-static struct { uint64_t key; Pipe *pipe; } pipe_tab[PIPE_TAB];
+// Every pipeline of this run by its state's hash (render thread only). Open addressing, twice as big whenever half of
+// it is used: each MSAA setting has pipelines of its own for most of the scene's draws (2300 at 4x alone after some
+// weeks of play) and cache/pipelines.bin brings all of them back at every start, so no fixed size is enough. It was
+// 8192 slots once: with those taken, every draw needing another pipeline was skipped, after a restart too (#617).
+typedef struct { uint64_t key; Pipe *pipe; } PipeEnt;
+static PipeEnt *pipe_tab;
+static uint32_t pipe_cap, pipe_n;  // (pipe_cap: a power of two)
+
+static PipeEnt *pipe_find(PipeEnt *tab, uint32_t cap, uint64_t key) {  // key's entry, or the empty one for it
+    uint32_t i = (uint32_t)(key ^ (key >> 29)) & (cap - 1);
+    while (tab[i].key && tab[i].key != key) i = (i + 1) & (cap - 1);
+    return &tab[i];
+}
+
+static bool pipe_tab_grow(void) {
+    uint32_t cap = pipe_cap ? pipe_cap * 2 : 16384;
+    PipeEnt *t = calloc(cap, sizeof *t);
+    if (!t) return false;
+    for (uint32_t i = 0; i < pipe_cap; i++)
+        if (pipe_tab[i].key) *pipe_find(t, cap, pipe_tab[i].key) = pipe_tab[i];
+    free(pipe_tab);
+    pipe_tab = t;
+    pipe_cap = cap;
+    return true;
+}
 
 static Pipe *pipe_slot(const PipeKey *k, bool *created) {
+    *created = false;
     uint64_t ph = hash_words(0xcbf29ce484222325ull, k, sizeof *k);
     if (!ph) ph = 1;
-    uint32_t pslot = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
-    for (int n = 0; pipe_tab[pslot].key && pipe_tab[pslot].key != ph; n++, pslot = (pslot + 1) & (PIPE_TAB - 1))
-        if (n == PIPE_TAB) return NULL;
-    *created = !pipe_tab[pslot].pipe;
-    if (*created) {
+    // (out of memory: the old table serves on while it has an empty entry left, which ends pipe_find's search)
+    if (pipe_n >= pipe_cap / 2 && !pipe_tab_grow() && pipe_n + 1 >= pipe_cap) return NULL;
+    PipeEnt *e = pipe_find(pipe_tab, pipe_cap, ph);
+    if (!e->key) {
         Pipe *pp = calloc(1, sizeof *pp);
+        if (!pp) return NULL;
         pp->k = *k;
-        pipe_tab[pslot].key = ph;
-        pipe_tab[pslot].pipe = pp;
+        *e = (PipeEnt){ph, pp};
+        pipe_n++;
+        *created = true;
     }
-    return pipe_tab[pslot].pipe;
+    return e->pipe;
 }
 
 // ---- pipeline cache (with the program cache): cache/pipelines.bin records each pipeline's state, its program by

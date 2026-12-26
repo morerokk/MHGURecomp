@@ -1588,6 +1588,14 @@ what is left is the town's first frames while the prewarm still runs); the next 
 MHGU_PIPELIST_EXPORT=<file> writes pipelines.bin's records plus the loaded list's at the first draw, then copy it
 over extras/pipelines.list (MHGU_PIPELIST=<file>: read another list; MHGU_NO_PIPELIST=1: none).
 
+Scenery and models missing for good, with any MSAA setting (#617, 2026-12-26): fixed. The table of pipelines (exec.c
+pipe_tab) had 8192 slots and a draw whose pipeline found none was skipped without a word in the log. Each MSAA setting has
+its own pipelines for most of the scene (2300 at 4x in one player's cache), pipelines.bin brings all of them back at every
+start, and the shipped list comes on top: the reporter's log has 7241 + 951, exactly 8192, before the first frame. Restarting
+didn't help, deleting cache/ did until it filled up again. The table now doubles when half full. Reproduced with a forged
+pipelines.bin of 7241 records without any at 2x, Arctic Ridge at 2x: 22000 draws skipped every 2 s and a black scene, after a
+restart too; now none, and live switches between 2x, 8x, 4x and Off are right.
+
 ## Updater (2026-10-28)
 
 `mhgurecomp-updater(.exe)` (updater/, built by `make` beside the game) is a separate program that is started instead
