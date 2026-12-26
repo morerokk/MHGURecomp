@@ -458,6 +458,7 @@ bool equal(const Config &a, const Config &b) {
     SAME(discord_hunter);
     SAME(language);
     SAME(menu_scale);
+    SAME(forge_scale);
     SAME(menu_confirm);
     SAME(confirm_exit);
     SAME(show_fps);
@@ -2336,6 +2337,7 @@ void reset_section() {
             m.on = m.name[0] != '_';
         std::sort(mods.draft.begin(), mods.draft.end(),
                   [](const ModEntry &a, const ModEntry &b) { return strcasecmp(a.name, b.name) < 0; });
+        c.forge_scale = f.forge_scale;
         break;
     case CHEATS_PAGE:
         for (int i = 0; i < (int)cheat_tab.draft.size(); ++i)
@@ -2591,6 +2593,7 @@ void mods_rows(std::vector<Row> &r) {
     header(r, "mods.forge.header", tr("Forge plugins"));
     action(r, "mods.forge", tr("Open the Forge menu"), []() { forge_requested = true; }, plugins);
     r.back().help = tr("The Forge plugins' own settings, over this menu. Cancel (the button that goes back in the game's menus) or Start + Back closes it and comes back here. On a keyboard the Forge menu key (Insert unless changed in Keybinds) opens and closes it.");
+    number(r, "mods.forge.scale", "Forge menu scale (%)", &s.draft.forge_scale, (int)lo("ForgeMenuScale"), (int)hi("ForgeMenuScale"), 10, ini("ForgeMenuScale"));
 }
 // The playback devices plugged in now, by the names [Audio] Device keeps (looked up once a second: the rows are
 // rebuilt every frame). Left out: a name the file couldn't hold or read back.
@@ -3876,6 +3879,7 @@ bool settings_panel_take_forge() {
 bool settings_panel_dirty() { return is_dirty.load(); }
 int settings_panel_theme() { return s.editing ? s.draft.menu_theme : config_editable().menu_theme; }
 int settings_panel_language() { return s.editing ? s.draft.language : config_editable().language; }
+int settings_panel_forge_scale() { return s.editing ? s.draft.forge_scale : config_editable().forge_scale; }
 bool settings_panel_confirming() { return is_confirming.load() || request_exit.load(); }
 bool settings_panel_key(int scancode) {
     if (!is_capturing.load())

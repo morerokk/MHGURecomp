@@ -91,6 +91,7 @@ typedef struct {
     int button_icons;         // 0: Xbox, 1: Switch, 2: PlayStation (visual guides only)
     int language;             // 0: English, 1: Spanish, 2: Simplified Chinese, 3: Korean (host menu only)
     int menu_scale;           // host UI text/layout scale, 50..200 percent
+    int forge_scale;          // [Application] ForgeMenuScale: Forge's window (runtime/overlay.cpp), 50..300 percent
     int menu_confirm;         // independent confirmation policy for the host settings menu
     int confirm_exit;         // ask before closing the application
     int fsr;                  // [Upscaler] FSR 3.1: 1 on (runtime/nvn/vulkan/fsr.c), 0 off

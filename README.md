@@ -448,7 +448,8 @@ To install a mod, put the mod folder in `mods\`. Remove the folder to uninstall 
   Insert, or the key set as **Forge menu** in Controls, Keybinds (`[Controls] ForgeMenuKey`; Numpad 0 with Num Lock
   off counts as Insert; Forge's own `config.ini`, if a mod includes Forge's files, can still set `[log] level`),
   or, with a controller alone, with **Open the Forge menu** at the bottom of the settings' Mods tab;
-  use the mouse, keyboard or controller in it. On a controller, the button that cancels in the game's menus (when
+  use the mouse, keyboard or controller in it. If it is too small to read, **Forge menu scale** in the same place makes it
+  larger (`[Application] ForgeMenuScale`, 50 to 300 percent). On a controller, the button that cancels in the game's menus (when
   nothing in the Forge window is left to cancel) or Start + Back closes it. While it is open the game gets no controller input. Window positions
   are kept in `forge_imgui.ini`.
 - For mod makers: besides Forge's API, the port gives mods the mouse: `forge_input_getMouse` (the pointer on the

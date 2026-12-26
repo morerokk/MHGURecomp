@@ -12,6 +12,7 @@ bool settings_panel_take_forge(void); // Game frame: the Mods tab's "Open the Fo
 bool settings_panel_dirty(void); // Atomic for the host close-event handler.
 int settings_panel_theme(void); // THEME_*: the one picked in the menu while it is open, else the saved one (game frame).
 int settings_panel_language(void); // The menu's language (settings_locale.h): picked while it is open, else saved (game frame).
+int settings_panel_forge_scale(void); // [Application] ForgeMenuScale, in percent: as set in the menu while it is open, else saved (game frame).
 bool settings_panel_key(int scancode); // Choosing a key (keybind, chat): takes the key pressed (host event thread).
 bool settings_panel_mouse(int button); // Choosing a keybind: takes the mouse button pressed away from the menu's rows.
 #ifdef __cplusplus

@@ -171,6 +171,7 @@
     .button_icons = 0,                                                                              \
     .menu_theme = THEME_HUNTER,                                                                     \
     .menu_scale = 100,                                                                              \
+    .forge_scale = 100,                                                                             \
     .updates = UPDATES_ASK,                                                                         \
     .save_location = "",                                                                            \
     .backups_on = 1,                                                                                \
@@ -777,6 +778,12 @@ static const char DEFAULT_INI[] =
     "; Default: 100\n"
     "MenuScale = 100\n"
     "\n"
+    "; Size of the Forge menu (the Forge plugins' settings), its text and the rest of it, in percent. What plugins draw\n"
+    "; over the game keeps its size\n"
+    "; Between 50 and 300\n"
+    "; Default: 100\n"
+    "ForgeMenuScale = 100\n"
+    "\n"
     "; What mhgurecomp-updater does when it is started: check GitHub for a newer release and ask before installing it,\n"
     "; install it without asking, or only start the game. Starting mhgurecomp itself never checks or updates.\n"
     "; Ask, Auto, Off\n"
@@ -1133,6 +1140,7 @@ const ConfigSetting g_settings[] = {
     {"Application", "ButtonIcons", SET_CHOICE, F(button_icons), 0, 0, 0, "Xbox,Switch,PlayStation", NULL, false, ERR_ICONS},
     {"Application", "Theme", SET_CHOICE, F(menu_theme), 0, 0, 0, "Gold,Blue,Hunter", NULL, false, ERR_MISC},
     {"Application", "MenuScale", SET_INT, F(menu_scale), 0, 50, 200, NULL, NULL, false, ERR_SCALE},
+    {"Application", "ForgeMenuScale", SET_INT, F(forge_scale), 0, 50, 300, NULL, NULL, false, ERR_SCALE},
     {"Application", "Updates", SET_CHOICE, F(updates), 0, 0, 0, "Ask,Auto|automatic,Off|never", NULL, false, ERR_UPDATES},
     {"Application", "SaveLocation", SET_TEXT, F(save_location), sizeof g_config.save_location, 0, 0, NULL, NULL, true, ERR_FOLDER},
     ON_OFF("Save Backups", "Backups", backups_on, false),

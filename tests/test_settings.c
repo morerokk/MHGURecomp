@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
     assert(config_save(&volume_only,error,sizeof error));
     assert(fabsf(config_live_fov()-1.6f)<0.001f && fabsf(config_live_fps()-144.5f)<0.001f);
     float camera_before=camera_fovy(0.5f,g_render_aspect);
-    c.menu_confirm = MENU_CONFIRM_SOUTH; c.menu_scale = 170; c.fps = 120; c.fov = 1.2f; c.volume = 25; c.confirm_exit = 0; c.language = 1; c.button_icons = 2;
+    c.menu_confirm = MENU_CONFIRM_SOUTH; c.menu_scale = 170; c.forge_scale = 250; c.fps = 120; c.fov = 1.2f; c.volume = 25; c.confirm_exit = 0; c.language = 1; c.button_icons = 2;
     c.fxaa=0; c.msaa=4; c.vsync=0; c.face_buttons=FACE_LABEL; c.background_input=0; c.mouse_sensitivity=2.5f; c.mouse_sensitivity_y=1.5f; c.mouse_invert_y=1; c.mouse_smoothing=0.5f; c.mouse_capture=MOUSE_CAPTURE_HUNT;
     assert(config_save(&c,error,sizeof error) && !config_restart_required(&c));
     assert(config_live_fps()==120 && fabsf(config_live_fov()-1.2f)<0.001f);
@@ -111,6 +111,8 @@ int main(int argc, char **argv) {
     Config bad=c;bad.menu_confirm=3;assert(!config_save(&bad,error,sizeof error));
     bad=c;bad.menu_scale=49;assert(!config_save(&bad,error,sizeof error));
     bad.menu_scale=201;assert(!config_save(&bad,error,sizeof error));
+    bad=c;bad.forge_scale=49;assert(!config_save(&bad,error,sizeof error));
+    bad.forge_scale=301;assert(!config_save(&bad,error,sizeof error));
     bad = c; bad.button_icons = 3;
     assert(!config_save(&bad, error, sizeof error));
     bad = c; bad.language = 4;  // (0-3: English, Spanish, Chinese, Korean)
@@ -139,7 +141,7 @@ int main(int argc, char **argv) {
     g_config = initial; config_load();
     Config loaded = config_editable();
     assert(loaded.language == 1 && config_language() == 1 && loaded.button_icons == 2);
-    assert(loaded.menu_scale == 170 && loaded.menu_confirm == MENU_CONFIRM_SOUTH);
+    assert(loaded.menu_scale == 170 && loaded.forge_scale == 250 && loaded.menu_confirm == MENU_CONFIRM_SOUTH);
     assert(config_live_menu_confirm() == MENU_CONFIRM_SOUTH);
     assert(loaded.fps == 120 && loaded.volume == 25 && loaded.hp.quests == 1);
     assert(loaded.hp.quest[0].quest == 102 && loaded.hp.quest[0].scale[3] == 4);

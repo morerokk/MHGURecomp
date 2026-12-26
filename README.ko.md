@@ -425,6 +425,7 @@ RoomPassword =       ; 선택 사항: 룸 비밀번호
   Insert 키 또는 조작 > 키 설정에서 **Forge 메뉴**로 지정한 키(`[Controls] ForgeMenuKey`. Num Lock이 꺼져 있으면 숫자 키패드 0도
   Insert로 쓰입니다. 모드에 포함된 Forge 자체 `config.ini`로는 여전히 `[log] level`을 설정할 수 있습니다)로 열거나,
   컨트롤러만 있을 때는 설정의 모드 탭 맨 아래에 있는 **Forge 메뉴 열기**로 엽니다.
+  너무 작아서 읽기 어렵다면 같은 곳의 **Forge 메뉴 크기**로 키울 수 있습니다(`[Application] ForgeMenuScale`, 50~300%).
   메뉴 안에서는 마우스, 키보드, 컨트롤러를 사용할 수 있습니다. 컨트롤러에서는 게임 메뉴에서 취소에 쓰는 버튼(Forge 창에서
   더 취소할 것이 없을 때) 또는 Start + Back으로 닫습니다. 열려 있는 동안 게임은 컨트롤러 입력을 받지 않습니다. 창 위치는
   `forge_imgui.ini`에 저장됩니다.

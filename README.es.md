@@ -490,6 +490,8 @@ juego al iniciarlo.
   Num desactivado cuenta como Insert; el `config.ini` propio de Forge, si un mod lo incluye, aún puede fijar
   `[log] level`) o, solo con mando, con
   **Abrir el menú de Forge** al final de la pestaña Mods de las opciones; usa el ratón, el teclado o el mando en él.
+  Si se ve demasiado pequeño, **Escala del menú de Forge**, en el mismo sitio, lo agranda (`[Application] ForgeMenuScale`,
+  del 50 al 300 por ciento).
   Con mando, el botón que cancela en los menús del juego (cuando no queda nada que cancelar en la ventana de Forge) o
   Start + Back lo cierra. Mientras está abierto, el juego no recibe la entrada del mando. Las posiciones de las ventanas se
   guardan en `forge_imgui.ini`.

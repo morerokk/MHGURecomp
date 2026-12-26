@@ -87,7 +87,8 @@ writing and checking the file, and the asterisks and number ranges here, all com
 there, a line in the default file text (`DEFAULT_INI`) and a row in this menu.
 
 Menu Options offers English/Spanish and interface scale 50–200% (`MenuScale` under
-`[Application]`). The root scales with font/DPI, is bounded by the viewport and
+`[Application]`). The Mods tab has the Forge menu's own, 50–300% (`ForgeMenuScale`), which shows as it is
+set when that menu is open beside this one. The root scales with font/DPI, is bounded by the viewport and
 keeps its top position when conditional fields appear. Tabs wrap to two rows
 when needed. Labels wrap; long values truncate without horizontal scrolling.
 Focus has both a filled background and a bright outline; the active tab has an

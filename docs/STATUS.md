@@ -2324,6 +2324,20 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   and the second moves the hunter; after a restart the first is "not the one chosen" and the second is matched again.
   Not tested: real controllers (serial / path keys), two game windows at once, unplugging the chosen one.
 
+## Forge menu scale: [Application] ForgeMenuScale (issue #607, 2026-12-26)
+
+- Report: the Forge menu is hard to read on a 4K screen, and Forge's config.ini had a font size. Not a scaling bug: the
+  overlay is 12 px at 720 lines and grows with the window (36 px at 2160), so it takes the same share of a 4K picture as
+  of a 1080p one. It was small everywhere, and only the settings menu had a scale (MenuScale). A mod's own
+  nativeNX/forge/config.ini [menu] font_size is still read, and still sizes every overlay text.
+- ForgeMenuScale, 50 to 300 percent (default 100), Forge menu scale in the settings' Mods tab, live as it is set. It scales
+  the Forge window alone: text, spacing, the plugins' settings in it, and the window's size (kept inside the screen).
+  overlay.cpp forge_scale_begin / _end swap the ImGui style around that window; what a plugin writes to the style meanwhile
+  stays. Not scaled: what plugins draw over the game (forge_onImGuiFreeRender, placed to the game's picture), and widths a
+  plugin gives in pixels.
+- Checked in hidden windows made 3840x2160 (SetWindowPos past the desktop's size): 100% is as before, 50 / 200 / 300 with
+  Damage Numbers' and Key Quest Markers' settings, and changed live from the Mods tab and back.
+
 ## Forge menu key: [Controls] ForgeMenuKey (issue #519, 2026-12-03)
 
 - Report: the Forge menu opened only on the Insert key's scancode; keyboards without an Insert key reach Insert as

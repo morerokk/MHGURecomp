@@ -526,6 +526,25 @@ int main() {
         assert(list.find("\nCcc\n") == std::string::npos && list.find("# off: Ccc\n") != std::string::npos);
         assert(list.find("\n_Ddd\n") == std::string::npos);
     }
+    // The Forge menu's size (the end of the tab): used as set while the menu is open, saved with Save
+    assert(settings_panel_forge_scale() == 100);
+    press(ImGuiKey_Home);
+    down_to("mods.forge.scale");
+    press(ImGuiKey_GamepadDpadRight);
+    assert(settings_panel_forge_scale() == 110 && config_editable().forge_scale == 100 && settings_panel_dirty());
+    press(ImGuiKey_End);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("save");
+    confirm();
+    assert(config_editable().forge_scale == 110 && !settings_panel_dirty());
+    press(ImGuiKey_Home);
+    down_to("mods.forge.scale");
+    press(ImGuiKey_GamepadDpadLeft);
+    press(ImGuiKey_End);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("save");
+    confirm();
+    assert(config_editable().forge_scale == 100 && !settings_panel_dirty());
     // Choosing which of two conflicting mods is used moves it below the other
     press(ImGuiKey_Home);
     down(4);  // (Aaa, Bbb, then the off ones _Ddd and Ccc)
