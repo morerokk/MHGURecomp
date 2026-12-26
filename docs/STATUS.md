@@ -581,6 +581,13 @@ the game open a cache for those (0x5d8028 / 0x5d806c, 1024 answers), the quest c
 the list job's thread asks scripts too: villagehub.c keeps the answers itself, from the counter's opening on. The longest
 frame is now 12 ms to the Village list and 27 ms to the Hub's (12 of it 0x723da4, asked for each quest).
 
+Definitive Edition's Village quests missing after an area load (2026-12-26): with the Village list still selected, the
+counter's first opening listed 481 quests instead of 547, until L / R was pressed twice. The mod unlocks a quest of its own
+when its star's category holds an unlocked one of the game's, and the categories were still those of the area load's short
+list, which has few of the game's (above: their unlock script isn't ready then). reload_list now empties them first
+(0x5ba8fc with the list released, 0.2 ms). The mod asks for them on the list job's thread, where category_get changed the
+area type for the whole game: it no longer does there.
+
 Maps (2026-11-05): a Village quest's supply box has one Map (0x6b3), a Hub quest's four. Started from the Hub or
 Pub (hpscale's test, `hpscale_village_from_hub`), it gets 3 more in the box's last empty slots. Supply data: the
 quest arc's quest\supp\supp_<n> (rSupplyList, DTI 0x1a8acf0): f32 1.0, u32 count, then entries of 40 slots

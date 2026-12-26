@@ -137,6 +137,7 @@ static bool locked_village_quest(Cpu *c, uint32_t q) {
     return !(call4(c, FN_QUEST_UNLOCKED, q, 0xff, 0, 0) & 0xff);
 }
 
+static _Thread_local bool g_in_filter;  // on the list job's thread: see category_get
 static uint32_t g_list_also;  // (debug) MHGU_VQ_LIST, see villagehub_init
 static void quest_filter(Cpu *c) {
     uint32_t q = c->r[1], type = c->r[2];
@@ -144,7 +145,9 @@ static void quest_filter(Cpu *c) {
     if (!village_active()) { fnhook_call_original(c, FN_QUEST_FILTER); return; }
     if (g_village && hub_area((uint8_t)type)) c->r[2] = AREA_VILLAGE;
     fnhook_call_original(c, FN_QUEST_FILTER);
+    g_in_filter = true;
     if ((c->r[0] & 1) && hub_area((uint8_t)type) && locked_village_quest(c, q)) c->r[0] = 0;
+    g_in_filter = false;
     if (g_trace) {
         static uint8_t seen[8][10][2];
         uint32_t ok = c->r[0] & 1, group = q / 10000 % 10;
@@ -167,7 +170,11 @@ static void category_build(Cpu *c) {
         LOG("[vqhub] categories built: %u quest(s) asked for that the list lacks, not loaded\n", g_skipped);
 }
 static void category_fill(Cpu *c) { as_village(c, FN_CATEGORY_FILL); }
-static void category_get(Cpu *c) { as_village(c, FN_CATEGORY_GET); }
+// (Definitive Edition asks from the list job's thread too: not changing the area type there, the game is running)
+static void category_get(Cpu *c) {
+    if (g_in_filter) fnhook_call_original(c, FN_CATEGORY_GET);
+    else as_village(c, FN_CATEGORY_GET);
+}
 static void ui_rows(Cpu *c) { as_village(c, FN_UI_ROWS); }
 
 // The counter UI sees a village only while it lays out and shows the rank and star menus (states 0-2). In the quest
@@ -355,8 +362,14 @@ static uint64_t g_list_ns;
 static void reload_list(Cpu *c, uint32_t sel) {
     g_list_ns = plat_now_ns();
     g_reloading = true;
-    g_list_stale = false;
     if (call1(c, FN_LIST_DONE, sel)) release_list(c, sel);  // (a job still running is using it)
+    if (g_list_stale) {
+        // Definitive Edition unlocks a quest of its own when its star's category has an unlocked one of the game's. The
+        // area load's short list has few of those, so its categories kept 66 quests out: empty ones lock nothing.
+        call1(c, FN_CATEGORIES, sel);
+        g_unlocks = 0;
+        g_list_stale = false;
+    }
     call1(c, FN_LIST_LOAD, sel);
     g_reloading = false;
     g_list_pending = true;
