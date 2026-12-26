@@ -560,6 +560,19 @@ as stale, and ui_update makes it again, as a switch does, the first time the cou
 once. The reload log prints the number listed. Tested (same save, Pub): Village list, departure on quest 702, abandon,
 back to the counter: 402 listed, star rows there, names in Chinese.
 
+Quests leaked at each switch (2026-12-26, #573): the list job (0x5b7cf8) frees the list's array, not the quests in it. The
+game releases those itself when an area is left (0x5b651c, the loop at 0x5b65bc) and runs the job once per area load, so
+every L / R switch left each listed quest loaded for good: 8 resources a quest (questData and its text in 7 languages). The
+resource manager's table of loaded files (manager +0x4034) has 3072 buckets of 5, and an insert that finds no room
+(0xdcb658) is dropped without a word: the file loads, but no lookup finds it, so a hunter has no body or can't move. It
+takes a long list: Definitive Edition has 1106 Hub and 547 Village quests. Seen: 15355 of 15360 in use as the armour lookups
+failed. reload_list now releases the old list first, as the game does. 5 switches, then quest 1080: 15201 in use and no
+hunter before, 3571 after, as without a switch.
+
+At the switch the menu was also gone for a frame: the counter's guide check (0x982e70) skips the state's step in the frame
+the guide's preset (+0x243c) changes, and state 0 has its own (2). ui_update now sets it along with the state. And with the
+Target panel open (+0x2438) state 0 never ran, so L / R there locked the counter up: they are ignored until it is closed.
+
 Maps (2026-11-05): a Village quest's supply box has one Map (0x6b3), a Hub quest's four. Started from the Hub or
 Pub (hpscale's test, `hpscale_village_from_hub`), it gets 3 more in the box's last empty slots. Supply data: the
 quest arc's quest\supp\supp_<n> (rSupplyList, DTI 0x1a8acf0): f32 1.0, u32 count, then entries of 40 slots
@@ -2714,9 +2727,10 @@ hair and face archive the game has holds its model, so an archive that's there w
 whole session: now the game's is kept and it's logged; the merge's temporary file has the process id in its name (two games
 sharing a cache/ each lost about half the merges, seen on Linux: 268 and 265 of 537; now 537 each) and the move is retried while
 something holds the file; (3) romfs reads that fail are tried 4 times and logged (they read as zeros without a word), and a
-descriptor is never closed under another thread's read. NOT found: what failed on the reporter's PC (Linux, full HD archives, so
-not (2)). Ruled out: late files (reads slowed to 1.5 s each: the loading screen waits), the engine heaps, the request pool, the
-resource table, and the loader's threads (~39,000 loads on Windows, ~11,000 on Linux, none bad). One of the issue's
+descriptor is never closed under another thread's read. What failed on the reporter's PC was none of these but the resource
+table, full after a few L / R switches at the quest counter: "Village quests in the Hub", 2026-12-26. Ruled out: late files
+(reads slowed to 1.5 s each: the loading screen waits), the engine heaps, the request pool, and the loader's threads (~39,000
+loads on Windows, ~11,000 on Linux, none bad). One of the issue's
 screenshots has the area's map missing together with the legs, so what fails isn't particular to armour. Not covered: data that
 is damaged but doesn't make the load fail. Text (.gmd) with a bad header is taken as it is, and a map archive with zeros in
 its middle (m01.arc at 0x20000) has the game write over a mutex and its loader thread wait on it for ever, with (1) off and
