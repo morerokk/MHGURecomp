@@ -5084,7 +5084,9 @@ static void draw(CmdRec *r, bool indexed) {
     }
     if (mf_tex) models_fxaa_note();
 #ifdef MHGU_DUAL_SCREEN
-    if (ui_bottom >= 0 && !k.stencil_test) {
+    // (a stencil test that always passes hides nothing: rendering at 960x540, FSR Performance at 1080p too, the game
+    // leaves one on for its whole HUD, which then stayed on the main screen)
+    if (ui_bottom >= 0 && (!k.stencil_test || st.ds[4] == 0x88)) {
         BottomDraw bd = {.group = ui_bottom, .pipe = pp->pipe, .layout = pr->layout, .sets = {sets[0], sets[1]},
                          .indexed = use_index, .ib = ib.buf, .io = ib.off, .it = itype_vk, .count = use_index ? icount : count,
                          .inst = inst, .first = first, .base_inst = base_inst, .base_vertex = base_vertex};
