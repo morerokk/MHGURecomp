@@ -573,6 +573,14 @@ At the switch the menu was also gone for a frame: the counter's guide check (0x9
 the guide's preset (+0x243c) changes, and state 0 has its own (2). ui_update now sets it along with the state. And with the
 Target panel open (+0x2438) state 0 never ran, so L / R there locked the counter up: they are ignored until it is closed.
 
+And the game stood still for a switch (0.18-0.21 s, Definitive Edition): the hook waited for the list job, which has its own
+thread. Now ui_update lets the game go on and leaves the menu alone until the job is done. Two things were left in the frame
+of the change: building the categories (0x5ba8fc) looks each listed quest up from the list's start (20 of 38 ms, now from
+the last one found), and the Hub's rank menu asks 240 quests' unlock scripts (0x5b2174, 0.2 ms each: 45 ms). Other menus of
+the game open a cache for those (0x5d8028 / 0x5d806c, 1024 answers), the quest counter doesn't; it isn't used here either, as
+the list job's thread asks scripts too: villagehub.c keeps the answers itself, from the counter's opening on. The longest
+frame is now 12 ms to the Village list and 27 ms to the Hub's (12 of it 0x723da4, asked for each quest).
+
 Maps (2026-11-05): a Village quest's supply box has one Map (0x6b3), a Hub quest's four. Started from the Hub or
 Pub (hpscale's test, `hpscale_village_from_hub`), it gets 3 more in the box's last empty slots. Supply data: the
 quest arc's quest\supp\supp_<n> (rSupplyList, DTI 0x1a8acf0): f32 1.0, u32 count, then entries of 40 slots
