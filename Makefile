@@ -196,12 +196,12 @@ endif
 
 # GAMELIB_ID: what the game code library is compiled against. A library with another id is refused at startup.
 GAMELIB_SRCS := tools/gen.py tools/lifter.py tools/neon.py tools/nso.py tools/gamelib_entry.c \
-                runtime/hle/hle_symbols.txt runtime/cpu.h runtime/vfp.h runtime/neon_rt.h runtime/gamelib.h
+                runtime/hle/hle_symbols.txt runtime/hle/restable.inc runtime/cpu.h runtime/vfp.h runtime/neon_rt.h runtime/gamelib.h
 GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | sha256sum | cut -c1-16)
 # GEN_ID: what decides the code in generated/. make gen records it there and make dist refuses a release without a match:
 # neither make nor the game notices stale game code, GAMELIB_ID hashes the sources above and not what they generated.
 # (Line endings ignored: Windows and WSL builds share one generated/.)
-GEN_SRCS := tools/gen.py tools/lifter.py tools/neon.py tools/nso.py runtime/hle/hle_symbols.txt
+GEN_SRCS := tools/gen.py tools/lifter.py tools/neon.py tools/nso.py runtime/hle/hle_symbols.txt runtime/hle/restable.inc
 GEN_ID    = $(shell cat $(GEN_SRCS) | tr -d '\r' | sha256sum | cut -c1-16)
 ifneq ($(filter dist,$(MAKECMDGOALS)),)
 ifneq ($(shell cat $(GEN)/gen.id 2>/dev/null),$(GEN_ID))

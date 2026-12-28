@@ -169,6 +169,15 @@ for _a, _kind, _axis, _jerk in EMJUMP:
 PATCHES[('main', 0x1308838)] = (0xED800A05, '{ extern void emjump_launch(Cpu *); emjump_launch(c); }')
 
 
+# Game words replaced by other ARM words before anything is lifted: {(module, address): (expected word, new word)}. From
+# runtime/hle/restable.inc, which the port also puts into memory (for the interpreter): a larger table of loaded files.
+WORDS = {}
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../runtime/hle/restable.inc')) as _f:
+    for _m in re.finditer(r'^R\((0x[0-9a-f]+), (0x[0-9A-F]+), (0x[0-9A-F]+)\)', _f.read(), re.M):
+        _a, _word, _new = (int(_x, 16) for _x in _m.groups())
+        WORDS[('main', _a)] = (_word, _new)
+
+
 class Module:
     def __init__(self, name, path, base):
         self.name = name
@@ -177,6 +186,13 @@ class Module:
         n = self.nso
         self.lo = base + n.text[0]
         self.hi = base + n.text[0] + n.text[1]
+        for (mod, a), (was, new) in WORDS.items():
+            if mod != name:
+                continue
+            found = struct.unpack_from('<I', n.image, a - base)[0]
+            if found != was:
+                sys.exit(f'{name} {a:x}: expects {was:08x}, found {found:08x} (another game version?)')
+            struct.pack_into('<I', n.image, a - base, new)
         self.words = struct.unpack(f'<{n.text[1] // 4}I', bytes(n.image[n.text[0]:n.text[0] + (n.text[1] & ~3)]))
         self.lifter = Lifter(n.image, base, self.lo, self.hi)
         self.cache = {}

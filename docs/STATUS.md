@@ -569,6 +569,21 @@ takes a long list: Definitive Edition has 1106 Hub and 547 Village quests. Seen:
 failed. reload_list now releases the old list first, as the game does. 5 switches, then quest 1080: 15201 in use and no
 hunter before, 3571 after, as without a switch.
 
+The table four times as large (2026-12-28, runtime/hle/restable.c): a log of 0.24.2 with 18 mods (Definitive Edition with 1106 Hub
+quests, HD packs, Skin Loader, Frontier weapons) had the same failure with the switch above off: every return to the Pub after the first quest,
+hunters and Palicos without a body. An insert tries 33 buckets, so it only fails when nearly all 15360 slots are taken; Definitive
+Edition's Hub list is 8848 files, a town 2400, and something in that set of mods keeps some 3000 to 4000 more from the first quest on. What
+does isn't known: Definitive Edition 6.0.0 alone, with or without HD packs, has 10359 before and after the same quest (11401).
+The table now has 12288 buckets of 5 (61440 files), at +0x2d000 behind the manager's own data (the manager 0x69000 bytes instead of
+0x2c458). All the code that uses it is in 0xdc6b44 - 0xdcbbf0; its 68 words are in restable.inc, read by gen.py (make gen) and
+put into memory at startup, for functions that a mod has run in the interpreter. The log lists the kinds of files loaded ("[load]")
+when there are more than the game has room for, and when an armour's model isn't found: that names what is kept.
+partmodel.c also reloaded a part for ever when something kept asking for it (244 times each in that log, 14 s a visit): once given
+up, it is left alone until it hasn't been looked up for 5 s. Tested (scratch-de2, Definitive Edition 6.0.0, 7600 files never let go of,
+quest 11401 and back): before, 15360 in use, a black Pub and broken hunters (with more kept, a crash as the quest loads); after,
+16791 in use, everything there, the same with eight of the functions interpreted. Without mods and without files kept: the same
+counts as before.
+
 At the switch the menu was also gone for a frame: the counter's guide check (0x982e70) skips the state's step in the frame
 the guide's preset (+0x243c) changes, and state 0 has its own (2). ui_update now sets it along with the state. And with the
 Target panel open (+0x2438) state 0 never ran, so L / R there locked the counter up: they are ignored until it is closed.

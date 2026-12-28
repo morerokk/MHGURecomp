@@ -30,6 +30,7 @@
 // Palicos go through the same code (0 the body, then eyes, tail, ears and helmet, of arc/otomo/mod): "hunter" is either.
 #include "../hle.h"
 #include "../romfs.h"
+#include "restable.h"
 
 #define FN_ARC_LOAD   0xd39f58u  // rArchive::load(this, stream): 1 loaded
 #define FN_FILE_OPEN  0xa2a440u  // file(this, path, mode)
@@ -57,6 +58,7 @@
 #define RETRIES 3
 #define GIVE_UP 20
 #define SEEN 64  // (parts loaded again at once)
+#define QUIET_NS 5000000000ull  // (a part given up is left alone until nobody has looked it up for this long)
 
 static const char *res_path(uint32_t res, char out[65]) {
     int n = 0;
@@ -119,6 +121,7 @@ static void stream_close(Cpu *c) {
     uint32_t stream = c->r[0], res = c->r[11];
     if (c->r[14] == LOADER_CLOSED) {
         uint32_t lr = c->r[14];
+        restable_watch();
         if (LD32(c->r[13] + LOADER_OK) != 1) {
             if (!(LD32(res + RES_FLAGS) & 0x40) && call(c, FN_IS_OPEN, stream, 0, 0) == 1 && LD32(res + RES_SIZE))
                 load_again(c, stream, res);
@@ -156,6 +159,7 @@ static void part_model(Cpu *c) {
     int k = 0;
     while (k < SEEN && !(seen[k].pl == pl && seen[k].no == no)) k++;
     if (k < SEEN && seen[k].number != number) seen[k].pl = 0, k = SEEN;  // (other equipment since)
+    if (k < SEEN && seen[k].tries > RETRIES && plat_now_ns() - seen[k].at > QUIET_NS) seen[k].pl = 0, k = SEEN;
     if (number == 0xffffffffu) return;
     char name[65] = "-", file[65];
     if (LD32(part + PART_MODEL)) {
@@ -172,8 +176,11 @@ static void part_model(Cpu *c) {
         for (k = 0; k < SEEN && seen[k].pl && now - seen[k].at < 60000000000ull; k++) {}
         if (k < SEEN) seen[k].pl = pl, seen[k].no = no, seen[k].number = number, seen[k].tries = 0;
     }
-    bool again = k < SEEN && seen[k].tries++ < RETRIES;
     if (k < SEEN) seen[k].at = now;
+    // (Given up: something asks for the part again and again, up to 60 times in a log with many mods. Three more loads
+    // for each of those kept the loader busy for 14 s, with the quest list waiting behind them.)
+    if (k < SEEN && seen[k].tries > RETRIES) return;
+    bool again = k < SEEN && seen[k].tries++ < RETRIES;
     LOG("[load] hunter %08x: no model for part %u%s, armour %d: archive %s flags %x, %s\n", pl, no,
         no == 0 ? " (chest)" : "", (int)number, arc ? res_path(arc, name) : "never asked for",
         arc ? LD32(arc + RES_FLAGS) : 0, again ? "loading it again" : "given up");
@@ -183,10 +190,9 @@ static void part_model(Cpu *c) {
             if (r) LOG("[load]   %u: %s flags %x\n", i, res_path(r, file), LD32(r + RES_FLAGS));
             else LOG("[load]   %u: not made\n", i);
         }
-    if (!again) {  // (the part isn't looked up any more until something is equipped or a quest starts: then from 0)
-        if (k < SEEN) seen[k].pl = 0;
-        return;
-    }
+    static uint64_t told;
+    if (!told || now - told > 60000000000ull) told = now, restable_report("a model wasn't found");
+    if (!again) return;
     ST32(part + PART_STATE, 1);  // (as before it was asked for: FN_PART_SET refuses a part on its way)
     c->r[0] = pl, c->r[1] = no, c->r[2] = number;
     guest_call(c, FN_PART_SET);
