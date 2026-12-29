@@ -67,10 +67,10 @@ void loader_load(const char *exefs_dir);
 bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift);
 uint32_t loader_find_symbol(const char *name);
 // An NRO (a module loaded at run time: Forge plugins) at base, relocated against the loaded modules. NULL if invalid.
-Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base);
+Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base, int first);
 void loader_discard_nro(Module *m);
 void loader_restore_imports(const Module *plugin);
-const char *loader_module_export_suffix(const Module *m, const char *suffix);
+const char *loader_module_export_suffix(const Module *m, const char *suffix, uint32_t *index);
 bool loader_module_imports_from(const Module *consumer, const Module *provider);
 uint32_t loader_module_symbol(const Module *m, const char *name);  // a symbol this module defines, or 0
 // Thread-local data of plugins (-mtp=soft, -ftls-model=initial-exec: R_ARM_TLS_TPOFF32): a thread's block is the 8-byte

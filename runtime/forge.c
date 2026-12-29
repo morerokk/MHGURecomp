@@ -766,7 +766,10 @@ HLE_FUNC("forge_hook_create", f_hook_create) {
     uint32_t out = ARG(0), target = ARG(1), detour = ARG(2), orig = ARG(3), tramp;
     if (!hook_args("forge_hook_create", out, orig)) return;
     ST32(out, target), ST32(out + 4, detour);
-    if (!hook_install(target, detour, orig != 0, &tramp)) return;
+    // A branch within game code belongs to its installer, not the destination.
+    const Module *owner = plugin_code(detour);
+    if (!owner) owner = plugin_code(c->r[14]);
+    if (!hook_install_owned(target, detour, orig != 0, &tramp, owner)) return;
     ST32(out + 8, tramp);
     if (orig) ST32(orig, tramp);
 }
@@ -816,7 +819,7 @@ typedef struct { uint32_t addr, size; bool used; } PBuf;
 static PBuf *pbufs;
 static uint32_t npbufs, cap_pbufs;
 // Keep the target and state here: the plugin may move the Patch after creation (journal_lock).
-typedef struct { uint32_t patch, bytes, original, addr, size; const Module *owner; bool enabled; } PatchNote;
+typedef struct { uint32_t bytes, original, addr, size; const Module *owner; bool enabled; } PatchNote;
 static PatchNote *patch_notes;
 static uint32_t npatch_notes, cap_patch_notes;
 
@@ -828,7 +831,7 @@ static void patch_note(uint32_t patch, uint32_t bytes, uint32_t original, const 
         PatchNote *grown = realloc(patch_notes, cap * sizeof *patch_notes);
         if (grown) patch_notes = grown, cap_patch_notes = cap;
     }
-    if (npatch_notes < cap_patch_notes) patch_notes[npatch_notes++] = (PatchNote){patch, bytes, original, LD32(patch), LD32(patch + 4), owner, false};
+    if (npatch_notes < cap_patch_notes) patch_notes[npatch_notes++] = (PatchNote){bytes, original, LD32(patch), LD32(patch + 4), owner, false};
     else journal_missed(owner);
     pthread_mutex_unlock(&journal_lock);
 }
@@ -936,6 +939,7 @@ HLE_FUNC("forge_patch_destroy", f_patch_destroy) {
 // ------------------------------------------------------------------ memory
 HLE_FUNC("forge_mem_getMainTextAddr", f_text) { RET(g_modules[0].base + g_modules[0].text_off); }
 HLE_FUNC("forge_mem_getMainRodataAddr", f_rodata) { RET(g_modules[0].base + g_modules[0].ro_off); }
+HLE_FUNC("forge_mem_getMainRoDataAddr", f_rodata_alias) { f_rodata(c); }
 HLE_FUNC("forge_mem_getMainDataAddr", f_data) { RET(g_modules[0].base + g_modules[0].data_off); }
 HLE_FUNC("forge_mem_getMainBssAddr", f_bss) {
     Module *m = &g_modules[0];
@@ -1891,11 +1895,6 @@ static void reload_close_handles(Cpu *c, const Module *m) {
         reload_sockets[i].owner = NULL;
     }
 }
-// Registries can discover callbacks by name without an import and retain them across reloads.
-static const char *registration(const Module *m) {
-    return loader_module_export_suffix(m, "_on_register");
-}
-
 // Some registries look up their clients by an export name stored in read-only data.
 static bool references_name(const Module *m, const char *name) {
     const char *p = G2H(m->base + m->ro_off);
@@ -1910,14 +1909,29 @@ static bool references_name(const Module *m, const char *name) {
     return false;
 }
 
+// A client may export several registration callbacks. Match the one used
+// by a loaded provider, regardless of symbol order.
+static const char *registration(const Module *m) {
+    const char *name, *first = NULL;
+    uint32_t index = 1;
+    while ((name = loader_module_export_suffix(m, "_on_register", &index))) {
+        if (!first) first = name;
+        for (int i = 0; i < nplugins; i++)
+            if (plugins[i].active && plugins[i].m != m && !loader_module_symbol(plugins[i].m, name) &&
+                references_name(plugins[i].m, name))
+                return name;
+    }
+    return first;
+}
+
 typedef struct {
     Plugin next;
     uint32_t need;
     uint64_t retained;
-    bool reuse;
+    bool reuse, pin;
 } Replacement;
 
-static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) {
+static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base, int first) {
     size_t len;
     uint8_t *data;
     uint64_t hash;
@@ -1925,27 +1939,20 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) 
     pthread_mutex_lock(&alloc_lock);
     uint64_t live_bytes = alloc_live[p->m - g_modules];
     pthread_mutex_unlock(&alloc_lock);
-    r->retained = live_bytes;
-    if (!group && !p->on_unload && live_bytes)
-        return restart_reason(p, "live allocations without an unload callback");
-    if (!group && registration(p->m))
+    // Keep an old image backed while its outstanding allocations can refer to it.
+    r->pin = group || (live_bytes && !p->on_unload);
+    r->retained = r->pin ? live_bytes : 0;
+    if (!group && !p->on_unload && registration(p->m))
         return restart_reason(p, "persistent library callback registration");
     if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
         return restart_reason(p, "NVN rendering resources");
     if (__atomic_load_n(&untracked[p->m - g_modules], __ATOMIC_ACQUIRE))
         return restart_reason(p, "more hooks, patches or sockets than a reload keeps track of");
-    // Foreign entry hooks or imported symbols can still point at the old image.
+    // Hooks into a plugin image cannot be carried across layout changes.
     for (unsigned i = 0; i < reload_hook_count; i++) {
         if (reload_hooks[i].owner != p->m && reload_hooks[i].detour &&
             module_contains(p->m, reload_hooks[i].target))
             return restart_reason(p, "another mod hooks this module");
-    }
-    for (int i = 0; i < nplugins; i++) {
-        if (!plugins[i].active || &plugins[i] == p) continue;
-        if (loader_module_imports_from(plugins[i].m, p->m))
-            return restart_reason(p, "another mod imports symbols from this module");
-        if (loader_module_imports_from(p->m, plugins[i].m))
-            return restart_reason(p, "another plugin may retain this module's callbacks");
     }
     PatchNote *notes;
     uint32_t nnotes;
@@ -1953,12 +1960,8 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) 
     const char *no = NULL;
     for (uint32_t i = 0; i < nnotes && !no; i++) {
         const PatchNote *t = &notes[i];
-        uint32_t patch = t->patch;
-        if (!group && (!kernel_mapped(patch, PATCH_SIZE) || LD32(patch + 8) != t->bytes || LD32(patch + 12) != t->original))
-            no = "it no longer has the record of a patch it made";
-        else if (!group && LD8(patch + 16) && memcmp(G2H(LD32(patch)), G2H(t->bytes), LD32(patch + 4)))
-            no = "another mod changed a patched site";
-        else if (group && t->enabled && (!kernel_mapped(t->addr, t->size) || memcmp(G2H(t->addr), G2H(t->bytes), t->size)))
+        // Forge returns patches by value. The creation address may now be unrelated stack data.
+        if (t->enabled && (!kernel_mapped(t->addr, t->size) || memcmp(G2H(t->addr), G2H(t->bytes), t->size)))
             no = "another mod changed a patched site";
     }
     free(notes);
@@ -1969,14 +1972,14 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) 
     uint32_t bss = 0;
     if (len >= 0x3c) memcpy(&bss, data + 0x38, 4);
     uint64_t need = ((uint64_t)len + bss + 0xffff) & ~0xffffull;
-    bool reuse = !group && p->retired && need <= p->retired_capacity;
+    bool reuse = !r->pin && p->retired && need <= p->retired_capacity;
     if (reuse) base = p->retired->base;
     if (len < 0x80 || need > PLUGIN2_END - RELOAD_BASE) { free(data); return 1; }
     if ((!reuse && (uint64_t)base + need > PLUGIN2_END) || g_nmodules == MAX_MODULES) {
         free(data);
         return restart_reason(p, "reload storage exhausted");
     }
-    Module *candidate = loader_load_nro(p->name, data, len, base);
+    Module *candidate = loader_load_nro(p->name, data, len, base, first);
     free(data);
     if (!candidate) return 1;
     Plugin next = *p;
@@ -1985,13 +1988,13 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) 
         loader_discard_nro(candidate);
         return restart_reason(p, "replacement uses TLS or NVN resources");
     }
-    if (!group && registration(candidate)) {
+    if (!group && !next.on_unload && registration(candidate)) {
         loader_discard_nro(candidate);
         return restart_reason(p, "replacement requires library registration");
     }
-    if (group && (p->on_unload || next.on_unload || p->retired)) {
+    if (r->pin && (p->retired || !!p->on_unload != !!next.on_unload)) {
         loader_discard_nro(candidate);
-        return restart_reason(p, "registry member has a separate unload lifecycle");
+        return restart_reason(p, "cannot retain a plugin with a separate unload lifecycle");
     }
     next.m = candidate;
     next.source_hash = hash;
@@ -2001,7 +2004,7 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) 
     return 0;
 }
 
-static void detach_plugin(Cpu *c, Plugin *p, bool group) {
+static void detach_plugin(Cpu *c, Plugin *p) {
     PatchNote *notes;
     uint32_t nnotes;
     loader_restore_imports(p->m);
@@ -2010,10 +2013,7 @@ static void detach_plugin(Cpu *c, Plugin *p, bool group) {
     if (patch_notes_of(p->m, &notes, &nnotes))  // (again: forge_onUnload may have destroyed some)
         while (nnotes) {  // (the last made first: two on the same bytes)
             const PatchNote *t = &notes[--nnotes];
-            if (!group && kernel_mapped(t->patch, PATCH_SIZE) && LD32(t->patch + 8) == t->bytes) {
-                patch_apply(t->patch, false);
-                memset(G2H(t->patch), 0, PATCH_SIZE);
-            } else if (group && t->enabled) {
+            if (t->enabled) {
                 memcpy(G2H(t->addr), G2H(t->original), t->size);
                 if (in_code(t->addr) || in_code(t->addr + t->size - 1)) code_changed(t->addr, t->size, 0);
             }
@@ -2023,7 +2023,7 @@ static void detach_plugin(Cpu *c, Plugin *p, bool group) {
     free(notes);
 }
 
-static void install_plugin(Plugin *p, Replacement *r, bool group) {
+static void install_plugin(Plugin *p, Replacement *r) {
     Module *candidate = r->next.m;
     Module *old = p->m;
     old->nsyms = 0;  // retired images must not supply imports, including while their slots are reused
@@ -2032,8 +2032,8 @@ static void install_plugin(Plugin *p, Replacement *r, bool group) {
     uint32_t new_capacity = r->reuse ? p->retired_capacity : r->need;
     if (!r->reuse) next_reload += r->need;
     *p = r->next;
-    // Keep retired registry pointers backed, but exclude the old NRO from new discovery scans.
-    if (group) ST32(old->base + 0x10, 0);
+    // Keep retained pointers backed, but hide old images from registry scans.
+    if (r->pin) ST32(old->base + 0x10, 0);
     else { p->retired = old; p->retired_capacity = old_capacity; }
     p->m = candidate; p->capacity = new_capacity;
     p->imgui_pending = true;
@@ -2073,13 +2073,21 @@ static int reload_group(Plugin *p, Plugin **members, const char **registry, int 
     selected[p - plugins] = true;
     for (unsigned i = 0; i < reload_hook_count; i++)
         owners[i] = reload_hooks[i].detour ? hook_owner(i) : -1;
+    const char *names[MAX_PLUGINS] = {0};
+    for (int i = 0; i < nplugins; i++)
+        if (plugins[i].active) names[i] = registration(plugins[i].m);
     for (int head = 0; head < tail; head++) {
         int i = queue[head];
-        const char *name = registration(plugins[i].m);
+        const char *name = names[i];
         int providers = 0;
         for (int j = 0; j < nplugins; j++) {
             if (!plugins[j].active || j == i) continue;
-            const char *other = registration(plugins[j].m);
+            if (!selected[j] && (loader_module_imports_from(plugins[i].m, plugins[j].m) ||
+                                 loader_module_imports_from(plugins[j].m, plugins[i].m))) {
+                queue[tail++] = j;
+                selected[j] = true;
+            }
+            const char *other = names[j];
             if (!!name == !!other) continue;
             const char *key = name ? name : other;
             if (!references_name(plugins[name ? j : i].m, key)) continue;
@@ -2154,24 +2162,21 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     if (hooks < 0) return -1;
     Replacement *plans = calloc(count, sizeof *plans);
     if (!plans) return 1;
+    int first = g_nmodules;
     uint32_t base = next_reload;
     static uint64_t retained;
     uint64_t total = retained;
     int result = 0;
     for (int i = 0; i < count; i++) {
         const char *name = registry[members[i] - plugins];
-        result = prepare_plugin(members[i], &plans[i], name != NULL, base);
-        if (!result && (name || count > 1)) {
+        result = prepare_plugin(members[i], &plans[i], name != NULL, base, first);
+        if (!result && plans[i].pin) {
             Module *m = plans[i].next.m;
-            const char *entry = registration(m);
-            if (name) total += plans[i].retained;
+            total += plans[i].retained;
             if (total > ALLOC_WARN_SIZE)
-                result = restart_reason(p, "retained registry memory limit");
-            else if (name && (registration(members[i]->m) ? (!entry || strcmp(entry, name)) : (entry || !references_name(m, name))))
+                result = restart_reason(p, "retained plugin memory limit");
+            else if (name && (loader_module_symbol(members[i]->m, name) ? !loader_module_symbol(m, name) : !references_name(m, name)))
                 result = restart_reason(p, "registration interface changed");
-            for (int j = 0; !result && j < nplugins; j++)
-                if (plugins[j].active && loader_module_imports_from(m, plugins[j].m))
-                    result = restart_reason(p, "replacement imports another plugin");
             if (result) loader_discard_nro(m);
         }
         if (result) {
@@ -2184,6 +2189,7 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     for (int i = count - 1; i >= 0; i--) {
         Plugin *q = members[i];
         if (q->on_unload && gcall(c, q->on_unload, 0, 0, 0, 0)) {
+            LOG("[forge] %s declined unload; keeping the current group\n", q->name);
             while (count) loader_discard_nro(plans[--count].next.m);
             free(plans);
             return 1;
@@ -2191,7 +2197,7 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     }
     retained = total;
     for (int i = count - 1; i >= 0; i--)
-        detach_plugin(c, members[i], registry[members[i] - plugins] != NULL);
+        detach_plugin(c, members[i]);
     unsigned restored[MAX_PLUGINS] = {0};
     while (hooks) {
         unsigned i = owned[--hooks];
@@ -2214,7 +2220,7 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
             plans[i].next.m = dst;
         }
         done[q - plugins] = true;
-        install_plugin(q, &plans[i], registry[q - plugins] != NULL);
+        install_plugin(q, &plans[i]);
     }
     g_nmodules = end;
     for (int i = 0; i < count; i++) plugin_initializers(c, members[i]->m);
@@ -2538,7 +2544,7 @@ void forge_init(void) {
         bool room = data && (uint64_t)at + len + bss + 0x10000 <= PLUGIN_END;
         bool high = false;  // (the first region is full: the second one, as far from everything as the guest space allows)
         if (data && !room && (uint64_t)at2 + len + bss + 0x10000 <= RELOAD_BASE) room = high = true;
-        Module *m = room ? loader_load_nro(name, data, len, high ? at2 : at) : NULL;
+        Module *m = room ? loader_load_nro(name, data, len, high ? at2 : at, 0) : NULL;
         uint64_t hash = data ? source_hash(data, len) : 0;
         free(data);
         if (!m) {
