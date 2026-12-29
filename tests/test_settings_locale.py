@@ -138,6 +138,12 @@ class SettingsLocaleTest(unittest.TestCase):
         self.assertTrue(notices)
         self.assertFalse(set(notices) - set(keys), f"Untranslated notices: {sorted(set(notices) - set(keys))}")
 
+        # why Reload mods is refused (runtime/forge.c forge_reload_blocked, shown by the settings menu)
+        forge = (ROOT / "runtime/forge.c").read_text(encoding="utf-8")
+        refusals = literals(re.search(r'const char \*forge_reload_blocked\(void\) \{.*?\n\}', forge, re.S).group(0))
+        self.assertEqual(len(refusals), 2)
+        self.assertFalse(set(refusals) - set(keys), f"Untranslated refusals: {sorted(set(refusals) - set(keys))}")
+
         errors = (ROOT / "runtime/config_store.c").read_text(encoding="utf-8")
         messages = [literals(value)[-1] for value in re.findall(
             r'fail\([^;]*?' + LITERAL + r'\)', errors)]

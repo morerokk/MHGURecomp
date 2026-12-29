@@ -2421,6 +2421,24 @@ refuses RWX memory keeps the interpreter (jit_tls, logged).
   and the second moves the hunter; after a restart the first is "not the one chosen" and the second is matched again.
   Not tested: real controllers (serial / path keys), two game windows at once, unplugging the chosen one.
 
+## Reload mods (PR 623, 2026-12-29)
+
+For mod makers: the Mods tab's "Reload mods" reads the running mods again without a restart (forge.c reload_plugins, on the
+game's thread after an update; mod_reload.c, mods.c mods_reload_patches, romfs.c romfs_reload). Refused in any network
+and with Hunter Search (ldn_offline, as Pause/Suspend) and while the game saves; asked again right before it runs.
+- Files: after the first reload the game's nn::fs opens of app:/ read the host files of a new tree. What is loaded stays
+  until its screen or area loads again. Only the mods the game started with; a mod turned on waits for a restart.
+- Code patches: put back and applied again, at the sites patched at the start only. Data patches need a restart.
+- Forge plugins: one whose file changed gets its hooks, patches, sockets and files undone and the new file loaded and
+  started. forge_onUnload (the port's own, optional; not 0: refused) runs first; without it a plugin holding memory needs
+  a restart. log.txt says "restart needed" and why.
+- The lists of what a plugin made (reload_hooks, patch_notes, reload_sockets) never refuse the plugin anything: with one
+  full, that plugin needs a restart to change. As merged, the 257th forge_patch_create of a normal game did nothing.
+- The open menu's Cheats tab follows the cheats folder read again (cheats_version), by file and name.
+
+Checked in game: a plugin swapped four times with 300 to 400 patches and a hook, files added / changed / deleted, refused in a
+hub and with Hunter Search. Not checked: during a quest, changed exefs patches, Linux, Android.
+
 ## Forge menu scale: [Application] ForgeMenuScale (issue #607, 2026-12-26)
 
 - Report: the Forge menu is hard to read on a 4K screen, and Forge's config.ini had a font size. Not a scaling bug: the

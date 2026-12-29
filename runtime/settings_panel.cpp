@@ -219,13 +219,35 @@ bool mods_dirty() { return !same_mods(mods.draft, mods.saved); }
 // The Cheats tab: each cheat on or off (cheats.h), applied while the game runs when the settings are saved
 struct Cheats {
     std::vector<char> draft, saved;
+    std::vector<std::string> ids;  // file and name: what an index means after the list was read again
+    unsigned version = 0;
 } cheat_tab;
 bool cheats_dirty() { return cheat_tab.draft != cheat_tab.saved; }
+std::string cheat_id(int i) { return std::string(cheats_file(i)) + '\t' + cheats_name(i); }
 void load_cheats() {
     cheat_tab.draft.assign(cheats_count(), 0);
     for (int i = 0; i < cheats_count(); ++i)
         cheat_tab.draft[i] = cheats_on(i);
     cheat_tab.saved = cheat_tab.draft;
+    cheat_tab.ids.clear();
+    for (int i = 0; i < cheats_count(); ++i)
+        cheat_tab.ids.push_back(cheat_id(i));
+    cheat_tab.version = cheats_version();
+}
+// The list was read again with the menu open (Reload mods): the tab follows, with its unsaved changes
+void follow_cheats() {
+    if (cheat_tab.version == cheats_version())
+        return;
+    Cheats old = cheat_tab;
+    load_cheats();
+    for (size_t i = 0; i < cheat_tab.ids.size(); ++i)
+        for (size_t j = 0; j < old.ids.size(); ++j)
+            if (old.ids[j] == cheat_tab.ids[i]) {
+                if (old.draft[j] != old.saved[j])
+                    cheat_tab.draft[i] = old.draft[j];
+                old.ids[j].clear();  // (two of one name: in order, as cheats_rescan pairs them)
+                break;
+            }
 }
 bool mods_restart() { return !same_mods(mods.saved, mods.boot); }
 void load_mods() {
@@ -2468,6 +2490,7 @@ void add_cheat() {
                  for (int i = before; i < cheats_count(); ++i) {  // (on, and running from the next frame)
                      cheat_tab.draft.push_back(1);
                      cheat_tab.saved.push_back(1);
+                     cheat_tab.ids.push_back(cheat_id(i));
                  }
                  return true;
              });
@@ -2596,16 +2619,17 @@ void mods_rows(std::vector<Row> &r) {
         int reload = reload_api.status(&reloaded, &failed, &restart_only);
         const char *blocked = reload_api.blocked();
         action(r, "mods.reload", tr("Reload mods"), []() {
-            if (!reload_api.request())
-                s.error = tr(reload_api.blocked() ? reload_api.blocked() : "Could not request a mod reload.");
-            else
-                s.error.clear();
+            s.error.clear();
+            if (reload_api.request())
+                return;
+            const char *why = reload_api.blocked();
+            s.error = tr(why ? why : "Could not start the reload. Try again.");
         }, !blocked && reload != FORGE_RELOAD_PENDING);
-        r.back().help = blocked ? tr(blocked) : tr("Reload files, code patches and supported Forge plugins for testing. Newly opened files use the refreshed assets; resident UI may still need a restart. Existing enabled mods only. Retained callbacks, live allocations without cleanup, TLS, NVN and native modules need a restart. Resume the game if queued.");
+        r.back().help = blocked ? tr(blocked) : tr("For mod makers: reads the running mods' files, code patches and Forge plugins again without a restart. A changed file shows once its screen or area loads again. Some patches and plugins still need a restart (log.txt says which and why). If the game is paused, resume it.");
         if (reload == FORGE_RELOAD_PENDING)
             action(r, "mods.reload.status", tr("Reloading mods..."), []() {}, false);
         else if (reload == FORGE_RELOAD_COMPLETE)
-            action(r, "mods.reload.status", fmt("%d reloaded, %d failed, %d require restart.", reloaded, failed, restart_only),
+            action(r, "mods.reload.status", fmt("%d reloaded, %d failed, %d need a restart", reloaded, failed, restart_only),
                    []() {}, false);
     }
     // Forge's menu (its plugins' settings) opens with a key ([Controls] ForgeMenuKey): with a controller alone (an
@@ -4008,6 +4032,7 @@ void settings_panel(bool *open) {
         cheats_rescan();  // (files added, edited or removed since the last time count from now)
         load_cheats();
     }
+    follow_cheats();
     if (request_exit.exchange(false) && s.view != View::Exit)
         push(View::Exit, "dialog.cancel");
     Config before = s.draft;

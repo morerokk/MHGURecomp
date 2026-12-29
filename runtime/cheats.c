@@ -739,7 +739,10 @@ static bool same_codes(const Cheat *a, const Cheat *b) {
 // dropped; a new one is on unless _off.txt says otherwise. The one time the list does not only grow: cheats_frame
 // skips the frames this takes (cheats_mu), and the settings' other calls are on this same thread.
 static pthread_mutex_t cheats_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned version;
+unsigned cheats_version(void) { return version; }
 void cheats_rescan(void) {
+    version++;
     pthread_mutex_lock(&cheats_mu);
     int nold = ncheats, added = 0, changed = 0, gone = 0;
     Cheat **old = malloc(sizeof *old * (nold + 1));

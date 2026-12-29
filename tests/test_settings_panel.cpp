@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 static int requested;
 extern "C" const char *g_game_dir = "obj/settings-test/game";  // (modorder.c compares archives with the game's)
 extern "C" volatile uint64_t g_present_count = 0;  // (runtime/ui.c's frame counter: config.c's model previews read it)
@@ -80,17 +81,20 @@ extern "C" void ldn_friend_request_answer(const char *, bool) {}
 extern "C" int ldn_hub_hunters(LdnHunter *, int) { return 0; }
 extern "C" bool forge_plugins_have(int) { return false; }  // (no Forge plugins started)
 extern "C" int forge_plugin_titles(const char **, int) { return 0; }
-// (cheats.c: two cheats, a master code and one that can be turned off)
-static bool cheat_on[2] = {true, true};
-extern "C" int cheats_count(void) { return 2; }
-extern "C" void cheats_rescan(void) {}
-extern "C" const char *cheats_name(int i) { return i ? "Test cheat" : "Master"; }
+// (cheats.c: a master code and two that can be turned off, until the test reads the list again)
+struct TestCheat { std::string name; bool on; };
+static std::vector<TestCheat> cheat_list = {{"Master", true}, {"First", true}, {"Second", true}};
+static unsigned cheat_version;
+extern "C" int cheats_count(void) { return (int)cheat_list.size(); }
+extern "C" void cheats_rescan(void) { cheat_version++; }
+extern "C" unsigned cheats_version(void) { return cheat_version; }
+extern "C" const char *cheats_name(int i) { return cheat_list[i].name.c_str(); }
 extern "C" const char *cheats_file(int i) { (void)i; return "test.txt"; }
-extern "C" bool cheats_master(int i) { return i == 0; }
-extern "C" bool cheats_on(int i) { return cheat_on[i]; }
+extern "C" bool cheats_master(int i) { return cheat_list[i].name == "Master"; }
+extern "C" bool cheats_on(int i) { return cheat_list[i].on; }
 extern "C" bool cheats_set(const bool *on, int n, char *, size_t) {
-    for (int i = 0; i < n && i < 2; i++)
-        cheat_on[i] = on[i];
+    for (int i = 0; i < n && i < (int)cheat_list.size(); i++)
+        cheat_list[i].on = on[i];
     return true;
 }
 extern "C" bool cheats_add(const char *, char *err, size_t n) {  // (Add a cheat: not reached here)
@@ -599,6 +603,18 @@ int main() {
     fs::remove_all("obj/settings-test/mods/Eee");
     tab();
     selected("cheats.add");  // (the Cheats tab: Add a cheat, then the cheats)
+    // The list read again with the menu open (Reload mods): an unsaved change stays with its cheat, not its place
+    press(ImGuiKey_End);
+    press(ImGuiKey_GamepadDpadUp);
+    selected("cheat.2");
+    confirm();
+    assert(settings_panel_dirty());
+    cheat_list = {{"Master", true}, {"Second", true}, {"New", true}, {"Newer", true}};
+    cheats_rescan();
+    idle();
+    press(ImGuiKey_GamepadFaceUp);  // (saves)
+    assert(!settings_panel_dirty());
+    assert(cheat_list[0].on && !cheat_list[1].on && cheat_list[2].on && cheat_list[3].on);
     tab();
     selected("language");
     tab();
