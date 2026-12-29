@@ -59,8 +59,11 @@
 // run with lag compensation off too, and a weapon class, a style or weapon actions this game has nothing for
 // (TRUST_KICK: never the damage, which real lag can trip, nor an unknown weapon piece) send that hunter away from the
 // hub (ldn.c ldn_autokick: a notice to that player, the link cut, a 5-minute ban). Outside a quest (the Hub) the
-// copies' weapon class and style are checked twice a second, for that alone. Only a copy this game has is
-// judged: a hunter in a quest the host isn't in is judged once back in the Hub (class and style only).
+// copies' weapon class and style are checked twice a second, for that alone, and must stay the same unknown ones for
+// TOWN_NS: back from a quest the game first makes the Hub's copies from the records it has kept, and their own games'
+// data can replace those a moment later. In a quest nobody is sent away once it's over (complete, failed, the rewards).
+// Only a copy this game has is judged: a hunter in a quest the host isn't in is judged once back in the Hub (class and
+// style only).
 //
 // Debug: MHGU_LOG_HITSYNC=1 logs each report and copy's hit and adds up per hunter what a report said against what the
 // hunter's copy did on the owner (how much the original game would have lost or added). MHGU_HITSYNC_DIFF=1 instead
@@ -238,6 +241,9 @@ static bool large(uint32_t en, uint32_t *info) {
 #define FN_EQ_LOOKUP  0x33c208u   // (manager, piece kind, id): the piece's data, 0 if this game has none
 #define EQ_MGR_LIT    0x46ee4cu   // f_46ec84's literal: from 0x46ece8, the GOT entry of the manager's pointer
 #define G_SQUEST      0x1a8ad90u  // sQuest *: +0xa4 the quest being played (cQuestData, +8 its number)
+#define SQ_STATE      0x50u       // u8 there: 2 the hunt is on, 3 complete, 4 the rewards
+#define TOWN_NS       10000000000ull  // Hub: an unknown class or style, the same all this time, before an autokick
+#define TOWN_GAP_NS   2000000000ull   // ... with no more than this between two looks (a loading screen starts it anew)
 #define BAD_MOVE_NS   60000000000ull
 #define PAIR_NS       1500000000ull
 #define PAIR_MIN      20
@@ -267,6 +273,11 @@ static uint32_t quest_no(void) {
     return sane(qd) ? LD32(qd + 8) : 0;
 }
 
+static bool hunt_on(void) {
+    uint32_t q = LD32(G_SQUEST);
+    return quest_no() && LD8(q + SQ_STATE) == 2;
+}
+
 static void trust_clear(int s) {
     g_distrust[s] = 0, g_bad_at[s] = 0, g_slot_pl[s] = 0, g_pend[s].pl = 0;
     memset(&g_pair[s], 0, sizeof g_pair[s]);
@@ -293,7 +304,10 @@ static void kick(int slot, int why, uint32_t pl) {
 
 static void distrust(int slot, int why, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void distrust(int slot, int why, const char *fmt, ...) {
-    if (g_distrust[slot] & why) return;
+    if (g_distrust[slot] & why) {  // (known already: an autokick that couldn't be done then, e.g. before the hunt was on)
+        if (hunt_on()) kick(slot, why, g_slot_pl[slot]);
+        return;
+    }
     char what[160];
     va_list ap;
     va_start(ap, fmt);
@@ -303,7 +317,8 @@ static void distrust(int slot, int why, const char *fmt, ...) {
     g_distrust[slot] |= (uint8_t)why;
     LOG("[hitsync] slot %d: %s%s\n", slot, what,
         first && active() ? ": its hit reports aren't used for the rest of this quest (its copy's hits count, as in the original game)" : "");
-    kick(slot, why, g_slot_pl[slot]);
+    if (hunt_on()) kick(slot, why, g_slot_pl[slot]);
+    else if ((why & TRUST_KICK) && autokicking()) LOG("[hitsync] slot %d: not autokicked, the hunt isn't on\n", slot);
 }
 
 // -- gear
@@ -344,22 +359,29 @@ static void check_gear(Cpu *c, int slot, uint32_t pl) {
 }
 
 // Outside a quest (the Hub): only for an autokick, the weapon type and style its copy shows (no trust state there).
-// From hitsync_tick (the Hub's copies get no netPlAction).
+// From hitsync_tick (the Hub's copies get no netPlAction). One look proves nothing: a copy can be made from a record that
+// is about to be replaced (seen: back from a quest, a copy with an unknown class, made again with the right one 1 ms later).
 static void check_gear_town(int slot, uint32_t pl) {
-    uint32_t rec = LD32(pl + PL_INFO);
-    if (!sane(rec)) return;
-    uint32_t cls = equipcheck_panel_class(rec), style = LD8(rec + REC_STYLE);
-    if (cls == CLASS_PALICO) return;
-    int why = !equipcheck_class_known(cls) ? TRUST_CLASS : !style_known(cls, style) ? TRUST_STYLE : 0;
-    if (!why) return;
-    static uint64_t said[4];  // (twice a second: the log once in a while)
+    static struct { uint32_t pl, cls, style; uint64_t since, seen, said; } g[4];  // the unknown gear that slot shows
+    uint32_t rec = sane(pl) ? LD32(pl + PL_INFO) : 0;
+    uint32_t cls = sane(rec) ? equipcheck_panel_class(rec) : CLASS_PALICO, style = sane(rec) ? LD8(rec + REC_STYLE) : 0;
+    int why = cls == CLASS_PALICO ? 0 : !equipcheck_class_known(cls) ? TRUST_CLASS : !style_known(cls, style) ? TRUST_STYLE : 0;
     uint64_t now = plat_now_ns();
-    if (!said[slot] || now - said[slot] > 10000000000ull) {
-        said[slot] = now;
-        LOG("[hitsync] slot %d in town: %s %u isn't in this game\n", slot, why == TRUST_CLASS ? "weapon class" : "hunting style",
-            why == TRUST_CLASS ? cls : style);
+    if (!why) {
+        if (g[slot].pl && sane(rec)) LOG("[hitsync] slot %d in town: gear this game has after all\n", slot);
+        g[slot].pl = 0;
+        return;
     }
-    kick(slot, why, pl);
+    if (g[slot].pl != pl || g[slot].cls != cls || g[slot].style != style || now - g[slot].seen > TOWN_GAP_NS) {
+        g[slot].pl = pl, g[slot].cls = cls, g[slot].style = style, g[slot].since = now;
+        if (!g[slot].said || now - g[slot].said > 10000000000ull) {
+            g[slot].said = now;
+            LOG("[hitsync] slot %d in town: %s %u isn't in this game (sent away if it stays so)\n", slot,
+                why == TRUST_CLASS ? "weapon class" : "hunting style", why == TRUST_CLASS ? cls : style);
+        }
+    }
+    g[slot].seen = now;
+    if (now - g[slot].since >= TOWN_NS) kick(slot, why, pl);
 }
 
 static void town_tick(void) {
@@ -371,7 +393,7 @@ static void town_tick(void) {
     int me = local_slot();
     for (int s = 0; sane(sp) && me >= 0 && s < 4; s++) {
         uint32_t pl = LD32(sp + 0x1c + 4u * (uint32_t)s);
-        if (s != me && sane(pl)) check_gear_town(s, pl);
+        if (s != me) check_gear_town(s, pl);  // (0: nobody there)
     }
 }
 
@@ -470,7 +492,9 @@ static void bad_move(int slot, uint32_t no) {
 // The pending action of that slot: ended by this game (counts), still running (doesn't), or not yet known.
 static void pend_check(int slot, uint64_t now, bool replaced) {
     if (!g_pend[slot].pl) return;
+    trust_sync(-1, 0);  // (one from the last quest: its copy's address can be another's now)
     uint32_t pl = g_pend[slot].pl;
+    if (!pl) return;
     if (slot_of(pl) != slot) { g_pend[slot].pl = 0; return; }  // (that copy is gone)
     bool same = LD16(pl + PL_ACT_ST) == g_pend[slot].st && LD16(pl + PL_ACT_NO) == g_pend[slot].no;
     if (same && !replaced && now - g_pend[slot].at < KEPT_NS) return;
