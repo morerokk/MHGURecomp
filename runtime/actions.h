@@ -58,8 +58,14 @@ typedef enum {
     // a hunt: turn the camera (no button: runtime/hle/mousecam.c turns the hunt camera's own angles while held, as the
     // mouse does, at [Controls] CameraKeySpeed), for players whose Control Type has no D-pad camera
     ACT_CAM_LEFT, ACT_CAM_RIGHT, ACT_CAM_UP, ACT_CAM_DOWN,
-    ACT_COUNT  // (at most 64: the active set is a bit mask)
+    // a hunt: sheathe and run on one input. Weapon out: the sheathe, as Sheathe asks for it (no button), and a Valor
+    // hunter's sheathe stance is held for as long as the input is; weapon away: the dash button
+    ACT_SHEATHE_RUN,
+    ACT_COUNT  // (at most 128: the active set is a bit mask, ActMask)
 } ActId;
+// A set of actions, one bit each: ACT_BIT(id). (Always ACT_BIT: 1ull << id is not enough for the actions past 63.)
+__extension__ typedef unsigned __int128 ActMask;
+#define ACT_BIT(id) ((ActMask)1 << (id))
 // The contexts. An action belongs to one of the first three. For act_view a hunt is one of three: ACT_VIEW_MB1 with
 // the weapon out (the A button is AttackA's), ACT_VIEW_SHEATHED with it put away (A is Interact's) and
 // ACT_VIEW_HUNT_ANY when that is not known or does not apply (the Prowler, no hunter on screen): both press A.
@@ -94,7 +100,7 @@ bool act_split_in(const struct ActProfile *p);
 #define ACT_STICK_L_DIRS 0xf0000u  // the left stick pushed past half way, in the engine word (INPUTS-MASTER B.1)
 bool act_crouch_split(void);
 bool act_crouch_split_in(const struct ActProfile *p);
-uint32_t act_virtual_bits(uint64_t active);  // the virtual bits the gameplay word gets (any thread): 0 unless split
+uint32_t act_virtual_bits(ActMask active);  // the virtual bits the gameplay word gets (any thread): 0 unless split
 // The Hunter Arts on inputs of their own (HunterArtKeys on, the layer on)
 bool act_art_keys(void);
 // The category of the interactable the hunter stands by (player+0x32B4, hle/input_view.c), 0: none. The game thread
@@ -229,8 +235,8 @@ bool act_pad_touch_sensor(int code, int vendor, int product);
 
 // ---- sampling (window thread)
 typedef struct {
-    uint64_t hold[ACT_VARS];   // the actions held, per weapon variant
-    uint64_t pulse[ACT_VARS];  // pressed since the last sample (a press shorter than a game frame is still delivered)
+    ActMask hold[ACT_VARS];    // the actions held, per weapon variant
+    ActMask pulse[ACT_VARS];   // pressed since the last sample (a press shorter than a game frame is still delivered)
     int ptr_x, ptr_y;          // pointer feed (M2), in the 1280x720 UI space
     bool ptr_down, ptr_valid;
 } ActSnap;
@@ -259,7 +265,7 @@ void act_get_profile(ActProfile *out);          // a copy of the one in use (any
 const ActBinding *act_effective(const ActProfile *p, int dev, int id, int var, int *from);
 void act_sample(const ActHost *h, ActSnap *out);
 void act_inject(int id, unsigned frames, uint64_t frame_now);  // "act <Name> [frames]" (control file)
-uint64_t act_injected(uint64_t frame_now);      // bitset of the injected, still running
+ActMask act_injected(uint64_t frame_now);       // bitset of the injected, still running
 bool act_uses_input(int code);                  // some explicit binding uses this input (the host acts on a wheel notch)
 
 // ---- one input for Interact and other hunt actions (the game thread, with the weapon away)
@@ -269,30 +275,32 @@ bool act_uses_input(int code);                  // some explicit binding uses th
 // that time (the box opens, the NPC turns, the gathering starts) the press was an interaction and the other actions
 // stay off for as long as it is held; if not, the other actions get the press (a late roll), and a press that ends
 // sooner still gets a short press of them.
-typedef struct { int phase; uint64_t since, until, held; } ActGate;
-uint64_t act_interact_share(int var);  // the hunt actions that share an input with Interact (any thread)
+typedef struct { int phase; uint64_t since, until; ActMask held; } ActGate;
+ActMask act_interact_share(int var);  // the hunt actions that share an input with Interact (any thread)
 int act_shared_frames(void);
 // `active` is the actions held (hold | pulse); share: act_interact_share; changed: the hunter's action differs from the
 // one when the press began (the caller tracks it while gate->phase is 0); frame: the game's update count
-uint64_t act_gate(ActGate *gate, uint64_t active, uint64_t share, bool changed, uint64_t frame, int delay);
+ActMask act_gate(ActGate *gate, ActMask active, ActMask share, bool changed, uint64_t frame, int delay);
 
 // ---- sprinting sheathes the weapon (SprintSheathes, the game thread)
 // A new press of Dash with the weapon out (ACT_VIEW_MB1, bar closed) asks for the game's sheathe: hle/input_view.c
 // raises its logical keys, Y is never pressed. Nothing where Dash and WeaponR are one input (R stays the guard).
 typedef struct { uint64_t frame; bool dash, ask; } ActSprintSheathe;
 // true in the press's update only (the same when asked again in it)
-bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t frame);
+bool act_sprint_sheathe(ActSprintSheathe *s, int view, ActMask active, uint64_t frame);
 // The Sheathe action: true in the update of a new press with the weapon out (ACT_VIEW_MB1)
 typedef struct { uint64_t frame; bool held, ask; } ActSheatheKey;
-bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame);
+bool act_sheathe_key(ActSheatheKey *s, int view, ActMask active, uint64_t frame);
+// SheatheRun: the same for its sheathe (the hold is hle/input_view.c's; the run is act_view's, with the weapon away)
+bool act_sheathe_run_key(ActSheatheKey *s, int view, ActMask active, uint64_t frame);
 // ChordRXA: true in the update of a new press in a hunt, weapon out or away (ACT_VIEW_MB1 / ACT_VIEW_SHEATHED), the bar
 // closed
-bool act_chord_rxa(ActSheatheKey *s, int view, uint64_t active, uint64_t frame);
+bool act_chord_rxa(ActSheatheKey *s, int view, ActMask active, uint64_t frame);
 
 // ---- the view (game thread)
 // The word the translator gets in a context after the actions: the buttons the context's actions own are replaced by
 // those of the active ones (`active` is hold | pulse of the weapon's variant); every other bit is as it was.
-uint32_t act_view(int view, uint32_t ew, uint64_t active, bool dash_zr);
+uint32_t act_view(int view, uint32_t ew, ActMask active, bool dash_zr);
 uint32_t act_view_managed(int view, bool dash_zr);  // the bits act_view replaces
 #ifdef __cplusplus
 }

@@ -1496,6 +1496,8 @@ const char *action_note(int id) {
         return "With Crouch bound, or Dodge and Interact on one input, Dodge works only while moving when the weapon is away (the roll); weapon B-actions with the weapon out are as before.";
     case ACT_INTERACT:
         return "May share an input with Dodge: standing still it only interacts, moving it rolls. Never share it with Crouch.";
+    case ACT_SHEATHE_RUN:
+        return "With the weapon out it puts it away, with the weapon away it runs, as in the later games. In Valor Style the sheathe's stance is held for as long as the button is: let go to put the weapon away. If it takes the button of the weapon action (guard, charge, aim), give that one another.";
     case ACT_ITEMBAR_RIGHT:
     case ACT_ITEMBAR_LEFT:
         return "While L is held and the item bar is open, A (next) and Y (previous) scroll the bar and do nothing else: only these two count then, whatever the other actions are bound to.";

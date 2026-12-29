@@ -32,7 +32,7 @@ Every one of the pad's 16 buttons is an action in each of three contexts (50 act
 * **Hunt** (the gameplay view while a hunter plays): `AttackX` (X), `AttackA` (A, weapon out), `ChordXA` (X and A in one
   frame, no default), `Dodge` (B), `ItemUse` (Y), `Interact` (A, weapon away), `Dash` (the R-role: R, or ZR with the second
   Control Type), `FieldZR` (the other one of R / ZR), `FieldL`, `FieldZL`, `CrossUp/Down/Left/Right` (D-pad), `FieldL3`,
-  `FieldR3`, `Pause` (Plus), `Map` (Minus). Besides the buttons, with no default: `Sheathe` and `ChordRXA` (below),
+  `FieldR3`, `Pause` (Plus), `Map` (Minus). Besides the buttons, with no default: `Sheathe`, `SheatheRun` and `ChordRXA` (below),
   `HunterArt1-3`, `CameraLeft/Right/Up/Down` (below).
 * **Town / Hub** (the gameplay view while the town avatar plays): `TownInteract` (A), `TownCancel` (B), `TownX`, `TownY`,
   `TownRun` (the R-role), `TownZR`, `TownL`, `TownZL`, `TownUp/Down/Left/Right`, `TownL3`, `TownR3`, `TownPlus`, `TownMinus`.
@@ -172,6 +172,31 @@ host-tested; `pl_input` raises the keys, again each update while held until a sh
 tap's stance, as Sprint's (above), held or not: holding the stance stays on Y. Y keeps sheathing as before, on purpose:
 with most weapons an item needs the weapon away, so a use-item press (or mashing it) puts it away first, as in the newer
 games. Checked in the game: a tap sheathes (Valor: as a Y tap), Y unchanged.
+
+**Sheathe and run, holding the Valor stance** (`SheatheRun = <input>`; in the settings its own row after *Sheathe
+weapon*), no default. Asked for in #606: Sprint with SprintSheathes on R1 put a Valor hunter's weapon away at once, where
+the player wanted the stance held for as long as the button is. The other two stay as they were, for the binds people have:
+* Weapon out, a new press: the sheathe, asked for as `Sheathe` does (`act_sheathe_run_key`, host-tested). It is an action
+  of its own, so it needs neither SprintSheathes nor the split; it never presses R with the weapon out (`scopes[]`).
+* Weapon away: the dash button (R, or ZR with the second Control Type), so the held input runs once the weapon is away.
+  In a town it does nothing (`TownRun` runs there); in the Simple layout, giving it Sprint's input takes only the hunt's
+  Sprint, and the town's run keeps it.
+* **Valor: the stance is held while the input is.** `f_47ca28` raises key `0x56` in every update Y is not held, and the
+  stance's state function reads that key and nothing else for the hold (`0x4e2950` as the action starts, `0x4e29fc` in
+  each update of the local hunter): the first one seen latches "let go" (`player+0x6`) and the stance goes on to the
+  sheathe. So from a press with the weapon out until the input is let go, `pl_input` clears `0x56` and raises what a held
+  Y does: `0x55`, `0x5b`, `0x5c`, the `+0x2500` bit and, for the Sword and Shield without the guard, its mapper's `0x27`
+  (pressed set). No button is pressed. With `0x5c` / `0x27` held the tables start the stance again after a move out of
+  it, when a held Y would. A menu opened ends the hold, as Y's.
+* A run that goes into a draw attack with the input still held does not sheathe: only a new press does.
+* Checked in the game (2026-12-29, `scratch-i606`, `MHGU_LOG_MOVES`, 120 and 30 fps), each beside the same input on Y:
+  Valor Long Sword and Sword and Shield, a tap, held 3-4 s standing and walking, held from an attack, X out of the stance
+  and back into it, the start menu opened in it: the same actions, to 0.04 s (120 fps: 0.01-0.02). Guild (the style byte
+  poked): `0001:002`, then the run `0002:002` until the input is let go. Not checked: the stance's auto-evade taking a hit
+  with it held, the other weapons in Valor, online.
+
+The table was full at 64 actions (the set was a 64-bit mask): it is `ActMask` now, 128 bits, `ACT_BIT(id)` for one action.
+Never `1ull << id`: for an action past 63 that is another action's bit.
 
 **R + X + A on one input** (`ChordRXA = <input>`; in the settings its own row after *X + A together on one input*), no
 default. Asked for by a player: with the weapon away, X while moving draws into the moving attack (the Long Sword's
@@ -338,7 +363,7 @@ internal state we cannot see from the translator. Sources: research docs `INPUTS
 | item bar next / previous | A / Y with L held | bar open (vfunc `+0x25c(player, 1) != 0`) | **separable now** (`ItemBarRight/Left`) | - |
 | draw weapon | X (sheathed) | weapon away | **separable now** by state: `AttackX` is one action both ways; a scope `AttackX` weapon-away only would give a separate "Draw" | a `Draw` action with scope `req AWAY`, 20 lines |
 | attack X | X | weapon out | **separable now** (`AttackX`; draw is the same input) | as above |
-| sheathe | Y (held keys 0xd / 0xe; Valor 0x5c) | weapon out | **separable now** (`Sheathe`, raised directly; Y still sheathes) | - |
+| sheathe | Y (held keys 0xd / 0xe; Valor 0x5c) | weapon out | **separable now** (`Sheathe`, `SheatheRun`, raised directly; Y still sheathes) | - |
 | use item | Y | weapon out/away | **separable now** (`ItemUse`) | - |
 | roll | B + stick | stick pushed, weapon away | **separable now** (`Dodge`, split mode) | - |
 | crouch | B standing still | stick not pushed, weapon away | **separable now** (`Crouch`) | - |

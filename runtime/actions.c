@@ -120,11 +120,13 @@ static const ActDef defs[ACT_COUNT] = {
     [ACT_CAM_RIGHT] = {"CameraRight", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Camera right", ""},
     [ACT_CAM_UP] = {"CameraUp", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Camera up", ""},
     [ACT_CAM_DOWN] = {"CameraDown", ACT_VIEW_MB1, ROLE_VIRTUAL, 0, -1, NOFB, "Camera down", ""},
+    // the sheathe with the weapon out (hle/input_view.c), the dash button with it away (scopes[])
+    [ACT_SHEATHE_RUN] = {"SheatheRun", ACT_VIEW_MB1, ROLE_DASH, 0, -1, NOFB, "Sheathe and run, holds the Valor sheathe", ""},
 };
-_Static_assert(ACT_COUNT <= 64, "the active set is a 64-bit mask");
+_Static_assert(ACT_COUNT <= 128, "the active set is a 128-bit mask (ActMask)");
 // The order a controls screen lists them in
 static const int order[] = {
-    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_CHORD_RXA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_SHEATHE, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
+    ACT_ATTACK_X, ACT_ATTACK_A, ACT_CHORD_XA, ACT_CHORD_RXA, ACT_DODGE, ACT_CROUCH, ACT_ITEM_USE, ACT_SHEATHE, ACT_SHEATHE_RUN, ACT_INTERACT, ACT_OPEN_TALK, ACT_DASH, ACT_WEAPON_R, ACT_FIELD_ZR, ACT_FIELD_L,
     ACT_ITEMBAR_RIGHT, ACT_ITEMBAR_LEFT, ACT_FIELD_ZL, ACT_CROSS_UP, ACT_CROSS_DOWN, ACT_CROSS_LEFT, ACT_CROSS_RIGHT, ACT_FIELD_L3, ACT_FIELD_R3, ACT_PAUSE,
     ACT_MAP, ACT_ART1, ACT_ART2, ACT_ART3, ACT_CAM_LEFT, ACT_CAM_RIGHT, ACT_CAM_UP, ACT_CAM_DOWN,
     ACT_MENU_CONFIRM, ACT_MENU_CANCEL, ACT_MENU_X, ACT_MENU_Y, ACT_MENU_UP, ACT_MENU_DOWN, ACT_MENU_LEFT, ACT_MENU_RIGHT,
@@ -151,6 +153,7 @@ static const ActScope scopes[ACT_COUNT] = {
     // (a confirm target: OpenTalk delivers A there; Dodge and Crouch step aside only when the confirm key is the
     // one held - see scoped_bits)
     [ACT_OPEN_TALK] = {ST_AWAY | ST_CONFIRM, ST_BAR, 0x2000},
+    [ACT_SHEATHE_RUN] = {ST_AWAY, 0, 0},           // (the dash button only runs; with the weapon out R is the weapon's)
 };
 static const char *const weapon_names[ACT_WEAPONS] = {"GreatSword", "SnS", "Hammer", "Lance", "HBG", "LBG", "LongSword",
                                                       "SwitchAxe", "Gunlance", "Bow", "DualBlades", "Horn",
@@ -638,7 +641,7 @@ static bool act_crouch_own_in(const ActProfile *p);
 static atomic_bool crouch_own_on;    // Crouch has a binding of its own (not only the one it follows from Dodge)
 static atomic_bool crouch_split_on;  // act_crouch_split_in(prof)
 static atomic_bool crouch_clash;     // Interact and Crouch end up on one input for some device or weapon class
-static atomic_ullong share_tab[ACT_VARS];  // act_interact_share, per weapon variant
+static atomic_ullong share_tab[ACT_VARS][2];  // act_interact_share, per weapon variant: the ActMask's low and high half
 static atomic_int shared_frames_now = 1;
 // the interactable the hunter stands by (player+0x32B4): its category, -1 for none (0 is "none" in the game's field)
 static atomic_int target_category = -1;
@@ -674,8 +677,8 @@ static bool chords_overlap(const ActChord *x, const ActChord *y) {
 }
 // The hunt actions that share an input with Interact for a weapon variant, either device (AttackA is Interact's own
 // pair: with the weapon away it is not delivered anyway; actions that are the same binding by following are not shared)
-static uint64_t share_in(const ActProfile *p, int v) {
-    uint64_t m = 0;
+static ActMask share_in(const ActProfile *p, int v) {
+    ActMask m = 0;
     bool split = act_crouch_split_in(p);
     for (int d = 0; d < 2; d++) {
         int fi = ACT_INTERACT;
@@ -690,16 +693,19 @@ static uint64_t share_in(const ActProfile *p, int v) {
             if (!bj || fj == fi) continue;
             for (int a = 0; a < bi->n; a++)
                 for (int e = 0; e < bj->n; e++)
-                    if (chords_overlap(&bi->alt[a], &bj->alt[e])) m |= 1ull << j;
+                    if (chords_overlap(&bi->alt[a], &bj->alt[e])) m |= ACT_BIT(j);
         }
     }
     return m;
 }
-uint64_t act_interact_share(int var) { return var >= 0 && var < ACT_VARS ? atomic_load(&share_tab[var]) : 0; }
+ActMask act_interact_share(int var) {
+    if (var < 0 || var >= ACT_VARS) return 0;
+    return (ActMask)atomic_load(&share_tab[var][1]) << 64 | atomic_load(&share_tab[var][0]);
+}
 int act_shared_frames(void) { return atomic_load(&shared_frames_now); }
 
-uint64_t act_gate(ActGate *g, uint64_t active, uint64_t share, bool changed, uint64_t frame, int delay) {
-    const uint64_t I = 1ull << ACT_INTERACT;
+ActMask act_gate(ActGate *g, ActMask active, ActMask share, bool changed, uint64_t frame, int delay) {
+    const ActMask I = ACT_BIT(ACT_INTERACT);
     bool amb = (active & I) && (active & share);
     if (g->phase == 4 && frame < g->until) {  // a press that ended while it was tried: the others get a short press
         return (active & ~I) | g->held;
@@ -763,7 +769,10 @@ void act_use_profile(const ActProfile *p) {
     atomic_store(&crouch_split_on, act_crouch_split_in(p));
     atomic_store(&crouch_own_on, act_crouch_own_in(p));
     atomic_store(&crouch_clash, act_crouch_clash_in(p, NULL));
-    for (int v = 0; v < ACT_VARS; v++) atomic_store(&share_tab[v], share_in(p, v));
+    for (int v = 0; v < ACT_VARS; v++) {
+        ActMask m = share_in(p, v);
+        atomic_store(&share_tab[v][0], (uint64_t)m), atomic_store(&share_tab[v][1], (uint64_t)(m >> 64));
+    }
     atomic_store(&shared_frames_now, p->shared_frames > 0 ? p->shared_frames : 1);
     atomic_store(&confirm_mask_now, p->confirm_mask);
     atomic_store(&open_talk_union_on, p->open_talk_union);
@@ -816,12 +825,12 @@ bool act_crouch_split_in(const ActProfile *p) {
 }
 bool act_crouch_split(void) { return prof_on && atomic_load(&crouch_split_on); }
 
-uint32_t act_virtual_bits(uint64_t active) {
+uint32_t act_virtual_bits(ActMask active) {
     return act_split() && (active >> ACT_WEAPON_R & 1) ? ACT_VBIT_WEAPON_R : 0;
 }
 bool act_art_keys(void) { return prof_on && prof.art_keys; }
 
-bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t frame) {
+bool act_sprint_sheathe(ActSprintSheathe *s, int view, ActMask active, uint64_t frame) {
     if (!prof_on || !prof.sprint_sheathe) {
         s->dash = s->ask = false;
         return false;
@@ -835,8 +844,8 @@ bool act_sprint_sheathe(ActSprintSheathe *s, int view, uint64_t active, uint64_t
     }
     return s->ask;
 }
-bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame) {
-    bool held = prof_on && (active >> ACT_SHEATHE & 1);
+static bool sheathe_press(ActSheatheKey *s, int id, int view, ActMask active, uint64_t frame) {
+    bool held = prof_on && (active >> id & 1);
     if (frame != s->frame) {
         s->frame = frame;
         s->ask = held && !s->held && view == ACT_VIEW_MB1;
@@ -844,7 +853,9 @@ bool act_sheathe_key(ActSheatheKey *s, int view, uint64_t active, uint64_t frame
     }
     return s->ask;
 }
-bool act_chord_rxa(ActSheatheKey *s, int view, uint64_t active, uint64_t frame) {
+bool act_sheathe_key(ActSheatheKey *s, int view, ActMask active, uint64_t frame) { return sheathe_press(s, ACT_SHEATHE, view, active, frame); }
+bool act_sheathe_run_key(ActSheatheKey *s, int view, ActMask active, uint64_t frame) { return sheathe_press(s, ACT_SHEATHE_RUN, view, active, frame); }
+bool act_chord_rxa(ActSheatheKey *s, int view, ActMask active, uint64_t frame) {
     bool held = prof_on && (active >> ACT_CHORD_RXA & 1);
     if (frame != s->frame) {  // (a hunter with a weapon: not the Prowler or no hunter, ACT_VIEW_HUNT_ANY; nor the bar's)
         s->frame = frame;
@@ -1016,6 +1027,7 @@ static const ActRow rows[] = {
     {"ItemBarLeft", "Item bar: previous item, L held (Y)", 0, ACT_ITEMBAR_LEFT, {-1, -1, -1}},
     {"ItemUse", "Use item / sheathe (Y)", 0, ACT_ITEM_USE, {ACT_TOWN_Y, -1, -1}},
     {"Sheathe", "Sheathe weapon", 0, ACT_SHEATHE, {-1, -1, -1}},
+    {"SheatheRun", "Sheathe and run, holds the Valor sheathe", 0, ACT_SHEATHE_RUN, {-1, -1, -1}},
     {"Interact", "Gather / open / talk, weapon away (A)", 0, ACT_INTERACT, {-1, -1, -1}},
     {"OpenTalk", "Open / talk (default same as gather)", 0, ACT_OPEN_TALK, {-1, -1, -1}},
     {"Sprint", "Sprint (R)", 0, ACT_DASH, {ACT_TOWN_RUN, -1, -1}},
@@ -1052,6 +1064,7 @@ static const ActRow rows[] = {
     {"MenuPageL", "Page left (ZL)", 1, ACT_MENU_PAGE_L, {-1, -1, -1}},
     {"MenuPageR", "Page right (ZR)", 1, ACT_MENU_PAGE_R, {-1, -1, -1}},
 };
+_Static_assert(sizeof rows / sizeof *rows <= 64, "act_row_claim and act_rows_unset give a bit per row");
 int act_row_count(void) { return (int)(sizeof rows / sizeof *rows); }
 const ActRow *act_row(int i) { return i >= 0 && i < act_row_count() ? &rows[i] : NULL; }
 const char *act_row_group_name(int g) { return g == 0 ? "Hunt and town" : "Menus"; }
@@ -1187,7 +1200,10 @@ uint64_t act_row_claim(ActProfile *p, int dev, int row, int code, int (*sw_sourc
             nb.set = true;
         }
         if (!hit) continue;
+        ActBinding town = p->dev[dev].base[ACT_TOWN_RUN];
         act_row_set(p, dev, o, &nb);
+        // (sheathe and run takes the hunt's Sprint; the town's, on the same row, has no such action and keeps its input)
+        if (rows[row].head == ACT_SHEATHE_RUN && rows[o].head == ACT_DASH) p->dev[dev].base[ACT_TOWN_RUN] = town;
         changed |= 1ull << o;
     }
     return changed;
@@ -1206,15 +1222,15 @@ int act_layout(const ActProfile *p) { return p->layout ? p->layout : ACT_LAYOUT_
 
 // ---- sampling
 static uint64_t inject_until[ACT_COUNT];
-static uint64_t prev_hold[ACT_VARS];
+static ActMask prev_hold[ACT_VARS];
 
 void act_inject(int id, unsigned frames, uint64_t now) {
     if (id >= 0 && id < ACT_COUNT) inject_until[id] = now + (frames ? frames : 8);
 }
-uint64_t act_injected(uint64_t now) {
-    uint64_t m = 0;
+ActMask act_injected(uint64_t now) {
+    ActMask m = 0;
     for (int i = 0; i < ACT_COUNT; i++)
-        if (inject_until[i] > now) m |= 1ull << i;
+        if (inject_until[i] > now) m |= ACT_BIT(i);
     return m;
 }
 
@@ -1295,7 +1311,7 @@ static bool binding_held(const ActHost *h, const Claims *cl, const ActBinding *b
 void act_sample(const ActHost *h, ActSnap *out) {
     lock();
     for (int v = 0; v < ACT_VARS; v++) {
-        uint64_t hold = 0;
+        ActMask hold = 0;
         bool own = v == 0 || prof.dev[0].has_weapon[v - 1] || prof.dev[1].has_weapon[v - 1];
         if (!own) {
             out->hold[v] = out->hold[0], out->pulse[v] = out->pulse[0];
@@ -1310,14 +1326,14 @@ void act_sample(const ActHost *h, ActSnap *out) {
                 for (int d = 0; d < 2; d++) {
                     const ActBinding *b = binding_of(d, i, v);
                     if (b) {
-                        if (binding_held(h, c, b)) hold |= 1ull << i;
+                        if (binding_held(h, c, b)) hold |= ACT_BIT(i);
                     } else if (defs[i].def_sw >= 0 && sw_held(h, c, 1 << d, defs[i].def_sw)) {
-                        hold |= 1ull << i;
+                        hold |= ACT_BIT(i);
                     }
                 }
                 // a scripted press (MHGU_INPUT, the control file, quickhunt) is the game's own button, whatever is
                 // bound: it presses the actions that deliver that button
-                if (defs[i].def_sw >= 0 && (h->sw_script >> role_btn(defs[i].def_sw, h->dash_zr) & 1)) hold |= 1ull << i;
+                if (defs[i].def_sw >= 0 && (h->sw_script >> role_btn(defs[i].def_sw, h->dash_zr) & 1)) hold |= ACT_BIT(i);
             }
             hold |= act_injected(h->frame);
         }
@@ -1333,10 +1349,10 @@ void act_sample(const ActHost *h, ActSnap *out) {
 // Interact has no binding of its own it follows AttackA, and the two are one button, as in the game. With the weapon
 // away AttackA still presses A together with AttackX or Dash (the draw attacks of some weapons), or always with
 // [Actions] SheathedAttackA=1.
-static bool applies(int view, int i, uint64_t active) {
+static bool applies(int view, int i, ActMask active) {
     if (view == ACT_VIEW_MB1) return i != ACT_INTERACT;
     if (view == ACT_VIEW_SHEATHED && i == ACT_ATTACK_A)
-        return prof.sheathed_attack || (active & (1ull << ACT_ATTACK_X | 1ull << ACT_DASH)) != 0;
+        return prof.sheathed_attack || (active & (ACT_BIT(ACT_ATTACK_X) | ACT_BIT(ACT_DASH) | ACT_BIT(ACT_SHEATHE_RUN))) != 0;
     return true;
 }
 static int base_view(int view) { return view == ACT_VIEW_SHEATHED || view == ACT_VIEW_HUNT_ANY ? ACT_VIEW_MB1 : view; }
@@ -1366,7 +1382,7 @@ static uint32_t state_of(int view, uint32_t ew, bool bar) {
 }
 // The bits of action i that count in this state (see scopes[]); where Crouch is split from Dodge the weapon-away
 // state also tells them apart by the stick, and Interact wins an input it has with Crouch
-static uint32_t scoped_bits(int i, uint32_t bits, uint32_t st, uint64_t active) {
+static uint32_t scoped_bits(int i, uint32_t bits, uint32_t st, ActMask active) {
     // A confirm target, and the confirm key is the one held: that press is the confirm, not the roll, even where the
     // two are on one input (the roll and the crouch step aside). With OpenTalk on an input of its own this never
     // happens, and the roll stays as it was.
@@ -1391,7 +1407,7 @@ static uint32_t scoped_bits(int i, uint32_t bits, uint32_t st, uint64_t active) 
     return ok ? bits : bits & ~(s.bits ? s.bits : bits);
 }
 
-uint32_t act_view(int view, uint32_t ew, uint64_t active, bool dash_zr) {
+uint32_t act_view(int view, uint32_t ew, ActMask active, bool dash_zr) {
     uint32_t managed = 0, on = 0;
     bool bar = (view & ACT_VIEW_BAR) != 0;
     view &= ~ACT_VIEW_BAR;

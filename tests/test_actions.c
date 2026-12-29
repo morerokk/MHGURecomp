@@ -11,7 +11,7 @@
 #include "../runtime/config.h"
 
 volatile uint64_t g_present_count;  // (config.c reads it)
-#define FIELD ((1ull << ACT_MENU_CONFIRM) - 1)  // the actions of the gameplay view
+#define FIELD ((ACT_BIT(ACT_MENU_CONFIRM)) - 1)  // the actions of the gameplay view
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
@@ -165,7 +165,7 @@ static void test_golden(void) {
             act_sample(&h, &s);
             for (unsigned k = 0; k < sizeof noise / sizeof *noise; k++) {
                 uint32_t in = ew | noise[k];
-                uint64_t act = s.hold[0] | s.pulse[0];
+                ActMask act = s.hold[0] | s.pulse[0];
                 CHECK(act_view(ACT_VIEW_MB1, in, act, zr) == in, "T0 mb1 b=%04x zr=%d noise=%x", b, zr, noise[k]);
                 // (A, X and L are pressed by key here: keyboard and mouse have defaults of their own in the menus and the
                 // town, act_default_binding, test_kbm_town)
@@ -223,28 +223,28 @@ static void test_rebind2(void) {
     press(N);
     h = (ActHost){NULL, fake_held, map_sources, map_word(), 0, false, false, 100};
     act_sample(&h, &s);
-    CHECK((s.hold[0] & FIELD) == 1ull << ACT_DODGE, "north dodges and no longer attacks with X: %llx", (unsigned long long)s.hold[0]);
+    CHECK((s.hold[0] & FIELD) == ACT_BIT(ACT_DODGE), "north dodges and no longer attacks with X: %llx", (unsigned long long)s.hold[0]);
     uint32_t out = act_view(ACT_VIEW_MB1, ew_of_word(map_word()), s.hold[0], false);
     CHECK(out == 0x4000, "the game sees B only: %x", out);
     release_all();
     press(E);
     h.sw_word = map_word();
     act_sample(&h, &s);
-    CHECK((s.hold[0] & FIELD) == 1ull << ACT_ITEM_USE, "east uses the item and no longer attacks with A: %llx", (unsigned long long)s.hold[0]);
+    CHECK((s.hold[0] & FIELD) == ACT_BIT(ACT_ITEM_USE), "east uses the item and no longer attacks with A: %llx", (unsigned long long)s.hold[0]);
     out = act_view(ACT_VIEW_MB1, ew_of_word(map_word()), s.hold[0], false);
     CHECK(out == 0x8000, "the game sees Y only: %x", out);
     release_all();
     press(S);  // south was Tier 0's B: still dodges? it is now free (Dodge moved to north): nothing
     h.sw_word = map_word();
     act_sample(&h, &s);
-    CHECK((s.hold[0] & FIELD) == 0 || (s.hold[0] & FIELD) == 1ull << ACT_DODGE, "south: %llx", (unsigned long long)s.hold[0]);
+    CHECK((s.hold[0] & FIELD) == 0 || (s.hold[0] & FIELD) == ACT_BIT(ACT_DODGE), "south: %llx", (unsigned long long)s.hold[0]);
     CHECK(act_view(ACT_VIEW_MB1, ew_of_word(map_word()), s.hold[0], false) == ((s.hold[0] & FIELD) ? 0x4000u : 0u), "south view");
     // the keyboard side of Dodge is still Tier 0's default (only the controller was rebound)
     release_all();
     press(40 + 1);
     h.sw_word = map_word();
     act_sample(&h, &s);
-    CHECK((s.hold[0] & FIELD) == 1ull << ACT_DODGE, "kbm B still dodges: %llx", (unsigned long long)s.hold[0]);
+    CHECK((s.hold[0] & FIELD) == ACT_BIT(ACT_DODGE), "kbm B still dodges: %llx", (unsigned long long)s.hold[0]);
     // suppression (Forge's menu, a text entry)
     h.suppress = true;
     act_sample(&h, &s);
@@ -256,20 +256,20 @@ static void test_rebind2(void) {
     act_inject(ACT_DASH, 4, 200);
     h.frame = 201;
     act_sample(&h, &s);
-    CHECK(s.hold[0] == 1ull << ACT_DASH, "act Dash");
+    CHECK(s.hold[0] == ACT_BIT(ACT_DASH), "act Dash");
     h.frame = 204;
     act_sample(&h, &s);
     CHECK(s.hold[0] == 0, "act Dash is over");
     // the chord: X and A in one frame, plus the dash role
-    uint32_t w = act_view(ACT_VIEW_MB1, 0, 1ull << ACT_CHORD_XA, false);
+    uint32_t w = act_view(ACT_VIEW_MB1, 0, ACT_BIT(ACT_CHORD_XA), false);
     CHECK(w == 0x3000, "chord X+A %x", w);
-    w = act_view(ACT_VIEW_MB1, 0, 1ull << ACT_DASH, true);
+    w = act_view(ACT_VIEW_MB1, 0, ACT_BIT(ACT_DASH), true);
     CHECK(w == 0x800, "dash on ZR %x", w);
     w = act_view(ACT_VIEW_MB1, 0x200, 0, true);
     CHECK(w == 0, "with ZR the dash role, R is FieldZR's: not held %x", w);
-    w = act_view(ACT_VIEW_MB1, 0, 1ull << ACT_FIELD_ZR, true);
+    w = act_view(ACT_VIEW_MB1, 0, ACT_BIT(ACT_FIELD_ZR), true);
     CHECK(w == 0x200, "FieldZR is the other one of R / ZR %x", w);
-    w = act_view(ACT_VIEW_MB1, 0, 1ull << ACT_FIELD_ZR, false);
+    w = act_view(ACT_VIEW_MB1, 0, ACT_BIT(ACT_FIELD_ZR), false);
     CHECK(w == 0x800, "FieldZR %x", w);
 }
 
@@ -493,10 +493,10 @@ static void test_all_buttons(void) {
             int v = view == ACT_VIEW_MB1 ? ACT_VIEW_HUNT_ANY : view;
             bool bar_action = ids[k] == ACT_ITEMBAR_RIGHT || ids[k] == ACT_ITEMBAR_LEFT;  // (only while the bar is open)
             bool confirm_action = ids[k] == ACT_OPEN_TALK;  // (only at a confirm target: test_confirm_target)
-            uint32_t w = act_view(v, 0xFFFF | 0x10000, 1ull << ids[k], false);
+            uint32_t w = act_view(v, 0xFFFF | 0x10000, ACT_BIT(ids[k]), false);
             CHECK(w == (((bar_action || confirm_action) ? 0u : act_ew_bits(ids[k], false)) | 0x10000), "%s alone: %x", act_name(ids[k]), w);
             if (bar_action) {
-                w = act_view(v | ACT_VIEW_BAR, 0x10000, 1ull << ids[k], false);
+                w = act_view(v | ACT_VIEW_BAR, 0x10000, ACT_BIT(ids[k]), false);
                 CHECK(w == (act_ew_bits(ids[k], false) | 0x10000), "%s alone, bar open: %x", act_name(ids[k]), w);
             }
             all |= (bar_action || confirm_action) ? act_ew_bits(ids[k], false) : w;
@@ -590,11 +590,11 @@ static void test_weapon_r(void) {
     ActProfile p = parse("[Actions]\nEnable=1\n");
     CHECK(!act_split_in(&p), "split is off by default");
     act_use_profile(&p);
-    CHECK(!act_split() && act_virtual_bits(1ull << ACT_WEAPON_R) == 0, "no virtual bit while one input");
+    CHECK(!act_split() && act_virtual_bits(ACT_BIT(ACT_WEAPON_R)) == 0, "no virtual bit while one input");
     p = parse("[Actions]\nEnable=1\nSplitDashWeaponR=1\n");
     CHECK(act_split_in(&p), "the flag splits");
     act_use_profile(&p);
-    CHECK(act_split() && act_virtual_bits(1ull << ACT_WEAPON_R) == ACT_VBIT_WEAPON_R && act_virtual_bits(1ull << ACT_DASH) == 0, "virtual bit for WeaponR only");
+    CHECK(act_split() && act_virtual_bits(ACT_BIT(ACT_WEAPON_R)) == ACT_VBIT_WEAPON_R && act_virtual_bits(ACT_BIT(ACT_DASH)) == 0, "virtual bit for WeaponR only");
     p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nWeaponR = pad:rtrigger\n");
     CHECK(act_split_in(&p), "binding WeaponR splits");
     p = parse("[Actions]\nEnable=1\n[Actions.Kbm.Weapon.Bow]\nWeaponR = mouse:right\n");
@@ -650,7 +650,7 @@ static void test_weapon_r(void) {
 
 // One input for Interact and Dodge (the quest box): Interact first, then the others
 static void test_gate(void) {
-    const uint64_t I = 1ull << ACT_INTERACT, D = 1ull << ACT_DODGE, X = 1ull << ACT_ATTACK_X;
+    const ActMask I = ACT_BIT(ACT_INTERACT), D = ACT_BIT(ACT_DODGE), X = ACT_BIT(ACT_ATTACK_X);
     ActProfile p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nInteract = pad:west\nDodge = pad:west\n");
     act_use_profile(&p);
     CHECK(act_interact_share(0) == 0, "Dodge and Interact on one input: told apart by the state, nothing to try first: %llx", (unsigned long long)act_interact_share(0));
@@ -675,7 +675,7 @@ static void test_gate(void) {
     CHECK(act_gate(&g, D, D, false, 100, 5) == D && act_gate(&g, I, D, false, 101, 5) == I && act_gate(&g, I | X, D, false, 102, 5) == (I | X), "no ambiguity: as it is");
     // pressed on a box: Interact only; the action changes: the others stay off for the whole hold
     g = (ActGate){0};
-    uint64_t both = I | D;
+    ActMask both = I | D;
     CHECK(act_gate(&g, both, D, false, 200, 5) == I, "frame 0: Interact only");
     CHECK(act_gate(&g, both, D, false, 202, 5) == I, "frame 2: Interact only");
     CHECK(act_gate(&g, both, D, true, 204, 5) == I, "the action changed: an interaction");
@@ -911,9 +911,9 @@ static void test_scopes(void) {
     // the chord's X is not the bar's
     ActProfile q = parse("[Actions]\nEnable=1\n");
     act_use_profile(&q);
-    CHECK(act_view(ACT_VIEW_MB1 | ACT_VIEW_BAR, 0, 1ull << ACT_CHORD_XA, false) == 0x1000, "chord with the bar open: X only");
+    CHECK(act_view(ACT_VIEW_MB1 | ACT_VIEW_BAR, 0, ACT_BIT(ACT_CHORD_XA), false) == 0x1000, "chord with the bar open: X only");
     // ---- town and menus are not state-scoped
-    CHECK(act_view(ACT_VIEW_TOWN, 0, 1ull << ACT_TOWN_INTERACT, false) == 0x2000 && act_view(ACT_VIEW_MB2, 0, 1ull << ACT_MENU_CANCEL, false) == 0x4000, "town and menus as ever");
+    CHECK(act_view(ACT_VIEW_TOWN, 0, ACT_BIT(ACT_TOWN_INTERACT), false) == 0x2000 && act_view(ACT_VIEW_MB2, 0, ACT_BIT(ACT_MENU_CANCEL), false) == 0x4000, "town and menus as ever");
     #undef SAMPLE
     #undef VIEW
 }
@@ -962,7 +962,7 @@ static void test_menu_confirm_policy(void) {
 static void test_crouch_not_moving(void) {
     ActProfile p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nCrouch = pad:west\nDodge = pad:south\n");
     act_use_profile(&p);
-    uint64_t crouch = 1ull << ACT_CROUCH, dodge = 1ull << ACT_DODGE;
+    uint64_t crouch = ACT_BIT(ACT_CROUCH), dodge = ACT_BIT(ACT_DODGE);
     const uint32_t stick = 0x10000;  // the left stick pushed up (engine word)
     int views[] = {ACT_VIEW_MB1, ACT_VIEW_SHEATHED, ACT_VIEW_HUNT_ANY};
     for (int i = 0; i < 3; i++) {
@@ -1055,7 +1055,7 @@ static void test_hunter_arts(void) {
 
 // SprintSheathes: one sheathe per new press of Dash, weapon out, Dash and WeaponR on separate inputs
 static void test_sprint_sheathe(void) {
-    const uint64_t D = 1ull << ACT_DASH, R = 1ull << ACT_WEAPON_R;
+    const ActMask D = ACT_BIT(ACT_DASH), R = ACT_BIT(ACT_WEAPON_R);
     const int OUT = ACT_VIEW_MB1;
     ActSprintSheathe s;
     // off (the default): nothing, and the ini says nothing
@@ -1134,7 +1134,7 @@ static void test_sprint_sheathe(void) {
 
 // Sheathe: its own input, presses no button; a new press with the weapon out asks once
 static void test_sheathe_key(void) {
-    const uint64_t K = 1ull << ACT_SHEATHE;
+    const ActMask K = ACT_BIT(ACT_SHEATHE);
     const int OUT = ACT_VIEW_MB1;
     ActSheatheKey s;
     ActProfile p = parse("[Actions]\nEnable=1\n[Actions.Kbm]\nSheathe = key:r\n");
@@ -1166,9 +1166,72 @@ static void test_sheathe_key(void) {
     act_use_profile(&p);
 }
 
+// SheatheRun: the sheathe with the weapon out (once a press, as Sheathe), the dash button with it away. It is the first
+// action past the 64th: the set, its sampling, the gate and the ini have to carry it
+static void test_sheathe_run(void) {
+    const ActMask K = ACT_BIT(ACT_SHEATHE_RUN);
+    const int OUT = ACT_VIEW_MB1, E = ACT_PAD + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+    CHECK(ACT_SHEATHE_RUN >= 64 && (uint64_t)K == 0 && (uint64_t)(K >> 64) != 0, "past the low 64 bits");
+    ActSheatheKey s;
+    ActProfile p = parse("[Actions]\nEnable=1\n[Actions.Kbm]\nSheatheRun = key:r\n");
+    act_use_profile(&p);
+    CHECK(p.dev[1].base[ACT_SHEATHE_RUN].set && act_find("sheathe run") == ACT_SHEATHE_RUN && !act_default_binding(ACT_SHEATHE_RUN, 0) &&
+          !act_default_binding(ACT_SHEATHE_RUN, 1) && act_default_switch(ACT_SHEATHE_RUN) == -1, "parsed, no defaults");
+    char text[2048];
+    act_format(&p, text, sizeof text);
+    CHECK(strstr(text, "SheatheRun = key:R"), "written: %s", text);
+    CHECK(act_row_of(ACT_SHEATHE_RUN) == row_named("SheatheRun"), "own row");
+    // the button: only with the weapon away (R, or ZR with the second Control Type), standing or moving
+    CHECK(act_view(OUT, 0, K, false) == 0 && act_view(OUT, 0x10000, K, false) == 0x10000, "weapon out: presses nothing");
+    CHECK(act_view(ACT_VIEW_SHEATHED, 0, K, false) == 0x200 && act_view(ACT_VIEW_SHEATHED, 0x10000, K, false) == 0x10200, "weapon away: R");
+    CHECK(act_view(ACT_VIEW_SHEATHED, 0, K, true) == 0x800, "second Control Type: ZR");
+    CHECK(act_view(ACT_VIEW_TOWN, 0, K, false) == 0 && act_view(ACT_VIEW_MB2, 0, K, false) == 0, "nothing in town or the menus");
+    CHECK(act_virtual_bits(K) == 0, "never the weapon's R");
+    // the sheathe: once a press, with the weapon out; Sheathe's own press is another
+    memset(&s, 0, sizeof s);
+    CHECK(!act_sheathe_run_key(&s, OUT, 0, 10) && !act_sheathe_run_key(&s, OUT, ACT_BIT(ACT_SHEATHE), 11), "not held");
+    CHECK(act_sheathe_run_key(&s, OUT, K, 12) && act_sheathe_run_key(&s, OUT, K, 12), "the press (twice in one update)");
+    CHECK(!act_sheathe_run_key(&s, OUT, K, 13) && !act_sheathe_run_key(&s, OUT, 0, 14) && act_sheathe_run_key(&s, OUT, K, 15), "held: once");
+    memset(&s, 0, sizeof s);
+    CHECK(!act_sheathe_key(&s, OUT, K, 16), "not Sheathe's");
+    int views[] = {ACT_VIEW_SHEATHED, ACT_VIEW_HUNT_ANY, ACT_VIEW_MB1 | ACT_VIEW_BAR, ACT_VIEW_TOWN, ACT_VIEW_MB2};
+    for (int i = 0; i < 5; i++) {
+        memset(&s, 0, sizeof s);
+        CHECK(!act_sheathe_run_key(&s, views[i], K, 20) && !act_sheathe_run_key(&s, OUT, K, 21), "view %x: no, nor held on (a run into a draw)", views[i]);
+    }
+    // sampled, held and pulsed
+    ActSnap sn;
+    ActHost h = (ActHost){NULL, fake_held, map_sources, 0, 0, false, false, 800};
+    release_all();
+    h.sw_word = map_word();
+    act_sample(&h, &sn);
+    press(SDL_SCANCODE_R);
+    h.sw_word = map_word();
+    act_sample(&h, &sn);
+    CHECK((sn.hold[0] >> ACT_SHEATHE_RUN & 1) && (sn.pulse[0] >> ACT_SHEATHE_RUN & 1), "R holds it");
+    act_sample(&h, &sn);
+    CHECK((sn.hold[0] >> ACT_SHEATHE_RUN & 1) && !(sn.pulse[0] >> ACT_SHEATHE_RUN & 1), "no second press");
+    release_all();
+    // on Interact's input: both halves of the share table carry it
+    p = parse("[Actions]\nEnable=1\n[Actions.Kbm]\nSheatheRun = key:r\nInteract = key:r\n");
+    act_use_profile(&p);
+    CHECK(act_interact_share(0) == K, "shared with Interact");
+    ActGate g = {0};
+    CHECK(act_gate(&g, ACT_BIT(ACT_INTERACT) | K, act_interact_share(0), false, 100, 5) == ACT_BIT(ACT_INTERACT), "Interact first");
+    // the Simple layout: it takes the button from Sprint, and the town's run keeps it
+    p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nDash = pad:rshoulder\nTownRun = pad:rshoulder\n");
+    ActBinding b = {true, 1, {{1, {E}}}};
+    act_row_set(&p, 0, row_named("SheatheRun"), &b);
+    CHECK(act_row_claim(&p, 0, row_named("SheatheRun"), E, map_sources, NULL, false) & 1ull << row_named("Sprint"), "Sprint gives it up");
+    CHECK(p.dev[0].base[ACT_DASH].set && !p.dev[0].base[ACT_DASH].n && p.dev[0].base[ACT_TOWN_RUN].n == 1 &&
+          p.dev[0].base[ACT_TOWN_RUN].alt[0].code[0] == E, "the town still runs with it");
+    p = parse("[Actions]\nEnable=1\n");
+    act_use_profile(&p);
+}
+
 // ChordRXA: its own input, presses no button; a new press in a hunt with a weapon, out or away, asks once
 static void test_chord_rxa(void) {
-    const uint64_t K = 1ull << ACT_CHORD_RXA;
+    const ActMask K = ACT_BIT(ACT_CHORD_RXA);
     ActSheatheKey s;
     ActProfile p = parse("[Actions]\nEnable=1\n[Actions.Pad]\nChordRXA = pad:lshoulder\n");
     act_use_profile(&p);
@@ -1209,7 +1272,7 @@ static void test_camera_keys(void) {
               "%s parsed, no defaults", names[i]);
         CHECK(act_row_of(id) == row_named(names[i]) && act_ew_bits(id, false) == 0 && act_view_of(id) == ACT_VIEW_MB1,
               "%s: own hunt row, no button", names[i]);
-        CHECK(act_view(ACT_VIEW_MB1, 0, 1ull << id, false) == 0 && act_view(ACT_VIEW_SHEATHED, 0, 1ull << id, false) == 0,
+        CHECK(act_view(ACT_VIEW_MB1, 0, ACT_BIT(id), false) == 0 && act_view(ACT_VIEW_SHEATHED, 0, ACT_BIT(id), false) == 0,
               "%s presses nothing", names[i]);
     }
     ActSnap sn;
@@ -1365,6 +1428,7 @@ int main(void) {
     test_hunter_arts();
     test_sprint_sheathe();
     test_sheathe_key();
+    test_sheathe_run();
     test_chord_rxa();
     test_camera_keys();
     test_confirm_target();
