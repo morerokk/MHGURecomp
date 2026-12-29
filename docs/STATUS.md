@@ -667,6 +667,36 @@ call. As the poster: 40101 set, 40102 unlocked. Not the poster, On: "[deviant] q
 else: it counts here too", set, 40102 unlocked. Off: not set. 40102 (locked), On: "not unlocked in this save", not set.
 Rig: C:\MHGURecompile\scratch-deviant (hunt.sh; the harness code isn't kept). Not checked yet: two real players.
 
+## Late join: a quest joined after its host departed (2026-12-28)
+
+runtime/hle/latejoin.c (its header has the design), `[Multiplayer] LateJoin` (default On), the settings' Hub page. Every
+game says once a second which slot it plays and that it can do this (F_AUX 0xED: slot, version, and from the quest's host:
+open, quest, places, seconds since the departure). The host's quest is open while the hunt is on (sQuest +0x50 = 2) and
+every hunter in it has said so; only then do the hub's games put its record back to "recruiting". Otherwise it stays closed
+as in the original game, also for a hunter whose own game has the setting off. The Quest Board's ribbon says "Late Join:
+Open" or "Late Join: Closed" instead of "In Progress" (0x81171c draws the rows, texts 1/0x23 and 1/0x24).
+
+Checked with three instances on one PC: the host alone, then two latecomers at once and one after the other; an early and a
+late joiner; leaving and coming back; a player who enters the hub only after the departure; two quests in a row; the quest's
+end and rewards; the same monster HP, rows, positions and list colours in all games; a hit of the latecomer counts
+everywhere; Palicos (with two hunters each brings one, with a third they leave); an early joiner without it (closed, opens
+when that one leaves); a hub member without it (sees "In Progress", is refused); everybody departing together (unchanged).
+
+Two traps in the game's own code. Somebody signed up but not at the gate yet lost the place when another latecomer was let
+in: the start goes out again and event 11 drops the sign-up. The board builds its rows from the first record of a quest, so
+an early joiner in a lower slot than the host hid the open quest (0x3e1c04).
+
+The same file also runs as a Forge plugin for emulators (github.com/Huss3A/MHGU-LateJoin); that one was played with four
+players and with Prowlers (host, early joiner, latecomer). After joining, a monster can stand in the wrong place until its
+next action. Untested: four players with this build itself, real internet latency.
+
+Crossplay hubs (2026-12-29): F_AUX doesn't reach the emulators, so there the same 16 bytes go out as UDP broadcasts on port
+47319 inside the hub's network, which is what the plugin sends and hears. A slot belongs to the first address that speaks for
+it. An emulator without the plugin says nothing, so a quest with it in stays closed. Checked with two instances and a Ryujinx
+1.4.0 with plugin 1.0.0 in one hub, over this port's own Ryujinx server: the Ryujinx hunter late into our quest, then one of
+ours into that same quest; one of ours into the Ryujinx hunter's quest; Ryujinx without the plugin as early joiner (closed).
+HP, hunters and rows agreed in all games. Untested: suyu-style rooms, several emulators, crossplay over the internet.
+
 ## Quest 713 "Research Team's First Rodeo": black screen after the clear (2026-11-07, not a port bug)
 
 A player's log: black screen right after "quest photo requested", seconds into the quest, with an instant-clear cheat on.

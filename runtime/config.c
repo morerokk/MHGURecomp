@@ -149,6 +149,7 @@
     .ldn_room_serve_port = 24872,                                                                   \
     .sync_small_monsters = 1,                                                                       \
     .lag_compensation = 1,                                                                          \
+    .late_join = 1,                                                                                 \
     .share_urgent = 1,                                                                              \
     .share_deviant = 1,                                                                             \
     /* [Monster HP, Village Quests] */                                                              \
@@ -640,6 +641,13 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "LagCompensation = On\n"
     "\n"
+    "; Experimental. A quest of the hub can still be joined after its host has departed: it stays on the Quest Board until\n"
+    "; the hunt is over, and the newcomer goes to the gate as usual. Every hunter in that quest needs this On (and a\n"
+    "; version of the port that has it): otherwise the quest closes when it departs, as in the original game.\n"
+    "; Emulator players in a crossplay hub need the Late Join Forge plugin for it.\n"
+    "; Default: On\n"
+    "LateJoin = On\n"
+    "\n"
     "; Clearing an Urgent quest posted by someone else also counts for you, if you have unlocked it yourself. The\n"
     "; original game only counts it for the hunter who posted it. This only changes your own save, the others in the\n"
     "; quest have their own setting.\n"
@@ -1107,6 +1115,7 @@ const ConfigSetting g_settings[] = {
      "Online,DoNotDisturb|DND|Busy,Offline|AppearOffline|Invisible", NULL, false, ERR_MISC},
     ON_OFF("Multiplayer", "SyncSmallMonsters", sync_small_monsters, false),
     ON_OFF("Multiplayer", "LagCompensation", lag_compensation, false),
+    ON_OFF("Multiplayer", "LateJoin", late_join, false),
     ON_OFF("Multiplayer", "ShareUrgentCredit", share_urgent, false),
     ON_OFF("Multiplayer", "ShareDeviantCredit", share_deviant, false),
     {"Monster HP", "1Player|1Players", SET_FACTOR, F(hp.scale[0]), 0, HP_SCALE_MIN, HP_SCALE_MAX, NULL, NULL, false, ERR_HP},

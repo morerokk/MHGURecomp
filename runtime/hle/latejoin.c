@@ -1,0 +1,678 @@
+// Late join ([Multiplayer] LateJoin): a quest of the hub can be joined after its host has departed. The game closes it at
+// the departure: each game keeps a record per player of the quest that player posted, and the record goes from
+// "recruiting" to "departed". Here it goes back to recruiting for the players still in the hub; the newcomer boards and
+// stands by at the gate as usual, the host then sends the quest's start again, and the games already in the quest let the
+// new hunter in, as the quest's own setup would have:
+// - the newcomer's game loads the quest alone (the games in it are long past the start handshake), with the data the
+//   others sent at their start: the starting areas and the roll that picks the monsters' rows (HP, size);
+// - the others give the newcomer a hunter, a row in the name list and the map colour, and send again what a game only
+//   says once: loading finished, the hunter's last action, the monsters and their last action, the quest clock;
+// - Palicos: with two hunters one each, with three or four none (the game's rule at a quest's start).
+//
+// All of that takes every game in the quest: one without it never shows the newcomer. So each game says once a second
+// which slot it plays and that it can do this (Hello), and the quest's host adds whether its quest is open, with the
+// quest and its players. Only a quest whose host says open is shown as one to join; otherwise it stays "departed", as in
+// the original game. Open: the hunt is on (not loading, not over) and every hunter in it has said Hello.
+//
+// Crossplay (a Ryujinx LDN lobby or a suyu-style room): F_AUX doesn't travel there, so Hello goes as a UDP broadcast on
+// port 47319 of the local play network, which is what the emulators' Late Join Forge plugin (this file ported to Forge)
+// sends and listens to. An emulator without the plugin says nothing: a quest with that hunter in it stays closed.
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../config.h"
+#include "../hle.h"
+#include "../mods.h"
+#include "../net/net.h"
+#include "../settings_locale.h"
+
+#define UI_TEXT(value) value  // a text of runtime/settings_locale.h, for tests/test_settings_locale.py
+
+// ---- the game (1.4.0, runtime addresses)
+#define FN_EVENT      0x005bdba0u  // (hall, event, u32 *data, ...): what happens to the quests of the hub's players
+#define FN_START      0x005bf934u  // (hall): the host's quest starts for everybody who stands by
+#define FN_SETUP      0x00205d74u  // (sQuest): one step of the quest's setup, +0xc8 = the step
+#define FN_SEND       0x00dbabf4u  // (network, message, to, flags, id, ...): to = a slot, or 0x1000 / 0x1040 everybody
+#define FN_LOADED     0x004197b8u  // (receiver, message, received, from): "loading finished"
+#define FN_PRESENT    0x005c06b4u  // (hall, slot): is that player in the quest that starts?
+#define FN_LEADER     0x005c0714u  // (hall): are we the one who leads the start handshake?
+#define FN_START_MSG  0x005ad71cu  // (sQuest, message, from): a start message arrives
+#define FN_EM_ACTION  0x003f4554u  // (receiver, message, received, from): a monster's action arrives
+#define FN_LIST       0x003e1c04u  // (net): the records -> the Quest Board's four entries
+#define FN_BOARD      0x0081171cu  // (widget, chosen row, 4 entries): the Quest Board's list is drawn
+#define FN_GAME_TEXT  0x0075bc7cu  // (texts, file, id) -> char *
+#define FN_HUD        0x00866324u  // (uUIHud): the list of who is in the quest is made anew
+
+#define G_HALL        0x01a38d74u  // -> ->: the hub ("hall") object
+#define G_SQUEST      0x01a38d28u  // (these five: pointer to a pointer)
+#define G_SPLAYER     0x01a38d80u
+#define G_SOTOMO      0x01a38bbcu  // the Palicos
+#define G_LINKS       0x01a38bc4u
+#define G_NETWORK_P   0x01a38d7cu
+#define G_NETWORK     0x01a843f0u  // sNetwork *
+#define G_GAMECONTROL 0x01a8ca48u  // sGameControl *
+#define G_COLOURS     0x01a38bd8u
+#define G_HUD_BLOCK   0x01a40834u
+#define G_HUD_NAMES   0x01a3ff84u  // pointer to the name window's class
+#define G_ROW_PANES   0x01a402fcu
+
+#define HALL_NET      0xd84u       // hall: the net object with the quest records
+#define HALL_SIGNED   0xaf18u  // u8: we signed up for a quest at the Quest Board
+#define REC_SIZE      0x2828u      // one record per player, from the net object's start
+#define REC_STATE     0xb8u        //   0 none, 1 recruiting, 2 departed
+#define REC_QUEST     0xbcu
+#define REC_PLACES    0xc0u        //   u8 places, u8 joined (a bit per slot), u8 standing by, u8 -
+#define NET_MEMBER    0xa90u       // sNetwork: u32 per slot: 1 in the hub, 3 with us in the quest, 4 in a quest without us
+#define SQ_CLOCK_SYNC 0x30u        // sQuest: u16, the second the clock was last corrected for the others
+#define SQ_STATE      0x50u        // u8: 2 = the hunt is on
+#define SQ_STEP       0xc8u
+#define SQ_ACTIVE     0xd0u        // not 0 in a quest
+#define SQ_LOADED     0x166fu      // a byte per slot: that player's "loading finished"
+#define BOARD_ENTRY   0x2858u      // a quest of the board: +0 its id (0 none), +8 u32 seconds since the departure
+#define BOARD_SLOT    0x2828u      //   whose
+#define BOARD_GONE    0x282du      //   u8: departed: the ribbon "In Progress", and it can't be joined
+#define TXT_FILE      1u
+#define TXT_PROGRESS  0x23u        // "In Progress"
+#define UNITS         0x1cu        // sPlayer / sOtomo: the four slots' hunters / Palicos
+#define INFO          0x560u       // a hunter's (Palico's) data, one per slot
+#define UNIT_SLOT     0x1051u
+
+#define VT_START      0x01944228u  // messages, by their vtable: a start message (+8 u8 type)
+#define VT_LOADED     0x01944390u
+#define VT_EM_SET     0x01944318u  // the monsters: three messages the leader sends once
+#define VT_EM_CONTACT 0x01944430u
+#define VT_EM_ARRIVE  0x019443e0u
+#define VT_EM_ACTION  0x01941484u  // +0xc u16: the monster
+#define VT_PL_ACTION  0x019421a4u
+
+#define MAGIC     0xEDu            // aux message (net/ldn.c lists the others)
+#define VERSION   1u               // of how a newcomer is let in: games with another one don't mix
+#define HELLO_NS  1000000000ull
+#define STALE_NS  20000000000ull   // (a game says nothing while it loads)
+#define MS        1000000ull
+
+typedef struct { uint8_t magic, slot, version, open; uint32_t quest, places, seconds; } Hello;  // (seconds: since its departure)
+typedef struct { uint32_t mgr, flags, id, n, body[48]; } Msg;  // one of our own messages, kept to be sent again
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static Hello g_hello[4];           // the others' last (g_lock)
+static uint64_t g_heard[4];        // when; 0: never
+
+static bool g_was_quest;
+static bool g_we_late;             // we are the newcomer, until our quest's setup is done
+static uint32_t g_step = 99;       // the setup's step
+static uint32_t g_late, g_rebuild; // players let in after the departure; those whose data must be set up here (a bit per slot)
+static uint64_t g_start_at, g_spawn_at[4], g_again_at[4];
+static int g_again[4];             // rounds left of what the newcomer has to hear again
+static uint32_t g_own_quest, g_own_places;  // our own record while it was recruiting; quest 0: we posted none
+static uint32_t g_opened;          // the others' records open here because their host says so (a bit per slot)
+static uint32_t g_signed;          //   ... that we signed up for
+static bool g_restart;             // the host: the start was just sent again (the record closes for a moment)
+static uint32_t g_touched;         //   ... that were, since the quest was posted
+static uint32_t g_recolour;        // whose row in the list still has the old colour: hunters (bits 0-3), Palicos (4-7)
+static Msg g_loaded, g_action, g_start[2], g_em[24], g_em_action[8];
+static uint32_t g_ems;
+static uint32_t g_their[4][4], g_block[4];  // newcomer: the others' start data (the message's words 2-5)
+static bool g_have_their[4], g_have_block;
+static uint32_t g_msg, g_hud_block, g_ribbon[2];  // guest memory
+static uint64_t g_departed;        // when our quest began
+static int g_drawn = -1, g_ribbons;  // while the board is drawn: the next row with a ribbon; which of them are open (a bit each)
+
+static bool sane(uint32_t a) { return a >= 0x10000 && !(a & 3); }
+static uint32_t global(uint32_t at) { uint32_t p = LD32(at); return sane(p) ? LD32(p) : 0; }
+static uint32_t own(void) { uint32_t g = LD32(G_GAMECONTROL); return sane(g) ? LD32(g + 0x30) : 9; }
+static uint32_t member(uint32_t i) { uint32_t n = LD32(G_NETWORK); return sane(n) && i < 4 ? LD32(n + NET_MEMBER + 4 * i) : 99; }
+static bool in_quest(void) { uint32_t q = global(G_SQUEST); return sane(q) && LD32(q + SQ_ACTIVE) != 0; }
+static uint32_t record(uint32_t i) {
+    uint32_t h = global(G_HALL), n = sane(h) ? LD32(h + HALL_NET) : 0;
+    return sane(n) && i < 4 ? n + REC_SIZE * i : 0;
+}
+static uint32_t hunters(void) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 4; i++) n += i == own() || member(i) == 3;
+    return n;
+}
+
+static uint32_t call5(Cpu *c, uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
+    uint32_t saved[16];
+    memcpy(saved, c->r, sizeof saved);
+    c->r[13] = (c->r[13] - 32) & ~7u;
+    for (int i = 0; i < 8; i++) ST32(c->r[13] + 4 * i, i ? 0 : a4);
+    c->r[0] = a0, c->r[1] = a1, c->r[2] = a2, c->r[3] = a3;
+    guest_call(c, fn);
+    uint32_t r = c->r[0];
+    memcpy(c->r, saved, sizeof saved);
+    return r;
+}
+#define CALL(fn, a0, a1, a2, a3) call5(c, fn, a0, a1, a2, a3, 0)
+#define VCALL(obj, slot, a1) CALL(LD32(LD32(obj) + (slot)), obj, a1, 0, 0)
+
+// ---- who can do this
+static bool active(void) { return config_live_late_join() && ldn_net_up(); }
+static bool can(uint32_t i, Hello *out) {
+    if (i > 3 || !active()) return false;
+    pthread_mutex_lock(&g_lock);
+    bool ok = g_heard[i] && plat_now_ns() - g_heard[i] < STALE_NS && g_hello[i].version == VERSION;
+    if (ok && out) *out = g_hello[i];
+    pthread_mutex_unlock(&g_lock);
+    return ok;
+}
+// We are in a quest, and everybody in it can let a newcomer in.
+static bool quest_able(void) {
+    if (!active() || !in_quest()) return false;
+    for (uint32_t i = 0; i < 4; i++)
+        if (i != own() && member(i) == 3 && !can(i, NULL)) return false;
+    return true;
+}
+static bool quest_open(void) {
+    uint32_t q = global(G_SQUEST);
+    return quest_able() && LD8(q + SQ_STATE) == 2;
+}
+
+void latejoin_aux_received(const void *data, uint32_t len) {
+    Hello m;
+    if (len != sizeof m) return;
+    memcpy(&m, data, sizeof m);
+    if (m.magic != MAGIC || m.slot > 3) return;
+    pthread_mutex_lock(&g_lock);
+    g_hello[m.slot] = m;
+    g_heard[m.slot] = plat_now_ns();
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---- crossplay
+// To every other game: the link's F_AUX, or in crossplay a UDP broadcast (as the plugin sends).
+static void send_all(const void *m, uint32_t len) {
+    if (!ldn_crossplay()) { ldn_send_aux(m, len); return; }
+    VPacket p = {ldn_own_ip(), ldn_broadcast_ip(), LATEJOIN_UDP_PORT, LATEJOIN_UDP_PORT, VPROTO_UDP, 0, 0};
+    ldn_send(&p, m, len);
+}
+// Nothing vouches for the slot such a message names, so (as in net/hitsync.c) a slot belongs to the address that named it
+// first, for as long as it keeps saying so or until the slot is empty, and an address has one slot.
+static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];  // (g_lock)
+void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
+    const uint8_t *m = data;
+    if (!ldn_crossplay() || len != sizeof(Hello) || m[0] != MAGIC || m[1] > 3) return;
+    if (!src_ip || src_ip == ldn_own_ip() || m[1] == own()) return;  // (a broadcast comes back to its sender)
+    uint32_t slot = m[1];
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&g_lock);
+    bool other = false;  // (this address holds another slot)
+    for (uint32_t i = 0; i < 4; i++) other |= i != slot && g_udp_slot[i].ip == src_ip && now - g_udp_slot[i].seen < STALE_NS;
+    bool ok = !other && (g_udp_slot[slot].ip == src_ip || !g_udp_slot[slot].ip || now - g_udp_slot[slot].seen >= STALE_NS);
+    if (ok) g_udp_slot[slot].ip = src_ip, g_udp_slot[slot].seen = now;
+    pthread_mutex_unlock(&g_lock);
+    if (ok) latejoin_aux_received(data, len);
+}
+static void forget(uint32_t i) {  // that slot's player is gone
+    pthread_mutex_lock(&g_lock);
+    g_heard[i] = 0, g_udp_slot[i].ip = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---- who can do it
+static void say_hello(uint64_t now) {
+    static uint64_t last;
+    static Hello was;
+    uint32_t me = own(), r = record(me);
+    if (me > 3 || !r) return;
+    Hello m = {MAGIC, (uint8_t)me, VERSION, 0, 0, 0};
+    if (quest_open() && LD32(r + REC_STATE) == 1)
+        m.open = 1, m.quest = LD32(r + REC_QUEST), m.places = LD32(r + REC_PLACES), m.seconds = (uint32_t)((now - g_departed) / 1000000000ull);
+    if (now - last < HELLO_NS && !memcmp(&m, &was, sizeof m)) return;
+    if (m.open != was.open) LOG("[latejoin] our quest is %s for late joiners\n", m.open ? "open" : "closed");
+    last = now, was = m;
+    send_all(&m, sizeof m);
+}
+
+// ---- the records
+static void left(uint32_t i) {  // that player is out of the quest: out of every record's joined and standing by
+    for (uint32_t k = 0; k < 4; k++) {
+        uint32_t r = record(k);
+        if (r && LD32(r + REC_STATE) == 1) ST32(r + REC_PLACES, LD32(r + REC_PLACES) & ~(0x00010100u << i));
+    }
+    g_own_places &= ~(0x00010100u << i);
+    g_late &= ~(1u << i);
+}
+
+// Signed up for a quest that has departed and is open (not at the gate yet): its start was sent again for somebody else.
+// The game takes that for "they left without us" (event 11) and drops our sign-up, but the quest's record keeps our place:
+// the gate didn't take us any more, nor the board ("full" with four).
+static bool signed_up_late(void) {
+    uint32_t h = global(G_HALL);
+    return !in_quest() && (g_signed & g_opened) && sane(h) && LD8(h + HALL_SIGNED);
+}
+static void keep_records(Cpu *c) {
+    uint32_t me = own();
+    if (me > 3 || !record(me)) return;
+    bool quest = in_quest();
+    if (g_was_quest && !quest) left(me);
+    g_was_quest = quest;
+    // Our own quest: recruiting again for as long as it is open. Only the host's own record: every hunter who departed
+    // with others has the quest in the own record too, and 0x5c0d20 takes one whose record isn't at "departed" for gone.
+    uint32_t r = record(me), st = LD32(r + REC_STATE), id = LD32(r + REC_QUEST);
+    if (st == 0) g_own_quest = 0;
+    if (st == 1 && !quest) g_departed = plat_now_ns();  // (until it departs)
+    if (st == 1 && quest && !quest_open()) ST32(r + REC_STATE, 2);
+    else if (st == 1) g_own_quest = id, g_own_places = LD32(r + REC_PLACES);
+    else if (st == 2 && id && id == g_own_quest && quest_open()) {
+        // (whoever had signed up but wasn't at the gate was left behind, their game dropped it: the place is free again)
+        if (!g_restart) g_own_places &= ~0xff00u | (g_own_places >> 8 & 0xff00u);
+        g_restart = false;
+        ST32(r + REC_PLACES, g_own_places);
+        ST32(r + REC_STATE, 1);
+    }
+    if (quest || LD32(r + REC_STATE) == 2) return;
+    // In the hub: the others' quests, as their hosts say.
+    for (uint32_t i = 0; i < 4; i++) {
+        if (i == me) continue;
+        uint32_t bit = 1u << i;
+        r = record(i), st = LD32(r + REC_STATE), id = LD32(r + REC_QUEST);
+        Hello h;
+        bool open = can(i, &h) && h.open && h.quest == id;
+        if (st == 1) g_signed = (g_signed & ~bit) | (LD8(r + REC_PLACES + 1) >> me & 1 ? bit : 0);
+        if (st == 0) g_opened &= ~bit, g_touched &= ~bit, g_signed &= ~bit;
+        else if (open && member(i) != 1 && (st == 2 || !(g_opened & bit))) {  // (1: we came to the hub after its departure)
+            ST32(r + REC_PLACES, h.places);
+            ST32(r + REC_STATE, 1);
+            g_opened |= bit, g_touched |= bit;
+            LOG("[latejoin] slot %u's quest can be joined late (places / players %08x)\n", i, h.places);
+        } else if (st == 1 && (g_opened & bit) && !open) {
+            if ((g_signed & bit) && signed_up_late()) {  // over before we got to it: now they did leave without us
+                uint32_t saved[16];
+                memcpy(saved, c->r, sizeof saved);
+                c->r[0] = global(G_HALL), c->r[1] = 11, c->r[2] = 0;
+                fnhook_call_original(c, FN_EVENT);
+                memcpy(c->r, saved, sizeof saved);
+            }
+            ST32(r + REC_STATE, 2);
+            g_opened &= ~bit;
+            LOG("[latejoin] slot %u's quest can't be joined any more\n", i);
+        } else if (st == 2 && (g_touched & bit) && member(i) == 1) {
+            // (its host is back in the hub: over. The game clears only the records it closed itself.)
+            ST32(r + REC_STATE, 0), ST32(r + REC_QUEST, 0), ST32(r + REC_PLACES, 0);
+            g_touched &= ~bit;
+        }
+    }
+}
+
+// The board shows a quest once: the first record at "departed" takes everybody with the same id into its entry. Whoever left
+// with the host has the quest in the own record too, so with a lower number than the host the entry became theirs (no places,
+// departed) and the host's open one was never shown. An id's lowest byte is the poster's number + 1.
+static void list(Cpu *c) {
+    uint32_t hid = 0;
+    if (active() && !in_quest())
+        for (uint32_t k = 0; k < 4; k++) {
+            uint32_t r = record(k), id = r ? LD32(r + REC_QUEST) : 0, host = (id & 0xff) - 1, h = host != k ? record(host) : 0;
+            if (r && h && LD32(r + REC_STATE) == 2 && LD32(h + REC_STATE) == 1 && LD32(h + REC_QUEST) == id)
+                ST32(r + REC_STATE, 0), hid |= 1u << k;
+        }
+    fnhook_call_original(c, FN_LIST);
+    for (uint32_t k = 0; k < 4; k++) if (hid >> k & 1) ST32(record(k) + REC_STATE, 2);
+}
+
+// ---- the Quest Board: a quest that departed has a ribbon, and one that can be joined all the same has it too; it says
+// which of the two it is.
+static void board(Cpu *c) {
+    uint32_t e = c->r[2], put = 0;
+    if (!sane(e) || !active() || in_quest()) { fnhook_call_original(c, FN_BOARD); return; }
+    int n = 0;
+    g_ribbons = 0;
+    for (uint32_t k = 0; k < 4; k++) {
+        uint32_t a = e + BOARD_ENTRY * k, slot = LD32(a + BOARD_SLOT);
+        if (!LD32(a)) continue;
+        Hello h;
+        bool open = slot < 4 && (g_opened >> slot & 1) && can(slot, &h);
+        if (open && !LD8(a + BOARD_GONE)) ST8(a + BOARD_GONE, 1), ST32(a + 8, h.seconds), put |= 1u << k;
+        if (LD8(a + BOARD_GONE)) g_ribbons |= open << n++;
+    }
+    static const char *const text[2] = {UI_TEXT("Late Join: Closed"), UI_TEXT("Late Join: Open")};
+    for (int i = 0; i < 2; i++) snprintf((char *)G2H(g_ribbon[i]), 64, "%s", settings_text(game_text_language(), text[i]));
+    g_drawn = 0;
+    fnhook_call_original(c, FN_BOARD);
+    g_drawn = -1;
+    for (uint32_t k = 0; k < 4; k++) if (put >> k & 1) ST8(e + BOARD_ENTRY * k + BOARD_GONE, 0);
+}
+static void game_text(Cpu *c) {
+    if (g_drawn >= 0 && c->r[1] == TXT_FILE && c->r[2] == TXT_PROGRESS) { RET(g_ribbon[g_ribbons >> g_drawn++ & 1]); return; }
+    fnhook_call_original(c, FN_GAME_TEXT);
+}
+
+// ---- messages kept
+static void keep(Msg *m, Cpu *c, uint32_t words) {
+    m->mgr = c->r[0], m->flags = c->r[3], m->id = LD32(c->r[13]), m->n = words;
+    for (uint32_t k = 0; k < words; k++) m->body[k] = LD32(c->r[1] + 4 * k);
+}
+static void keep_em(Cpu *c) {
+    Msg m;
+    keep(&m, c, 12);
+    for (uint32_t i = 0; i < g_ems; i++)
+        if (g_em[i].id == m.id && g_em[i].body[2] == m.body[2] && g_em[i].body[3] == m.body[3]) return;
+    if (g_ems < 24) g_em[g_ems++] = m;
+}
+static void keep_em_action(Cpu *c) {
+    uint32_t em = LD16(c->r[1] + 0xc), i = 0;
+    while (i < 7 && g_em_action[i].n && (g_em_action[i].body[3] & 0xffff) != em) i++;
+    keep(&g_em_action[i], c, 44);
+}
+static void send_again(Cpu *c, const Msg *m, uint32_t to) {  // to this player only
+    if (!m->n) return;
+    for (uint32_t k = 0; k < 48; k++) ST32(g_msg + 4 * k, k < m->n ? m->body[k] : 0);
+    call5(c, FN_SEND, m->mgr, g_msg, to, m->flags, m->id);
+}
+
+// ---- hooks: the start
+static void event(Cpu *c) {
+    uint32_t ev = c->r[1], who = sane(c->r[2]) ? LD32(c->r[2]) : 4;
+    if (!active()) { fnhook_call_original(c, FN_EVENT); return; }
+    if (ev == 20 && who < 4) {  // "this player departs with us"
+        uint32_t st = member(who);
+        if (quest_able() && st != 1) { RET(0); return; }  // (here already: the start was sent again for somebody else)
+        if ((st == 4 || st == 0) && !in_quest() && can(who, NULL)) {  // they left before us: we are the newcomer
+            ST32(LD32(G_NETWORK) + NET_MEMBER + 4 * who, 1);  // (3 is only accepted after 1)
+            g_we_late = who != own();
+        }
+    }
+    // 11: "the others left without us", every 3 to 4; 10, 17: the quest's players anew. All of them come with the start.
+    if ((ev == 10 || ev == 11 || ev == 17) && quest_able()) { RET(0); return; }
+    if (ev == 11 && signed_up_late()) {
+        for (uint32_t i = 0; i < 4; i++) if (member(i) == 3) CALL(0x42d8f4, LD32(G_NETWORK), i, 4, 0);
+        RET(0);
+        return;
+    }
+    if (ev == 21 && who < 4) left(who);
+    bool newcomer = ev == 20 && who < 4 && quest_able();
+    fnhook_call_original(c, FN_EVENT);
+    if (newcomer && who != own() && member(who) == 3) g_late |= 1u << who, g_rebuild |= 1u << who;
+}
+
+static bool alone(void) { return g_we_late && (g_step == 3 || g_step == 4); }
+static void setup(Cpu *c) {
+    uint32_t s = LD32(c->r[0] + SQ_STEP);
+    if (s == 0) {
+        g_recolour = 0, g_start[1].n = 0, g_ems = 0;
+        for (int i = 0; i < 8; i++) g_em_action[i].n = 0;
+    }
+    if (s == 15 && g_we_late) {
+        g_we_late = false;
+        LOG("[latejoin] we are in: quest set up\n");
+    }
+    g_step = s;
+    fnhook_call_original(c, FN_SETUP);
+}
+static void present(Cpu *c) {
+    if (alone()) RET(c->r[1] == own());
+    else fnhook_call_original(c, FN_PRESENT);
+}
+static void leader(Cpu *c) {
+    if (alone()) RET(1);
+    else fnhook_call_original(c, FN_LEADER);
+}
+// Start messages: type 1 each hunter's own 8 bytes, 2 the leader's block, 3 / 4 ready / go.
+static void start_message(Cpu *c) {
+    uint32_t sq = c->r[0], m = c->r[1], from = c->r[2];
+    if (!sane(m) || from > 3 || !active()) { fnhook_call_original(c, FN_START_MSG); return; }
+    uint32_t type = LD8(m + 8);
+    if (from != own() && can(from, NULL) && (g_we_late || member(from) == 4)) {  // sent again for us: used at our own start
+        uint32_t *to = type == 1 ? g_their[from] : type == 2 ? g_block : NULL;
+        if (to) for (uint32_t k = 0; k < 4; k++) to[k] = LD32(m + 8 + 4 * k);
+        if (type == 1) g_have_their[from] = true;
+        if (type == 2) g_have_block = true;
+        return;
+    }
+    if (g_we_late && from == own() && type == 2) {
+        for (uint32_t i = 0; i < 4; i++) {
+            if (!g_have_their[i]) continue;
+            g_have_their[i] = false;
+            for (uint32_t k = 0; k < 48; k++) ST32(g_msg + 4 * k, k >= 2 && k < 6 ? g_their[i][k - 2] : 0);
+            uint32_t saved[16];
+            memcpy(saved, c->r, sizeof saved);
+            c->r[0] = sq, c->r[1] = g_msg, c->r[2] = i;
+            fnhook_call_original(c, FN_START_MSG);
+            memcpy(c->r, saved, sizeof saved);
+        }
+        if (g_have_block) for (uint32_t k = 0; k < 4; k++) ST32(m + 8 + 4 * k, g_block[k]);
+        else LOG("[latejoin] the host's start data is missing: the monsters' HP may differ\n");
+        g_have_block = false;
+    }
+    fnhook_call_original(c, FN_START_MSG);
+}
+
+static void send(Cpu *c) {
+    uint32_t m = c->r[1], vt = sane(m) && active() ? LD32(m) : 0;
+    switch (vt) {
+    case VT_LOADED: if (LD8(m + 8) == 1) keep(&g_loaded, c, 4); break;
+    case VT_EM_SET: case VT_EM_CONTACT: case VT_EM_ARRIVE: keep_em(c); break;
+    case VT_EM_ACTION: keep_em_action(c); break;
+    case VT_PL_ACTION: keep(&g_action, c, 44); break;
+    case VT_START: {
+        uint32_t type = LD8(m + 8);
+        if (type == 1) keep(&g_start[0], c, 8);
+        else if (alone()) c->r[2] = own();  // (our handshake with ourselves)
+        else if (type == 2) keep(&g_start[1], c, 8);
+        break;
+    }
+    }
+    fnhook_call_original(c, FN_SEND);
+}
+
+static void loaded(Cpu *c) {
+    uint32_t received = c->r[2], from = c->r[3];
+    fnhook_call_original(c, FN_LOADED);
+    if (received != 1 || from > 3 || !(g_late >> from & 1) || g_spawn_at[from]) return;
+    uint64_t now = plat_now_ns();
+    g_spawn_at[from] = now + 10 * MS;
+    uint32_t q = global(G_SQUEST);
+    if (sane(q)) ST8(q + SQ_LOADED + from, 0);  // (ours is long past waiting for it: nothing left for the next quest)
+    uint32_t saved[16];
+    memcpy(saved, c->r, sizeof saved);
+    send_again(c, &g_loaded, from);
+    memcpy(c->r, saved, sizeof saved);
+    g_again_at[from] = now + 330 * MS, g_again[from] = 4;
+}
+static void em_action(Cpu *c) {  // another player's game runs this monster now: our last word about it is old
+    if (c->r[2] == 1 && sane(c->r[1]) && c->r[3] != own())
+        for (int i = 0; i < 8; i++)
+            if (g_em_action[i].n && (g_em_action[i].body[3] & 0xffff) == LD16(c->r[1] + 0xc)) g_em_action[i].n = 0;
+    fnhook_call_original(c, FN_EM_ACTION);
+}
+
+// ---- the newcomer in the games already in the quest
+static void take_info(Cpu *c, uint32_t i) {  // that player's part of 0x47745c (which starts by wiping everybody)
+    uint32_t p = global(G_SPLAYER), x = global(G_LINKS), w = global(G_SOTOMO), n = global(G_NETWORK_P);
+    if (!sane(p) || !sane(x) || !sane(w) || !sane(n)) return;
+    uint32_t dst = p + INFO * i + 0x5dc, src = p + INFO * i + 0x1b5c;
+    CALL(0x6d399c, CALL(0x6d31d0, x, i, 0, 0), CALL(0x6d31dc, x, i, 0, 0), 0, 0);
+    if ((CALL(0x42d8b4, n, i, 0, 0) & 0xff) != 1 || (CALL(0x46fddc, src, 0, 0, 0) & 0xff) != 1) {
+        LOG("[latejoin] no hunter data of slot %u\n", i);
+        return;
+    }
+    CALL(0x46e600, dst, src, 0, 0);
+    CALL(0x46e580, dst, 3, 0, 0);
+    CALL(0x46fde8, dst, 1, 0, 0);
+    ST16(p + INFO * i + 0xae2, 0);
+    CALL(0x46fdb8, dst, CALL(0x6d31d0, x, i, 0, 0), 1, 0);
+    CALL(0x6d399c, CALL(0x6d3200, x, i, 0, 0), CALL(0x6d320c, x, i, 0, 0), 0, 0);
+    uint32_t palico = CALL(0x458ef0, w, i, 0, 0);
+    if (palico) CALL(0x457514, w, i, palico, 0);
+}
+static void palicos_leave(Cpu *c) {
+    uint32_t w = global(G_SOTOMO);
+    for (uint32_t i = 0; sane(w) && i < 4; i++) {
+        uint32_t u = LD32(w + UNITS + 4 * i);
+        if (!sane(u)) continue;
+        VCALL(u, 0x40, 0);  // (as 0x476700 does with a hunter who left)
+        ST32(w + UNITS + 4 * i, 0);
+    }
+}
+static void palico_comes(Cpu *c, uint32_t i) {  // 0x207de8
+    uint32_t w = global(G_SOTOMO), info = sane(w) ? CALL(0x45952c, w, i, 0, 0) : 0;
+    if (sane(info) && CALL(0x46fe44, info, 1, 0, 0) == 1) CALL(0x458f44, w, i, 1, 0);
+}
+// Colours in the name list and on the map (0x2078b8): a hunter's goes by the seat in the hub, then the Palicos in the
+// same order.
+static void colours(Cpu *c) {
+    uint32_t p = global(G_SPLAYER), w = global(G_SOTOMO), hall = global(G_HALL), next = 0;
+    if (!sane(p) || !sane(w) || !sane(hall)) return;
+    int32_t col[4];
+    for (uint32_t i = 0; i < 4; i++) {
+        uint32_t u = LD32(p + UNITS + 4 * i);
+        col[i] = -1;
+        if (!sane(u)) continue;
+        col[i] = (int32_t)CALL(0x5bfce4, hall, LD8(u + UNIT_SLOT), 0, 0);
+        if (col[i] < 0) col[i] = (int32_t)i;
+        if (next <= (uint32_t)col[i]) next = (uint32_t)col[i] + 1;
+        uint32_t was = VCALL(u, 0x1a0, 0);
+        if (was != (uint32_t)col[i] && was < 4) g_recolour |= 1u << i;
+        VCALL(u, 0x1a4, (uint32_t)col[i]);
+    }
+    for (int k = 0; k < 4; k++)
+        for (uint32_t i = 0; i < 4; i++) {
+            uint32_t u = LD32(w + UNITS + 4 * i);
+            if (col[i] != k || !sane(u)) continue;
+            uint32_t n = next > 3 ? 3 : next, was = VCALL(u, 0x1a0, 0);
+            next++;
+            if (was != n && was < 4) g_recolour |= 0x10u << i;
+            VCALL(u, 0x1a4, n);
+        }
+}
+
+// The list at the left has four rows (window 3: +0x50 the row objects, each with its hunter +0x4c and kind +0x50, 0 a
+// hunter, 1 a Palico) filled when the quest starts: the game hides and moves them but never gives a free one to somebody
+// new (0x763c68). The names over the hunters' heads (window 8) are only made at the start, and only with two or more.
+static void hud(Cpu *c) {
+    uint32_t h = c->r[0];
+    fnhook_call_original(c, FN_HUD);
+    if (!g_late && !g_recolour) return;
+    uint32_t saved[16];
+    memcpy(saved, c->r, sizeof saved);
+    uint32_t win = CALL(0x85cb3c, h, 3, 0, 0), n = LD32(h + 0x5c), rows = sane(win) ? LD32(win + 0x50) : 0;
+    for (uint32_t k = 0; sane(rows) && k < n && k < 4; k++) {
+        uint32_t who = LD32(h + 0x3c + 4 * k), kind = LD32(h + 0x4c + 4 * k), row = 0, at = 0;
+        bool there = false;
+        for (uint32_t q = 0; q < 4 && !there; q++) {
+            uint32_t o = LD32(rows + 4 * q);
+            if (!sane(o)) continue;
+            bool used = false;  // (a row whose hunter or Palico is gone is free too)
+            for (uint32_t j = 0; j < n && j < 4; j++)
+                used |= LD32(o + 0x4c) == LD32(h + 0x3c + 4 * j) && LD32(o + 0x50) == LD32(h + 0x4c + 4 * j);
+            if (LD32(o + 0x4c) == who && LD32(o + 0x50) == kind) {
+                there = true;
+                uint32_t w = global(kind ? G_SOTOMO : G_SPLAYER), bit = who < 4 && kind < 2 ? 1u << (who + 4 * kind) : 0;
+                uint32_t u = bit && sane(w) ? LD32(w + UNITS + 4 * who) : 0;
+                if (!sane(u) || !(g_recolour & bit)) continue;
+                g_recolour &= ~bit;  // (the end of the row's own setup, 0x834278)
+                uint32_t colour = CALL(0x760f80, global(G_COLOURS), VCALL(u, 0x1a0, 0), 0, 0);
+                CALL(0x76e6fc, o, LD32(o + 0x58), LD32(LD32(G_ROW_PANES) + 32 * LD32(o + 0x54)), colour);
+            } else if (!used && !row) row = o, at = q;
+        }
+        if (there || !row) continue;
+        CALL(0x833d14, row, at, 0, 0);
+        CALL(0x833d08, row, who, kind, 0);
+        VCALL(row, 0x48, 0);
+        ST8(win + 0x58, 1);  // (place the rows anew)
+    }
+    if (n >= 2 && !CALL(0x85cb3c, h, 8, 0, 0)) {  // as 0x865844
+        CALL(0x770688, g_hud_block, 0, 0, 0);
+        ST32(g_hud_block + 0x30, global(G_HUD_BLOCK));
+        CALL(0x85ca84, h, 8, LD32(G_HUD_NAMES), g_hud_block);
+        CALL(0x770710, g_hud_block, 0, 0, 0);
+        uint32_t names = CALL(0x85cb3c, h, 8, 0, 0);
+        if (sane(names)) CALL(0x76e0f8, names, 1, 0, 0), CALL(0x76e0f8, names, 2, 0, 0);
+    }
+    memcpy(c->r, saved, sizeof saved);
+}
+
+static void let_in(Cpu *c, uint64_t now) {
+    uint32_t me = own(), r = record(me);
+    if (me > 3 || !r || !in_quest()) {
+        g_late = g_rebuild = 0, g_start_at = 0;
+        memset(g_spawn_at, 0, sizeof g_spawn_at), memset(g_again, 0, sizeof g_again);
+        return;
+    }
+    // The host: somebody stands by at the gate. The start goes out again a second later (two at once come together).
+    if (LD32(r + REC_STATE) == 1 && quest_open()) {
+        uint32_t by = LD8(r + REC_PLACES + 2) & ~(1u << me) & ~g_late, fresh = 0;
+        for (uint32_t i = 0; i < 4; i++) if ((by >> i & 1) && member(i) == 1 && can(i, NULL)) fresh |= 1u << i;
+        if (!fresh) g_start_at = 0;
+        else if (!g_start_at) g_start_at = now + 1000 * MS;
+        else if (now >= g_start_at) {
+            g_start_at = 0, g_late |= fresh, g_restart = true;
+            LOG("[latejoin] letting in slots %x\n", fresh);
+            CALL(FN_START, global(G_HALL), 0, 0, 0);
+        }
+    }
+    for (uint32_t i = 0; i < 4; i++) {
+        if (g_rebuild >> i & 1) {
+            g_rebuild &= ~(1u << i);
+            send_again(c, &g_start[0], i);
+            send_again(c, &g_start[1], i);
+            take_info(c, i);
+            if (hunters() > 2) palicos_leave(c);
+        }
+        if (g_spawn_at[i] && now >= g_spawn_at[i]) {
+            g_spawn_at[i] = 0;
+            uint32_t p = global(G_SPLAYER);
+            if (sane(p) && !LD32(p + UNITS + 4 * i)) {
+                CALL(0x474cf0, p, i, 0, 0);
+                if (hunters() == 2) palico_comes(c, i);
+                colours(c);
+                LOG("[latejoin] slot %u is in the quest, %u hunters\n", i, hunters());
+            }
+        }
+        if (g_again[i] && now >= g_again_at[i]) {
+            g_again[i]--, g_again_at[i] = now + 500 * MS;
+            send_again(c, &g_action, i);
+            if (g_again[i] == 1) {
+                for (uint32_t k = 0; k < g_ems; k++) send_again(c, &g_em[k], i);
+                uint32_t q = global(G_SQUEST);
+                ST16(q + SQ_CLOCK_SYNC, 0xffff);  // (last corrected long ago: now, 0x5a56b4)
+            }
+            if (g_again[i] == 0) for (int k = 0; k < 8; k++) send_again(c, &g_em_action[k], i);
+        }
+    }
+}
+
+void latejoin_tick(Cpu *c) {
+    static bool was;
+    bool on = active();
+    if (!on) {
+        if (was) {
+            for (uint32_t i = 0; i < 4; i++) forget(i);
+            g_we_late = g_was_quest = g_restart = false, g_late = g_rebuild = g_opened = g_touched = g_signed = g_own_quest = g_recolour = 0, g_start_at = 0;
+            memset(g_spawn_at, 0, sizeof g_spawn_at), memset(g_again, 0, sizeof g_again);
+        }
+        was = false;
+        return;
+    }
+    was = true;
+    for (uint32_t i = 0; i < 4; i++)  // (an empty slot: the next player in it says so itself)
+        if (i != own() && !member(i)) forget(i);
+    static uint32_t knew;  // (logged only while that player is in the hub or the quest)
+    for (uint32_t i = 0; i < 4; i++) {
+        bool ok = can(i, NULL);
+        if (i == own() || !member(i) || ok == (knew >> i & 1)) continue;
+        knew ^= 1u << i;
+        LOG("[latejoin] slot %u %s\n", i, ok ? "can join late and let others in" : "can't join late (any more)");
+    }
+    uint64_t now = plat_now_ns();
+    let_in(c, now);
+    keep_records(c);
+    say_hello(now);
+}
+
+void latejoin_init(void) {
+    g_msg = hle_alloc(4 * 48), g_hud_block = hle_alloc(128);
+    for (int i = 0; i < 2; i++) g_ribbon[i] = hle_alloc(64);
+    static const struct { uint32_t fn; HostFn to; const char *name; } hooks[] = {
+        {FN_EVENT, event, "latejoin:event"},       {FN_SETUP, setup, "latejoin:setup"},
+        {FN_PRESENT, present, "latejoin:present"}, {FN_LEADER, leader, "latejoin:leader"},
+        {FN_START_MSG, start_message, "latejoin:start"}, {FN_SEND, send, "latejoin:send"},
+        {FN_LOADED, loaded, "latejoin:loaded"},    {FN_EM_ACTION, em_action, "latejoin:em_action"},
+        {FN_HUD, hud, "latejoin:hud"},             {FN_BOARD, board, "latejoin:board"},
+        {FN_LIST, list, "latejoin:list"},
+        {FN_GAME_TEXT, game_text, "latejoin:text"},
+    };
+    for (size_t i = 0; i < sizeof hooks / sizeof *hooks; i++) fnhook_set(hooks[i].fn, hle_register(hooks[i].name, hooks[i].to));
+}

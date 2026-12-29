@@ -71,6 +71,7 @@ uint64_t input_npad_state(int32_t sticks[4]) {
 static void fill_state(Cpu *c) {
     emsync_tick();  // (multiplayer small monster sync: on the game's thread, once a frame is plenty)
     hpscale_tick();  // (the hub host's [Monster HP] settings to the others)
+    latejoin_tick(c);  // (a quest joined after its host departed: runtime/hle/latejoin.c)
     hitsync_tick();  // (multiplayer: tells the others this game reports its hunter's hits)
     chat_tick(c);  // (a line typed after "/": sent as a shoutout is, runtime/hle/chat.c)
     villagehub_tick(c);  // (the Village quest text bundle held at the Hub / Pub, let go when leaving: villagehub.c)
