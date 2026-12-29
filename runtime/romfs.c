@@ -159,7 +159,7 @@ static void *scan_worker(void *arg) {
 
 static void free_tree(Dir *d) {
     if (!d) return;
-    for (int i = 0; i < d->nfiles; i++) free(d->files[i]->name), free(d->files[i]->path), free(d->files[i]);
+    for (int i = 0; i < d->nfiles; i++) free(d->files[i]->name), free(d->files[i]->path), free(d->files[i]->orig), free(d->files[i]->rpath), free(d->files[i]);
     for (int i = 0; i < d->ndirs; i++) free_tree(d->dirs[i]);
     free(d->name), free(d->dirs), free(d->files), free(d);
 }
@@ -498,7 +498,7 @@ static char *rel_path(File *f) {
     return s;
 }
 
-bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays) {
+static Dir *layered_tree(const char *base_dir, const char *const *overlays, int noverlays, bool prune, uint64_t *mods_ns) {
     Dir *root;
     if (g_pre.root && !strcmp(g_pre.dir, base_dir)) {  // (main.c's count listed it already: that tree)
         root = g_pre.root, g_pre.root = NULL;
@@ -538,7 +538,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         atomic_store(&g_mods_done, 0);
         atomic_store(&g_mods_phase, MODS_APPLYING);
     }
-    if (noverlays) arc_merge_begin(), arc_check_load();  // (the checks earlier starts made: arc_partial_cached)
+    if (noverlays) { if (prune) arc_merge_begin(); arc_check_load(); }  // (the checks earlier starts made: arc_partial_cached)
     for (int i = 0; i < noverlays; i++) {
         if (!ov[i]) continue;
         LOG("[romfs] mod %s: %d files found in %.1f s, applying them\n", overlays[i], found[i], read_ns[i] / 1e9);
@@ -551,11 +551,19 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         LOG("[romfs] mod %s: %d files in %.1f s (%d archive(s) checked against the game's, %d merged)\n", overlays[i],
             n, (plat_now_ns() - t) / 1e9, g_arcs_compared, g_arcs_merged);
         if (part) apply_partial(root, part, overlays[i]);
+        free_tree(ov[i]);
     }
-    if (noverlays) arc_check_save(), arc_merge_end();
+    if (noverlays) { arc_check_save(); if (prune) arc_merge_end(); }
     atomic_store(&g_mods_phase, MODS_IDLE);
-    uint64_t mods_ns = plat_now_ns() - t0;
+    *mods_ns = plat_now_ns() - t0;
     sort_tree(root);
+    return root;
+}
+
+bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays) {
+    uint64_t mods_ns;
+    Dir *root = layered_tree(base_dir, overlays, noverlays, true, &mods_ns);
+    if (!root) return false;
     Lists l = {0};
     l.dirs = malloc(sizeof *l.dirs * (l.cd = 64));
     l.dirs[l.nd++] = root;
@@ -716,11 +724,71 @@ const char *romfs_file_at(uint64_t off) {
     return i >= 0 && off - DATA_START < g_files[i]->data_off + g_files[i]->size ? g_files[i]->rpath : NULL;
 }
 
-const char *romfs_host_path(const char *rpath) {
+// A separate tree for development reloads: the mounted image's offsets and open
+// SDK files stay valid. Newly opened files use the refreshed host paths instead.
+static Dir *live_root;
+static pthread_mutex_t live_lock = PTHREAD_MUTEX_INITIALIZER;
+
+bool romfs_reload(const char *base_dir, const char *const *overlays, int noverlays) {
+    uint64_t elapsed;
+    Dir *root = layered_tree(base_dir, overlays, noverlays, false, &elapsed);
+    if (!root) return false;
+    pthread_mutex_lock(&live_lock);
+    Dir *old = live_root;
+    live_root = root;
+    pthread_mutex_unlock(&live_lock);
+    free_tree(old);
+    LOG("[mods] files refreshed; reopen the screen or area to load its assets again\n");
+    return true;
+}
+
+// Caller holds live_lock. Directory entries are needed by nn::fs::GetEntryType
+// too, so a deleted overlay file cannot fall back to the old mounted tables.
+static File *host_file(const char *rpath, bool *dir) {
     while (*rpath == '/') rpath++;
-    for (int i = 0; i < g_nfiles; i++)  // (rare: movies)
-        if (!strcasecmp(g_files[i]->rpath, rpath)) return g_files[i]->path;
+    *dir = false;
+    if (live_root) {
+        Dir *d = live_root;
+        const char *slash;
+        while (d && (slash = strchr(rpath, '/'))) {
+            size_t n = (size_t)(slash - rpath);
+            Dir *next = NULL;
+            for (int i = 0; i < d->ndirs; i++)
+                if (strlen(d->dirs[i]->name) == n && !strncasecmp(d->dirs[i]->name, rpath, n)) { next = d->dirs[i]; break; }
+            d = next;
+            rpath = slash + 1;
+        }
+        if (d && (!*rpath || find_dir(d, rpath))) *dir = true;
+        for (int i = 0; d && i < d->nfiles; i++)
+            if (!strcasecmp(d->files[i]->name, rpath)) return d->files[i];
+    } else {
+        size_t n = strlen(rpath);
+        for (int i = 0; i < g_nfiles; i++) {
+            if (!strcasecmp(g_files[i]->rpath, rpath)) return g_files[i];
+            if (!n || (!strncasecmp(g_files[i]->rpath, rpath, n) && g_files[i]->rpath[n] == '/')) *dir = true;
+        }
+    }
     return NULL;
+}
+
+int romfs_host_type(const char *rpath) {
+    pthread_mutex_lock(&live_lock);
+    bool dir;
+    File *f = host_file(rpath, &dir);
+    int type = f ? 1 : dir ? 0 : -1;
+    pthread_mutex_unlock(&live_lock);
+    return type;
+}
+
+const char *romfs_host_path(const char *rpath) {
+    static _Thread_local char path[4096];
+    pthread_mutex_lock(&live_lock);
+    bool dir;
+    File *f = host_file(rpath, &dir);
+    bool found = f && strlen(f->path) < sizeof path;
+    if (found) strcpy(path, f->path);
+    pthread_mutex_unlock(&live_lock);
+    return found ? path : NULL;
 }
 
 bool romfs_file_info(const char *rpath, uint64_t *size, uint64_t *mods) {
