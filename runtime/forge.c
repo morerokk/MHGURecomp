@@ -50,7 +50,6 @@
 #define OFF_MOUNT_SAVE  0x878DA0u  // sSavedata's mount
 #define OFF_JOB_SAFE    0x212041Cu
 
-#define MAX_PLUGINS (MAX_MODULES - 2)  // g_modules also holds main and sdk
 typedef struct {
     char name[256];
     Module *m;
@@ -430,7 +429,8 @@ static struct { const char *name; int kind; uint32_t real; } afn[AF_COUNT] = {
 #undef X
 };
 // the blocks plugins hold: guest address -> size and module (open addressing, deletion by backward shift)
-typedef struct { uint32_t ptr, size; uint8_t mod; } ABlock;
+typedef struct { uint32_t ptr, size; uint16_t mod; } ABlock;
+_Static_assert(MAX_MODULES <= UINT16_MAX + 1, "ABlock.mod holds any g_modules index");
 static ABlock *ablk;
 static uint32_t ablk_cap, ablk_n;  // (cap a power of two)
 static uint64_t alloc_live[MAX_MODULES];
@@ -457,7 +457,7 @@ static void ablk_put(uint32_t p, uint32_t size, int mod) {
     while (ablk[j].ptr && ablk[j].ptr != p) j = (j + 1) & (ablk_cap - 1);
     if (ablk[j].ptr) alloc_live[ablk[j].mod] -= ablk[j].size;  // (the game handed out a block it already had: stale)
     else ablk_n++;
-    ablk[j] = (ABlock){p, size, (uint8_t)mod};
+    ablk[j] = (ABlock){p, size, (uint16_t)mod};
     alloc_live[mod] += size;
 }
 static void ablk_drop(uint32_t p) {
@@ -2012,7 +2012,8 @@ static int reload_plugin_code(Cpu *c, Plugin *p) {
     p->source_hash = hash; p->imgui_pending = true;
     interp_add_range(candidate->base + candidate->text_off,
                      candidate->base + candidate->text_off + candidate->text_size);
-    kernel_map_region(candidate->base, candidate->size, 3, 5);
+    if (!kernel_mapped(candidate->base, candidate->size))  // (a reused slot is still mapped: the region table is finite)
+        kernel_map_region(candidate->base, candidate->size, 3, 5);
     interp_code_changed();  // reused addresses may still have decoded blocks on any guest thread
     plugin_initializers(c, candidate);
     if (p->on_load) {

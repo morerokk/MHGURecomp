@@ -54,7 +54,10 @@ typedef struct Module {
     const char *mod;  // the mod it comes from (a subsdk), else NULL
 } Module;
 
-#define MAX_MODULES 512  // main + sdk + mods' subsdks + Forge plugins
+#define MAX_PLUGINS 256  // Forge plugins: as many as Eden loads (Ryujinx and the console: 64)
+// main, sdk and up to 10 mods' subsdks, the plugins, and each one's older copy once reloaded (forge.c reload_plugin_code
+// keeps it, and loads the new file into a free slot first)
+#define MAX_MODULES (12 + 2 * MAX_PLUGINS + 1)
 extern Module g_modules[MAX_MODULES];
 extern int g_nmodules;
 extern int g_nexefs;  // the code modules of exefs/: main, sdk, then the mods' subsdks (g_modules[0..g_nexefs)); then Forge's

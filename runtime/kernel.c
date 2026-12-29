@@ -114,7 +114,7 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 }
 
 // ------------------------------------------------------------------ memory map
-#define MAX_REGIONS 2048  // each loaded Forge plugin maps 3 regions (text, rodata, data+bss)
+#define MAX_REGIONS 2048  // the game ~32; a Forge plugin 3 (text, rodata, data + bss), up to 5 once reloaded: 256 of them, 1312
 typedef struct { uint32_t addr, size, type, perm; } Region;
 static Region regions[MAX_REGIONS];
 static int nregions;

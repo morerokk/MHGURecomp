@@ -2439,6 +2439,20 @@ and with Hunter Search (ldn_offline, as Pause/Suspend) and while the game saves;
 Checked in game: a plugin swapped four times with 300 to 400 patches and a hook, files added / changed / deleted, refused in a
 hub and with Hunter Search. Not checked: during a quest, changed exefs patches, Linux, Android.
 
+## Forge plugin limit: 256 (PR 613, 2026-12-29)
+
+At most 256 plugins (rt.h MAX_PLUGINS; was 126, and 510 as PR 613 was merged): what Eden loads. Ryujinx and the console
+stop at 64 loaded modules, so a bigger set of plugins does not fully load there. The ones past the limit are skipped, and
+log.txt names them.
+- MAX_MODULES is larger than the plugins need: a reloaded plugin keeps its older copy, and the new file loads into a free slot.
+- The kernel's region table (kernel.c MAX_REGIONS) has to be 2048: 256 plugins take about 800 regions in town and in a quest,
+  1308 once all of them were reloaded. A reload used to add a region every time; a slot used again no longer does.
+- Fixed with it: the plugins' malloc count kept the module's number in a byte, so from number 256 on (the 255th plugin) what
+  a plugin freed was taken off another one, and log.txt warned of 10 MB held by a plugin that held 4 KB.
+
+Checked on Windows with 258 small test plugins: 256 loaded and 2 skipped, in town and in quest 101, all 256 reloaded eight
+times in a row in town. Not checked: that many real plugins with their hooks, Linux, Android.
+
 ## Forge menu scale: [Application] ForgeMenuScale (issue #607, 2026-12-26)
 
 - Report: the Forge menu is hard to read on a 4K screen, and Forge's config.ini had a font size. Not a scaling bug: the
