@@ -697,7 +697,7 @@ it. An emulator without the plugin says nothing, so a quest with it in stays clo
 ours into that same quest; one of ours into the Ryujinx hunter's quest; Ryujinx without the plugin as early joiner (closed).
 HP, hunters and rows agreed in all games. Untested: suyu-style rooms, several emulators, crossplay over the internet.
 
-Fixed after the merge (2026-12-29), all three found with 2-3 instances:
+Fixed after the merge (2026-12-29), all found with 2-3 instances:
 - "Quest Failed" for everybody with 49 minutes left. Every 61 s the games tell each other their quest clock (0x5a57e0, asked
   from 0x5a56b4) and go on from the lowest of all present. A newcomer still loading counts as present and said 0: about 5 s of
   every 61 here, more with slower loads. Now it answers once its hunt is on (sQuest +0x50 = 2), and the games in the quest
@@ -706,8 +706,16 @@ Fixed after the merge (2026-12-29), all three found with 2-3 instances:
   x2). Once somebody came late every game goes by the hunters the quest started with, part HP and later monsters included.
 - The faints before the join were not told: reward sQuest +0xc0 (0: failed), +0x166a their number, +0x166b per slot, +0x5d the
   free one (food skill) used up; counted in 0x5a9934.
-The last two come from the quest's host, once a second: a second 0xED message (QuestInfo, 20 bytes; games and plugins that
-only know the 16-byte Hello drop it by its size). An emulator newcomer needs a plugin made from this file to get them.
+- A hunt-a-thon's second monster never came to a newcomer who joined during it: nothing to see or hit there for the rest of
+  the quest. The next monster comes by waves (sQuest +0x1560 wave, +0x1561 how many of it came, +0x1562 who is to come; its
+  network id is 10 x wave + place) once all of the last one are gone, and then through a handshake of all games (+0x155e;
+  5 waits for its place, which the leader tells once: +0x15e4, cleared when the monster is loaded). Now the newcomer's game
+  gets the host's wave (3 s after its own quest began) and asks for the place again (Ask, 4 bytes) when it waits for it.
+- Objective progress ("slay 20" with 8 slain showed 20 left): sQuest +0xec, three of 12 bytes. Only for show: a game takes
+  another's count only when it is lower (0x5a823c), and the quest's end comes from the host for everybody.
+- With SyncSmallMonsters the small monsters pushed the large ones' last actions out of the 8 that a newcomer is told.
+The faints, hunters, waves and objectives come from the quest's host, once a second: a second 0xED message (QuestInfo; games
+and plugins that only know the 16-byte Hello drop both new ones by their size). An emulator newcomer needs a plugin made from this file to get them.
 Rig: C:\MHGURecompile\scratch-pr622-rig (lj.py; s7.py times a join on the clock, v1.py all three).
 
 ## Quest 713 "Research Team's First Rodeo": black screen after the clear (2026-11-07, not a port bug)

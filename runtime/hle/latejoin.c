@@ -8,8 +8,9 @@
 // - the others give the newcomer a hunter, a row in the name list and the map colour, and send again what a game only
 //   says once: loading finished, the hunter's last action, the monsters and their last action, the quest clock;
 // - Palicos: with two hunters one each, with three or four none (the game's rule at a quest's start);
-// - the quest's host tells the newcomer what the quest's setup can't (QuestInfo): the faints so far, and how many hunters
-//   it started with, which the [Monster HP] factors go by in every game for the whole quest (hpscale.c).
+// - the quest's host tells the newcomer what the quest's setup can't (QuestInfo): the faints so far, the objectives'
+//   progress, which later monsters are due (a hunt-a-thon's second one comes when the first one's death is counted), and how
+//   many hunters it started with, which the [Monster HP] factors go by in every game for the whole quest (hpscale.c).
 //
 // All of that takes every game in the quest: one without it never shows the newcomer. So each game says once a second
 // which slot it plays and that it can do this (Hello), and the quest's host adds whether its quest is open, with the
@@ -77,6 +78,16 @@
 #define SQ_FREE_FAINT 0x5du        // u8: the faint that costs nothing (a food skill) is used up
 #define SQ_REWARD     0xc0u        // u32: what the reward is now: each faint takes a part, at 0 the quest is failed (0x5a9934)
 #define SQ_FAINTS     0x166au      // u8: the faints that cost something, then a u8 per slot: whose
+#define SQ_OBJECTIVES 0xecu        // three of 12 bytes (main, main, sub): u32 flags, u16 target, u16 how many are left, u16 of how many
+#define OBJ_DONE      0x60u        //   flags: 0x20 done, 0x40 can't be done any more
+#define SQ_FLAGS      0xb8u        // u32: 8 = the monsters come one after another (a hunt-a-thon)
+#define SQ_SPAWN_STEP 0x48u        // u8: the spawn manager (0x5a08e8): 1 waits for a monster that is due, 2-6 one is coming
+#define SQ_UNITS      0x12d4u      // the five large monsters, 16 bytes each: u32 its network id: 10 x its wave + its place in it (-1: none)
+#define SQ_SPAWNS     0x1514u      //   12 bytes each: u8 when it comes, u8 0 not yet / 1 due / 2 it came, u8 flags (4: an intruder)
+#define SQ_WAVE       0x1560u      // u8 the wave, u8 how many of it came, u8 who of the five is to come (a bit each)
+#define SQ_ARRIVAL    0x155eu      // u8: how far the next monster's arrival is, agreed on by all games: 5 waits for its place from the leader
+#define SQ_ARRIVES    0x155fu      // u8: which of the five
+#define SQ_PLACED     0x15e4u      // u8 per monster: its place was told
 #define SQ_LOADED     0x166fu      // a byte per slot: that player's "loading finished"
 #define BOARD_ENTRY   0x2858u      // a quest of the board: +0 its id (0 none), +8 u32 seconds since the departure
 #define BOARD_SLOT    0x2828u      //   whose
@@ -103,8 +114,17 @@
 
 typedef struct { uint8_t magic, slot, version, open; uint32_t quest, places, seconds; } Hello;  // (seconds: since its departure)
 // From the quest's host while the hunt is on, once a second (a game that only knows Hello drops it by its size).
-typedef struct { uint8_t magic, slot, version, hunters; uint32_t quest, reward; uint8_t faints[5], free_faint, pad[2]; } QuestInfo;
-#define FAINTS_NS 3000000000ull  // more faints there than here for so long: told of (a new one arrives by itself, sooner)
+typedef struct {
+    uint8_t magic, slot, version, hunters;
+    uint32_t quest, reward;
+    uint8_t faints[5], free_faint, spawns[5], units[5];
+    uint32_t flags[3];  // the objectives'
+    uint16_t left[3], pad2;
+} QuestInfo;
+// From a newcomer whose game waits for a monster that came to the others long ago: tell again (let_in).
+typedef struct { uint8_t magic, slot, version, monster; } Ask;
+#define ASK_NS    3000000000ull
+#define BEHIND_NS 3000000000ull  // another count there than here for so long: theirs (what is new arrives by itself, sooner)
 typedef struct { uint32_t mgr, flags, id, n, body[48]; } Msg;  // one of our own messages, kept to be sent again
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -112,6 +132,7 @@ static Hello g_hello[4];           // the others' last (g_lock)
 static uint64_t g_heard[4];        // when; 0: never
 static QuestInfo g_info[4];        // the others' last (g_lock)
 static uint64_t g_info_at[4];      //   when; 0: never
+static bool g_asked[4];            // that slot asked for the monsters again (g_lock)
 
 static bool g_was_quest;
 static bool g_we_late;             // we are the newcomer, until our quest's setup is done
@@ -132,7 +153,7 @@ static bool g_have_their[4], g_have_block;
 static uint32_t g_msg, g_hud_block, g_ribbon[2];  // guest memory
 static int g_came_to = -1;         // we came late: the slot of the quest's host
 static uint32_t g_came_quest;      //   ... and the quest (REC_QUEST; 0: its host said nothing of it)
-static uint64_t g_behind;          //   ... since when it counts more faints than we do
+static uint64_t g_behind;          //   ... since when it counts something else than we do
 static uint32_t g_started_with;    // the hunters the quest started with; 0: not known
 static bool g_had_late;            // somebody came late to the quest we are in (or we did)
 static bool g_clock_asked;         // newcomer: the others asked for our quest clock, which hasn't started yet
@@ -204,6 +225,14 @@ int latejoin_started_with(void) { return g_had_late && g_started_with <= 4 ? (in
 void latejoin_aux_received(const void *data, uint32_t len) {
     Hello m;
     QuestInfo q;
+    if (len == sizeof(Ask)) {
+        const uint8_t *a = data;
+        if (a[0] != MAGIC || a[1] > 3 || a[2] != VERSION) return;
+        pthread_mutex_lock(&g_lock);
+        g_asked[a[1]] = true;
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
     if (len == sizeof q) {
         memcpy(&q, data, sizeof q);
         if (q.magic != MAGIC || q.slot > 3) return;
@@ -233,7 +262,7 @@ static void send_all(const void *m, uint32_t len) {
 static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];  // (g_lock)
 void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
     const uint8_t *m = data;
-    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo)) || m[0] != MAGIC || m[1] > 3) return;
+    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo) && len != sizeof(Ask)) || m[0] != MAGIC || m[1] > 3) return;
     if (!src_ip || src_ip == ldn_own_ip() || m[1] == own()) return;  // (a broadcast comes back to its sender)
     uint32_t slot = m[1];
     uint64_t now = plat_now_ns();
@@ -247,7 +276,7 @@ void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
 }
 static void forget(uint32_t i) {  // that slot's player is gone
     pthread_mutex_lock(&g_lock);
-    g_heard[i] = 0, g_info_at[i] = 0, g_udp_slot[i].ip = 0;
+    g_heard[i] = 0, g_info_at[i] = 0, g_asked[i] = false, g_udp_slot[i].ip = 0;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -272,21 +301,62 @@ static void say_quest(uint64_t now) {  // the host of the quest we are in
     if (me > 3 || !r || !g_own_quest || !in_quest() || LD8(q + SQ_STATE) != 2 || now - last < HELLO_NS) return;
     last = now;
     QuestInfo m = {MAGIC, (uint8_t)me, VERSION, (uint8_t)g_started_with, g_own_quest, LD32(q + SQ_REWARD), {0}, LD8(q + SQ_FREE_FAINT), {0}};
-    for (uint32_t i = 0; i < 5; i++) m.faints[i] = LD8(q + SQ_FAINTS + i);
+    for (uint32_t i = 0; i < 5; i++) m.faints[i] = LD8(q + SQ_FAINTS + i), m.spawns[i] = LD8(q + SQ_SPAWNS + 12 * i + 1), m.units[i] = LD8(q + SQ_UNITS + 16 * i);
+    for (uint32_t i = 0; i < 3; i++) m.flags[i] = LD32(q + SQ_OBJECTIVES + 12 * i), m.left[i] = LD16(q + SQ_OBJECTIVES + 12 * i + 6);
     send_all(&m, sizeof m);
 }
-// We came late: the faints before that. The game counts each when it hears of it, and loses the ones it hears of while loading.
-static void hear_faints(uint64_t now) {
+// We came late: what happened before that. The game counts a faint or a kill when it hears of it, and loses the ones it hears
+// of while loading.
+static void hear_quest(uint64_t now) {
     uint32_t q = global(G_SQUEST);
     QuestInfo m;
     if (g_came_to < 0 || !in_quest() || LD8(q + SQ_STATE) != 2 || !info_of(g_came_to, &m) || m.quest != g_came_quest) return;
-    uint32_t reward = LD32(q + SQ_REWARD);
-    bool more = m.faints[0] > LD8(q + SQ_FAINTS), used = m.free_faint == 1 && !LD8(q + SQ_FREE_FAINT);
-    if (!more && !used) { g_behind = 0; return; }
+    static uint64_t waits, asked;  // (the next monster's arrival is agreed on by all games: the others did that before we came)
+    uint32_t which = LD8(q + SQ_ARRIVES);
+    if (LD8(q + SQ_ARRIVAL) != 5 || which > 4 || LD8(q + SQ_PLACED + which)) waits = 0;
+    else if (!waits) waits = now;
+    else if (now - waits > HELLO_NS && now - asked > ASK_NS) {
+        Ask a = {MAGIC, (uint8_t)own(), VERSION, (uint8_t)which};
+        asked = now;
+        send_all(&a, sizeof a);
+        LOG("[latejoin] asking where the quest's monster %u is\n", which);
+    }
+    bool more = m.faints[0] > LD8(q + SQ_FAINTS), used = m.free_faint == 1 && !LD8(q + SQ_FREE_FAINT), other[3];
+    uint32_t due = 0;  // monsters that came (or are due) there and not here (a bit each). Intruders come by the clock.
+    for (uint32_t i = 0; i < 5; i++) {
+        uint32_t at = q + SQ_SPAWNS + 12 * i;
+        due |= ((m.spawns[i] == 1 || m.spawns[i] == 2) && !LD8(at + 1) && !(LD8(at + 2) & 4)) << i;
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t f = LD32(q + SQ_OBJECTIVES + 12 * i);
+        other[i] = !((f ^ m.flags[i]) & ~OBJ_DONE) && ((m.flags[i] & ~f & OBJ_DONE) || m.left[i] != LD16(q + SQ_OBJECTIVES + 12 * i + 6));
+    }
+    if (!due && !more && !used && !other[0] && !other[1] && !other[2]) { g_behind = 0; return; }
     if (!g_behind) g_behind = now;
-    if (now - g_behind < FAINTS_NS) return;
+    if (now - g_behind < BEHIND_NS) return;
     g_behind = 0;
+    // One at a time, as if its turn had just come: the game then brings it itself (at once with one other there, dead or not).
+    for (uint32_t i = 0; i < 5; i++) {
+        uint32_t wave = m.units[i] / 10 - (LD32(q + SQ_FLAGS) >> 3 & 1);
+        if (!(due >> i & 1)) continue;
+        if (m.spawns[i] == 2) {
+            if (LD8(q + SQ_SPAWN_STEP) != 1 || LD8(q + SQ_WAVE + 2) || wave > 5) break;
+            ST8(q + SQ_WAVE, wave), ST8(q + SQ_WAVE + 1, m.units[i] % 10), ST8(q + SQ_WAVE + 2, 1u << i);
+        }
+        ST8(q + SQ_SPAWNS + 12 * i + 1, 1);
+        LOG("[latejoin] the quest's monster %u is due here too (number %u)\n", i, m.units[i]);
+        break;
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t o = q + SQ_OBJECTIVES + 12 * i;
+        if (!other[i]) continue;
+        LOG("[latejoin] objective %u: %u left -> %u%s\n", i, LD16(o + 6), m.left[i], m.flags[i] & 0x20 ? ", done" : "");
+        ST16(o + 6, m.left[i]);
+        ST32(o, LD32(o) | (m.flags[i] & OBJ_DONE));
+    }
     if (used) ST8(q + SQ_FREE_FAINT, 1);
+    if (!more && !used) return;
+    uint32_t reward = LD32(q + SQ_REWARD);
     if (more) {
         for (uint32_t i = 0; i < 5; i++) ST8(q + SQ_FAINTS + i, m.faints[i]);
         if (m.reward && m.reward < reward) ST32(q + SQ_REWARD, m.reward);
@@ -421,6 +491,7 @@ static void keep_em(Cpu *c) {
 }
 static void keep_em_action(Cpu *c) {
     uint32_t em = LD16(c->r[1] + 0xc), i = 0;
+    if (em >= 10000) return;  // (small monsters, net/emsync.c: they would push the large ones out)
     while (i < 7 && g_em_action[i].n && (g_em_action[i].body[3] & 0xffff) != em) i++;
     keep(&g_em_action[i], c, 44);
 }
@@ -720,6 +791,11 @@ static void let_in(Cpu *c, uint64_t now) {
                 LOG("[latejoin] slot %u is in the quest, %u hunters\n", i, hunters());
             }
         }
+        pthread_mutex_lock(&g_lock);
+        bool ask = g_asked[i];
+        g_asked[i] = false;
+        pthread_mutex_unlock(&g_lock);
+        if (ask && i != me && member(i) == 3 && !g_again[i]) g_again[i] = 2, g_again_at[i] = now;
         if (g_again[i] && now >= g_again_at[i]) {
             g_again[i]--, g_again_at[i] = now + 500 * MS;
             send_again(c, &g_action, i);
@@ -762,7 +838,7 @@ void latejoin_tick(Cpu *c) {
     clock_answer(c);
     say_hello(now);
     say_quest(now);
-    hear_faints(now);
+    hear_quest(now);
 }
 
 void latejoin_init(void) {
