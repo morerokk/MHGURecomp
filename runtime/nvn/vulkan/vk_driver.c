@@ -16,6 +16,7 @@
 #include "ns_dlopen.h"
 #include "../../rt.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,6 +137,24 @@ void vk_driver_presented(void) {
     if (!armed) return;
     armed = false;
     driver_recovery_disarm(android_home());
+#endif
+}
+
+void vk_driver_mods(bool applying) {
+#ifdef __ANDROID__
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // (the loading screen's thread and the game's)
+    static bool over, away;
+    pthread_mutex_lock(&lock);
+    if (applying && armed && !over && !away) {
+        away = true;
+        driver_recovery_disarm(android_home());
+    } else if (!applying) {
+        if (away && !driver_recovery_arm(android_home(), chosen)) armed = false;  // (no marker: none to take away either)
+        over = true, away = false;
+    }
+    pthread_mutex_unlock(&lock);
+#else
+    (void)applying;
 #endif
 }
 

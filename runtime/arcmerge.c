@@ -408,15 +408,17 @@ void arc_check_save(void) {
 static uint64_t *u_key;
 static size_t u_n, u_cap;
 static bool u_alone;
+static pthread_mutex_t u_lock = PTHREAD_MUTEX_INITIALIZER;  // (romfs.c merges on several threads)
 
 static void merge_used(uint64_t h) {
-    if (!u_alone) return;
-    if (u_n == u_cap) {
+    pthread_mutex_lock(&u_lock);
+    if (u_alone && u_n == u_cap) {
         uint64_t *n = realloc(u_key, (u_cap = u_cap ? u_cap * 2 : 4096) * sizeof *u_key);
-        if (!n) { u_alone = false, plat_use_share(); return; }  // (not all of them noted: nothing is removed)
-        u_key = n;
+        if (n) u_key = n;
+        else u_alone = false, plat_use_share();  // (not all of them noted: nothing is removed)
     }
-    u_key[u_n++] = h;
+    if (u_alone) u_key[u_n++] = h;
+    pthread_mutex_unlock(&u_lock);
 }
 
 void arc_merge_begin(void) {
@@ -507,12 +509,24 @@ static uint64_t fnv_known(uint64_t h, const ArcFile *f) {
     long long v[3] = {(long long)f->size, (long long)f->mtime, (long long)f->change};  // (fnv_file's: the same key)
     return fnv(fnv(h, f->path, strlen(f->path)), v, sizeof v);
 }
-bool arc_merge_cached(const ArcFile *orig, const ArcFile *mod, char *out, size_t outsz, uint64_t *size) {
-    uint64_t h = fnv(14695981039346656037ull, MERGE_VERSION, 1);
+static uint64_t merge_name(const char *version, const ArcFile *orig, const ArcFile *mod, char *out, size_t outsz) {
+    uint64_t h = fnv(14695981039346656037ull, version, 1);
     h = fnv_known(fnv_known(fnv_known(h, orig), orig), mod);
     snprintf(out, outsz, "cache/arcmerge/%016llx.arc", (unsigned long long)h);
+    return h;
+}
+bool arc_merge_cached(const ArcFile *orig, int64_t change, const ArcFile *mod, char *out, size_t outsz, uint64_t *size) {
+    uint64_t h = merge_name(MERGE_VERSION, orig, mod, out, outsz);
     struct stat st;
-    if (stat(out, &st) || st.st_size <= 0) return false;
+    if (stat(out, &st) || st.st_size <= 0) {
+        // (version 3's merges are the same but for the name: without this, the first start of 0.25.0 merged everything
+        // again, minutes for an HD mod on a phone)
+        ArcFile o3 = *orig;
+        o3.change = change;
+        char old[64];
+        merge_name("3", &o3, mod, old, sizeof old);
+        if (stat(old, &st) || st.st_size <= 0 || rename(old, out)) return false;
+    }
     *size = (uint64_t)st.st_size;
     merge_used(h);
     return true;
@@ -528,10 +542,11 @@ bool arc_merge(const char *orig, bool game, const char *prev, const char *mod, c
     if (cached && !strcmp(orig, prev)) { merge_used(h); return true; }  // (no earlier mod to report overlaps with: nothing to read)
 
     Arc o = {0}, p = {0}, m = {0};
-    bool ok = false;
+    bool ok = false, one = !strcmp(orig, prev);  // (one: the same file, read once)
     Ent *res = NULL;
     uint8_t *img = NULL;
-    if (!arc_open(&o, orig, false) || !arc_open(&p, prev, false) || !arc_open(&m, mod, false)) goto done;
+    if (!arc_open(&o, orig, false) || (!one && !arc_open(&p, prev, false)) || !arc_open(&m, mod, false)) goto done;
+    if (one) p = o;
     if (o.version != p.version || o.version != m.version) goto done;
 
     res = calloc((size_t)p.n + (size_t)m.n + 1, sizeof *res);
@@ -584,7 +599,8 @@ bool arc_merge(const char *orig, bool game, const char *prev, const char *mod, c
 done:
     if (ok) merge_used(h);
     free(res), free(img);
-    arc_free(&o), arc_free(&p), arc_free(&m);
+    if (!one) arc_free(&p);
+    arc_free(&o), arc_free(&m);
     return ok;
 }
 

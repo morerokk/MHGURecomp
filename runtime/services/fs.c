@@ -52,7 +52,17 @@ static Service *open_romfs_storage(void) {
         snprintf(base, sizeof base, "%s/romfs", g_game_dir);
         const char *layers[64];
         int n = mods_romfs_layers(layers, 64);
-        if (!romfs_open(base, layers, n)) {
+#ifdef __ANDROID__
+        // The renderer now, on the thread that starts it at nvnDeviceInitialize otherwise (a PC has it since main): mods
+        // can take minutes the first time, and until it is up nothing shows them, or anything else but black.
+        void backend_init(void), vk_driver_mods(bool applying);
+        if (n) backend_init();
+#endif
+        bool read = romfs_open(base, layers, n);
+#ifdef __ANDROID__
+        vk_driver_mods(false);
+#endif
+        if (!read) {
             rt_blame(EXIT_CANT_START);  // (the game files: missing, or not readable)
             FATAL("cannot read the game's romfs folder (%s)\n", base);
         }

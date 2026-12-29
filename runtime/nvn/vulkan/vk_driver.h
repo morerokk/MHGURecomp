@@ -15,6 +15,11 @@ const char *vk_driver_name(void);
 // with that frame).
 void vk_driver_presented(void);
 
+// The mods are being applied and the loading screen has shown a frame (device.c), or they are done (fs.c): the marker is
+// away in between. That can take minutes, and an app closed by an impatient player, or by Android, is not the driver's
+// doing. Back afterwards, for the game's own first frame.
+void vk_driver_mods(bool applying);
+
 PFN_vkGetInstanceProcAddr vk_driver_gipa(void);
 PFN_vkGetInstanceProcAddr vk_driver_system_gipa(void);
 

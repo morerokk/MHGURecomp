@@ -59,6 +59,8 @@ driver that time, and forgets the choice so that the next start is an ordinary o
   the player's other `env.txt` lines and comments stay as they are.
 - The marker goes with them, so this is one start, not a loop: the same driver can be picked again, and one that works
   from then on is used as before.
+- The marker is away while mods are applied (once the loading screen has shown a frame): that can take minutes, and an
+  app closed meanwhile is not the driver's failure. It is back before the game's own first frame.
 - If the marker couldn't be cleared (the files folder is read-only for the app), it stays, and the next start runs on
   the system driver again rather than putting the driver back.
 - If the marker can't be written, the chosen driver is not opened at all: that start uses the system driver and the

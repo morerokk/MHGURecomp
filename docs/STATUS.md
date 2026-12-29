@@ -2889,6 +2889,19 @@ does): hard-linking them for a test had given them all a new one, and every arch
 user's mods: 7929 stale merges removed in 0.5 s, none of the ones in use; two and three games in one folder; a mod's
 update with the same size and time, also one other mods merge onto. Linux: compiled, the lock tried, no game run.
 
+Merges on several threads, and the mods indicator on Android (2026-12-30): 0.25.0's new cache names merged every archive
+again at its first start, one at a time. A Poco X7 Pro with an HD mod (7600 archives in nativeNX/partial/) did 20 to 35 a
+second, so minutes, behind a black screen: Android started the renderer only at the game's nvnDeviceInitialize, after the
+mods, so nothing could show them (its log had no [vk] line at all). Now: romfs.c merge_ahead makes one mod's merges on 8
+threads (mods still one after another; at most 256 MB of archives held at once); services/fs.c starts the renderer before
+the mods on Android, on the thread that did it before; the count goes up as archives are merged (those of nativeNX/partial/
+all counted before the first); a merge made by 0.23.1 to 0.24.2 takes the new name instead of being made again
+(arc_merge_cached; not those between two mods). The custom driver's marker is away while mods are applied
+(vk_driver_mods): an app closed during a long merge isn't the driver's failure. Checked: the user's mods give the same
+merges as 0.25.0, byte for byte; emulator, 7627 archives: 28.8 s -> 4.6 s with the count on screen, 0.24's merges taken over in 1.7 s, the app killed or sent to the
+background while merging, a stand-in driver. Not measured on a phone. That log also says the cache was in use by another
+game (nothing old is removed then); why is unknown, and a lock that fails for another reason is logged now (linux.c).
+
 nativeNX/partial/ (romfs.c take_partial / keep_partial / apply_partial, 2026-12-05, uncommitted): a mod's
 romfs/nativeNX/partial/<folder>/<path under nativeNX> archives merge over nativeNX/<path>, after the mod's other files,
 folders in alphabetical order (case ignored), and never take the file's place (File.partial = 3; one that can't be

@@ -937,10 +937,11 @@ bool plat_lock_file(const char *path) {
 static int g_use = -1;  // (stays open: its lock goes with the process)
 bool plat_use_begin(const char *path) {
     if (g_use < 0) g_use = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (g_use < 0) return false;
+    if (g_use < 0) { rt_log("[main] %s can't be opened: %s\n", path, strerror(errno)); return false; }
     if (!flock(g_use, LOCK_EX | LOCK_NB)) return true;
     if (errno == EWOULDBLOCK)
         while (flock(g_use, LOCK_SH) && errno == EINTR) {}  // (waits while another process has it alone)
+    else rt_log("[main] %s can't be locked: %s\n", path, strerror(errno));  // (not another game: the storage or the system)
     return false;
 }
 void plat_use_share(void) {

@@ -33,6 +33,11 @@ typedef struct {
     char *rpath;        // path inside the RomFS
     int8_t partial;     // (a mod's archive) arc_partial against the file it replaces, found ahead: 1 yes, 2 no, 0 not
                         // yet; 3 from nativeNX/partial/ (merged over the file, never in its place)
+    bool counted;       // (a mod's file) in the loading indicator's count already
+    bool ahead;         // (a mod's archive) merge_ahead has done its merge: `merged`, of msize bytes, or NULL (it failed)
+    bool taken;         // (a file in the image) merge_ahead has given it to one of the mod's archives
+    char *merged;
+    uint64_t msize;
     uint64_t mods;      // the mods it is from: bits, by overlay
 } File;
 struct Dir {
@@ -65,6 +70,9 @@ static void add_file(Dir *d, File *f) {
 enum { MODS_IDLE, MODS_READING, MODS_APPLYING };
 static atomic_int g_mods_phase, g_mods_done, g_mods_total;
 static int g_arcs_compared, g_arcs_merged;  // (this mod's, for the log)
+static void count_file(File *f) {
+    if (!f->counted) f->counted = true, atomic_fetch_add(&g_mods_done, 1);
+}
 
 bool romfs_mods_progress(int *done, int *total) {
     int phase = atomic_load(&g_mods_phase);
@@ -159,7 +167,7 @@ static void *scan_worker(void *arg) {
 
 static void free_tree(Dir *d) {
     if (!d) return;
-    for (int i = 0; i < d->nfiles; i++) free(d->files[i]->name), free(d->files[i]->path), free(d->files[i]->orig), free(d->files[i]->rpath), free(d->files[i]);
+    for (int i = 0; i < d->nfiles; i++) free(d->files[i]->name), free(d->files[i]->path), free(d->files[i]->orig), free(d->files[i]->rpath), free(d->files[i]->merged), free(d->files[i]);
     for (int i = 0; i < d->ndirs; i++) free_tree(d->dirs[i]);
     free(d->name), free(d->dirs), free(d->files), free(d);
 }
@@ -226,7 +234,7 @@ static bool is_arc(const char *name) {
 // that's ~4 ms a file, nearly all of it the virus scanner looking at a file nothing opened before (Windows Defender,
 // which remembers it after), against 0.05 ms once it has: 70 s for the HD mod's 7665 archives, one at a time. The
 // checks don't depend on each other, so they're all made ahead on a few threads (the scanner takes them in parallel:
-// ~10x with 16, worse again with 64), and merge() reads the answers. (Merging two mods' archives stays in order.)
+// ~10x with 16, worse again with 64), and merge() reads the answers.
 // The answers are also remembered between starts (arc_partial_cached, arcmerge.c): on Android every open and read of
 // shared storage is a round trip to another process (FUSE), and an HD mod's 7644 checks took 13.4 s at every start on
 // an AYN Thor. A start with the same mods now opens none of those archives.
@@ -262,7 +270,7 @@ static void *check_thread(void *arg) {
         const File *o = cs->c[i].orig, *m = cs->c[i].f;
         ArcFile ao = arc_file(o, o->added), am = arc_file(m, true);
         cs->c[i].f->partial = arc_partial_cached(&ao, &am) ? 1 : 2;
-        atomic_fetch_add(&g_mods_done, 1);  // (its file's count: merge() doesn't add it again)
+        if (cs->c[i].f->partial == 2) count_file(cs->c[i].f);  // (one to merge counts once it is merged)
     }
     return NULL;
 }
@@ -279,6 +287,87 @@ static void check_ahead(Dir *dst, Dir *src) {
     free(cs.c);
 }
 
+// The merge of a mod's archive f over d, the file it meets in the image: the one an earlier start made, else made now.
+static bool merge_arc(const File *d, const File *f, char *merged, size_t n, uint64_t *size) {
+    // (merged on an earlier start: its cache file, found with one stat - not arc_merge's five)
+    ArcFile ao = arc_file(d, d->added), am = arc_file(f, true);
+    if (!d->orig && arc_merge_cached(&ao, d->change, &am, merged, n, size)) return true;
+    struct stat st;
+    if (!arc_merge(d->orig ? d->orig : d->path, !d->added, d->path, f->path, merged, n) || stat(merged, &st)) return false;
+    *size = (uint64_t)st.st_size;
+    return true;
+}
+
+// One mod's merges are each over another file, so they are made ahead on a few threads as well, and merge() takes what
+// they made. One at a time, an HD mod's 7600 took over four minutes on a phone (~20 to 35 a second, nearly all of it
+// waiting for the storage) at the first start with the mod, and again after an update that gave merges new names. (Mods
+// still go one after another: a later one merges over what the earlier ones made.) A merge holds its archives in memory
+// (the game's largest is 44 MB): no new one starts beside others while those under way hold MERGE_BYTES.
+#define MERGE_THREADS 8
+#define MERGE_BYTES (256ull << 20)
+typedef struct {
+    Check *c;
+    int n, next, busy;
+    uint64_t bytes;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+} Merges;
+
+static void find_merges(Dir *dst, Dir *src, Merges *ms, int *cap) {
+    for (int i = 0; i < src->nfiles; i++) {
+        File *f = src->files[i];
+        if (!is_arc(f->name)) continue;
+        for (int k = 0; k < dst->nfiles; k++) {
+            File *d = dst->files[k];
+            if (strcasecmp(d->name, f->name)) continue;
+            // (taken: the mod has two spellings of one name, and the second goes over the first's merge: merge() does it)
+            if (!d->taken && (d->orig || f->partial == 1 || f->partial == 3)) {
+                if (ms->n == *cap) ms->c = realloc(ms->c, sizeof *ms->c * (*cap = *cap ? *cap * 2 : 256));
+                ms->c[ms->n++] = (Check){d, f};
+                d->taken = true;
+            }
+            break;
+        }
+    }
+    for (int i = 0; i < src->ndirs; i++)
+        for (int k = 0; k < dst->ndirs; k++)
+            if (!strcasecmp(dst->dirs[k]->name, src->dirs[i]->name)) { find_merges(dst->dirs[k], src->dirs[i], ms, cap); break; }
+}
+
+static void *merge_thread(void *arg) {
+    Merges *ms = arg;
+    pthread_mutex_lock(&ms->lock);
+    while (ms->next < ms->n) {
+        const File *d = ms->c[ms->next].orig;
+        File *f = ms->c[ms->next].f;
+        uint64_t need = 2 * (d->size + f->size);  // (the archives, and the merged one)
+        if (ms->busy && ms->bytes + need > MERGE_BYTES) { pthread_cond_wait(&ms->cond, &ms->lock); continue; }
+        ms->next++, ms->busy++, ms->bytes += need;
+        pthread_mutex_unlock(&ms->lock);
+        char merged[1200];
+        if (merge_arc(d, f, merged, sizeof merged, &f->msize)) f->merged = strdup(merged);
+        f->ahead = true;
+        count_file(f);
+        pthread_mutex_lock(&ms->lock);
+        ms->busy--, ms->bytes -= need;
+        pthread_cond_broadcast(&ms->cond);
+    }
+    pthread_mutex_unlock(&ms->lock);
+    return NULL;
+}
+
+static void merge_ahead(Dir *dst, Dir *src) {
+    Merges ms = {.lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+    int cap = 0, nt = 0;
+    find_merges(dst, src, &ms, &cap);
+    pthread_t th[MERGE_THREADS - 1];
+    for (; nt < MERGE_THREADS - 1 && nt < ms.n - 1 && pthread_create(&th[nt], NULL, merge_thread, &ms) == 0; nt++) {}
+    merge_thread(&ms);  // (this thread too, and alone when no thread could start)
+    for (int i = 0; i < nt; i++) pthread_join(th[i], NULL);
+    for (int i = 0; i < ms.n; i++) ms.c[i].orig->taken = false;
+    free(ms.c);
+}
+
 // overlay `src` onto `dst`: its files replace or join dst's, its folders merge. Names match in any case (a mod's
 // nativenx/ is the game's nativeNX/: Windows doesn't tell them apart either); the game's own spelling stays.
 static uint64_t g_mod_bit;  // (the overlay being applied)
@@ -286,7 +375,6 @@ static int merge(Dir *dst, Dir *src) {
     int changed = 0;
     for (int i = 0; i < src->nfiles; i++) {
         File *f = src->files[i];
-        if (!f->partial) atomic_fetch_add(&g_mods_done, 1);
         int k = 0;
         while (k < dst->nfiles && strcasecmp(dst->files[k]->name, f->name)) k++;
         if (k < dst->nfiles) {
@@ -295,34 +383,21 @@ static int merge(Dir *dst, Dir *src) {
             // (two mods' archives: both's changes. One with only some of the game's entries: those over the rest)
             bool arc = is_arc(f->name);
             if (arc && !d->orig) g_arcs_compared++;
-            // (merged on an earlier start: its cache file, found with one stat - not arc_merge's five)
-            uint64_t msize;
-            ArcFile ao = arc_file(d, d->added), am = arc_file(f, true);
+            uint64_t msize = f->msize;
             bool part = f->partial == 1 || f->partial == 3;
-            if (arc && !d->orig && part && arc_merge_cached(&ao, &am, merged, sizeof merged, &msize)) {
+            if (arc && !d->orig && !f->partial) part = arc_partial(d->path, f->path);
+            bool made = f->ahead ? f->merged != NULL
+                                 : arc && (d->orig || part) && merge_arc(d, f, merged, sizeof merged, &msize);
+            count_file(f);
+            if (made) {
                 g_arcs_merged++;
-                d->orig = strdup(d->path);
+                if (!d->orig) d->orig = strdup(d->path);
                 free(d->path);
-                d->path = strdup(merged);
+                d->path = strdup(f->ahead ? f->merged : merged);
                 d->size = msize;
                 d->mods |= g_mod_bit;
                 changed++;
                 continue;
-            }
-            if (arc && !d->orig && !f->partial) part = arc_partial(d->path, f->path);
-            if (arc && (d->orig || part) &&
-                arc_merge(d->orig ? d->orig : d->path, !d->added, d->path, f->path, merged, sizeof merged)) {
-                struct stat st;
-                if (!stat(merged, &st)) {
-                    g_arcs_merged++;
-                    if (!d->orig) d->orig = strdup(d->path);
-                    free(d->path);
-                    d->path = strdup(merged);
-                    d->size = (uint64_t)st.st_size;
-                    d->mods |= g_mod_bit;
-                    changed++;
-                    continue;
-                }
             }
             // (a damaged archive, one of another version, or cache/ couldn't be written: the game's left as it was. An
             // archive with only some of its files must never stand in for it: a hunter whose body.arc held an HD mod's
@@ -345,6 +420,7 @@ static int merge(Dir *dst, Dir *src) {
             n->change = f->change, n->added = true;
             n->mods = g_mod_bit;
             add_file(dst, n);
+            count_file(f);
         }
         changed++;
     }
@@ -392,7 +468,7 @@ static bool keep_partial(Dir *dst, Dir *src, int *dropped) {
         File *f = src->files[i];
         bool base = false;
         for (int j = 0; dst && is_arc(f->name) && j < dst->nfiles && !base; j++) base = !strcasecmp(dst->files[j]->name, f->name);
-        atomic_fetch_add(&g_mods_done, 1);
+        if (!base) count_file(f);  // (the others once they are merged)
         if (base) {
             f->partial = 3;
             src->files[k++] = f;
@@ -426,7 +502,7 @@ static Dir *take_partial(Dir *mod) {
 static void apply_partial(Dir *root, Dir *p, const char *mod) {
     Dir *nx = find_dir(root, "nativeNX");
     for (int i = 0; i < p->nfiles; i++) {
-        atomic_fetch_add(&g_mods_done, 1);
+        count_file(p->files[i]);
         LOG("[mods] %s: left out (nativeNX/partial/ holds folders, one per mod: nativeNX/partial/<mod>/<path under "
             "nativeNX>)\n", p->files[i]->path);
     }
@@ -434,7 +510,8 @@ static void apply_partial(Dir *root, Dir *p, const char *mod) {
     for (int i = 0; i < p->ndirs; i++) {
         int dropped = 0;
         uint64_t t = plat_now_ns();
-        int n = keep_partial(nx, p->dirs[i], &dropped) ? merge(nx, p->dirs[i]) : 0;
+        int n = 0;
+        if (keep_partial(nx, p->dirs[i], &dropped)) merge_ahead(nx, p->dirs[i]), n = merge(nx, p->dirs[i]);
         LOG("[romfs] mod %s: nativeNX/partial/%s: %d archive(s) merged over the game's in %.1f s%s\n", mod,
             p->dirs[i]->name, n, (plat_now_ns() - t) / 1e9, dropped ? "; some files left out" : "");
         if (dropped > 3) LOG("[mods] (%d files left out of nativeNX/partial/%s in all)\n", dropped, p->dirs[i]->name);
@@ -546,6 +623,7 @@ static Dir *layered_tree(const char *base_dir, const char *const *overlays, int 
         uint64_t t = plat_now_ns();
         Dir *part = partial_folders() ? take_partial(ov[i]) : NULL;  // (applied after the mod's other files)
         check_ahead(root, ov[i]);  // (after the mods before it: those it layers over)
+        merge_ahead(root, ov[i]);
         g_mod_bit = 1ull << i;
         int n = merge(root, ov[i]);
         LOG("[romfs] mod %s: %d files in %.1f s (%d archive(s) checked against the game's, %d merged)\n", overlays[i],

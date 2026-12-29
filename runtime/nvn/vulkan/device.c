@@ -22,6 +22,7 @@
 #include "../../config.h"
 #include "../../engine_module.h"
 #include "../../overlay.h"
+#include "../../romfs.h"
 #include "../../settings_locale.h"
 #include "framegen.h"
 #include "fsr.h"
@@ -1560,7 +1561,8 @@ void backend_init(void) {
 // prewarm: seconds of a black window, more on a first run or a slow PC) a thread of its own presents the window image
 // with the overlay's loading indicator (runtime/overlay.cpp overlay_loading), about 30 times a second, between the
 // game's submissions (under the Vulkan lock; backend_execute submits all it records). Its frames are not counted as
-// the game's (g_frames: MHGU_SHOT_AT, the control file's frame counts). MHGU_NO_LOADING_SCREEN=1: none.
+// the game's (g_frames: MHGU_SHOT_AT, the control file's frame counts). MHGU_NO_LOADING_SCREEN=1: none. On Android
+// backend_init comes with the mods (services/fs.c), or at the game's nvnDeviceInitialize without any.
 static void *loading_thread(void *arg) {
     (void)arg;
     while (!SDL_GetAtomicInt(&vk_up)) SDL_Delay(20);  // (Android: the game's thread starts the renderer)
@@ -1573,7 +1575,7 @@ static void *loading_thread(void *arg) {
             OverlayTarget ot = {g_vk.inst, g_vk.phys, g_vk.dev, g_vk.qfam, g_vk.queue, g_vk.pcache, sc_pass,
                                 g_vk.sc_extent.width, g_vk.sc_extent.height};
             overlay_loading(vk_cmd(), &ot);
-            frame_end(NULL, false, false);
+            if (frame_end(NULL, false, false) && romfs_mods_progress(NULL, NULL)) vk_driver_mods(true);
             n++;
         }
         vk_unlock();

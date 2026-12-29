@@ -7,7 +7,8 @@
 // `orig` is the game's own archive, `prev` the one a mod put in its place so far, `mod` another mod's. Writes to a
 // cache file (path in `out`) `prev` with the entries `mod` changed against `orig` (or added); entries `mod` left as in
 // `orig` keep `prev`'s. False when a file isn't an archive of the same format: the caller then replaces `prev`.
-// `game`: `orig` is one of the game's files, not one an earlier mod added (ArcFile's change, below).
+// `game`: `orig` is one of the game's files, not one an earlier mod added (ArcFile's change, below). Any thread, for
+// different `prev`s.
 bool arc_merge(const char *orig, bool game, const char *prev, const char *mod, char *out, size_t outsz);
 
 // Around a start's merges. arc_merge_end removes the merged archives (cache/arcmerge) that neither this start nor the
@@ -32,8 +33,10 @@ bool arc_partial_cached(const ArcFile *orig, const ArcFile *mod);
 void arc_check_save(void);
 
 // arc_merge(orig, .., orig, mod) when an earlier start already merged them: its cache file in `out` and that file's size,
-// with one stat (the files' sizes and times from the scan). False: arc_merge has to make it.
-bool arc_merge_cached(const ArcFile *orig, const ArcFile *mod, char *out, size_t outsz, uint64_t *size);
+// with one stat (the files' sizes and times from the scan). False: arc_merge has to make it. `change`: orig's change
+// stamp, for the names versions before 0.25.0 gave their merges: one of those takes the new name instead of being made
+// again.
+bool arc_merge_cached(const ArcFile *orig, int64_t change, const ArcFile *mod, char *out, size_t outsz, uint64_t *size);
 
 // How many entries `a` and `b` (two mods' copies of the archive `orig`) both changed, differently: those can't be
 // both kept. `name` gets the first one. -1 when a file isn't an archive of the same format.
