@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define FORGE_VERSION_STRING "2.0.0"  // the Forge version this runtime implements: the log and the overlay's About Forge
+#define MAX_PLUGINS 256  // Forge plugins: as many as Eden loads (Ryujinx and the console: 64)
 
 #ifdef __cplusplus
 extern "C" {

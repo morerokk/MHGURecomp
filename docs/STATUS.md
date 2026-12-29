@@ -2452,6 +2452,8 @@ log.txt names them.
   1308 once all of them were reloaded. A reload used to add a region every time; a slot used again no longer does.
 - Fixed with it: the plugins' malloc count kept the module's number in a byte, so from number 256 on (the 255th plugin) what
   a plugin freed was taken off another one, and log.txt warned of 10 MB held by a plugin that held 4 KB.
+- The Forge menu's Loaded Plugins list named only the first 16 (the overlay's own array; the others loaded and ran). It now
+  holds MAX_PLUGINS, which moved to forge.h for it.
 
 Checked on Windows with 258 small test plugins: 256 loaded and 2 skipped, in town and in quest 101, all 256 reloaded eight
 times in a row in town. Not checked: that many real plugins with their hooks, Linux, Android.
