@@ -263,6 +263,18 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
     return hle_register(name, NULL);
 }
 
+// Plugins can redirect main's import slots directly, outside the Forge hook API.
+// Restore only slots that still point into the retiring plugin.
+static struct { uint32_t slot, original; } *main_imports;
+static unsigned nimports;
+
+void loader_restore_imports(const Module *plugin) {
+    for (unsigned i = 0; i < nimports; i++) {
+        uint32_t slot = main_imports[i].slot;
+        if (LD32(slot) - plugin->base < plugin->size) ST32(slot, main_imports[i].original);
+    }
+}
+
 // false: a plugin this port can't relocate (logged); the game's own modules can't fail (FATAL)
 static bool relocate(Module *m, bool plugin) {
     uint32_t rel = 0, relsz = 0, jmprel = 0, pltsz = 0, pltrel = DT_REL;
@@ -290,6 +302,10 @@ static bool relocate(Module *m, bool plugin) {
             if (!plugin) FATAL("%s: relocation table outside the module\n", m->name);
             LOG("[loader] %s: relocation table outside the module: not loaded\n", m->name);
             return false;
+        }
+        if (pass && m == g_modules && n) {
+            main_imports = calloc(n, sizeof *main_imports);
+            if (!main_imports) FATAL("cannot record main imports\n");
         }
         for (uint32_t i = 0; i < n; i++) {
             uint32_t off = LD32(tab + 8 * i), info = LD32(tab + 8 * i + 4);
@@ -324,6 +340,10 @@ static bool relocate(Module *m, bool plugin) {
             case R_ARM_JUMP_SLOT: {
                 uint32_t s = resolve(m, si, plugin);
                 ST32(where, s);
+                if (pass && m == g_modules && type == R_ARM_JUMP_SLOT) {
+                    main_imports[nimports].slot = where;
+                    main_imports[nimports++].original = s;
+                }
                 if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) unresolved++;
                 break;
             }

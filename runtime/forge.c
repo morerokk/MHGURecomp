@@ -1912,7 +1912,6 @@ static bool references_name(const Module *m, const char *name) {
 
 typedef struct {
     Plugin next;
-    unsigned owned[RELOAD_HOOKS], count;
     uint32_t need;
     uint64_t retained;
     bool reuse;
@@ -1947,28 +1946,6 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) 
             return restart_reason(p, "another mod imports symbols from this module");
         if (loader_module_imports_from(p->m, plugins[i].m))
             return restart_reason(p, "another plugin may retain this module's callbacks");
-    }
-    unsigned *owned = r->owned;
-    unsigned count = 0;
-    for (unsigned i = 0; i < reload_hook_count; i++) {
-        if (!reload_hooks[i].detour ||
-            (reload_hooks[i].owner != p->m && !module_contains(p->m, reload_hooks[i].detour))) continue;
-        unsigned j = count++;
-        while (j && reload_hooks[owned[j - 1]].sequence > reload_hooks[i].sequence) {
-            owned[j] = owned[j - 1]; j--;
-        }
-        owned[j] = i;
-    }
-    for (unsigned j = 0; j < count; j++) {
-        unsigned i = owned[j];
-        bool covered = false;
-        for (unsigned k = j + 1; k < count; k++)
-            covered |= reload_hooks[owned[k]].target == reload_hooks[i].target;
-        if (covered) continue;
-        uint32_t target = reload_hooks[i].target;
-        if (LD32(target) != 0xE51FF004u || LD32(target + 4) != reload_hooks[i].detour ||
-            (reload_hooks[i].entry && fnhook_get(target) != reload_hooks[i].detour))
-            return restart_reason(p, "another mod covers a hook");
     }
     PatchNote *notes;
     uint32_t nnotes;
@@ -2019,19 +1996,15 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base) 
     next.m = candidate;
     next.source_hash = hash;
     r->next = next;
-    r->count = count;
     r->need = (uint32_t)need;
     r->reuse = reuse;
     return 0;
 }
 
-static int install_plugin(Cpu *c, Plugin *p, Replacement *r, bool group) {
-    Module *candidate = r->next.m;
+static void detach_plugin(Cpu *c, Plugin *p, bool group) {
     PatchNote *notes;
     uint32_t nnotes;
-    if (p->on_unload && gcall(c, p->on_unload, 0, 0, 0, 0)) {
-        loader_discard_nro(candidate); return 1;
-    }
+    loader_restore_imports(p->m);
     forge_imgui_unload(p->m->base, p->m->size);
     reload_close_handles(c, p->m);
     if (patch_notes_of(p->m, &notes, &nnotes))  // (again: forge_onUnload may have destroyed some)
@@ -2048,27 +2021,16 @@ static int install_plugin(Cpu *c, Plugin *p, Replacement *r, bool group) {
             pbuf_release(t->bytes), pbuf_release(t->original);
         }
     free(notes);
-    for (unsigned j = r->count; j; --j) {
-        unsigned i = r->owned[j - 1];
-        uint32_t target = reload_hooks[i].target;
-        ST32(target, reload_hooks[i].words[0]);
-        ST32(target + 4, reload_hooks[i].words[1]);
-        if (reload_hooks[i].entry) fnhook_set(target, reload_hooks[i].previous);
-        reload_hooks[i].detour = 0;
-    }
+}
+
+static void install_plugin(Plugin *p, Replacement *r, bool group) {
+    Module *candidate = r->next.m;
     Module *old = p->m;
     old->nsyms = 0;  // retired images must not supply imports, including while their slots are reused
     uint32_t old_capacity = p->capacity;
     if (!old_capacity) old_capacity = (old->size + 0xffff) & ~0xffffu;
     uint32_t new_capacity = r->reuse ? p->retired_capacity : r->need;
     if (!r->reuse) next_reload += r->need;
-    if (p->retired) {
-        free((char *)p->retired->name);
-        *p->retired = *candidate;
-        memset(candidate, 0, sizeof *candidate);
-        g_nmodules--;
-        candidate = p->retired;
-    }
     *p = r->next;
     // Keep retired registry pointers backed, but exclude the old NRO from new discovery scans.
     if (group) ST32(old->base + 0x10, 0);
@@ -2080,15 +2042,96 @@ static int install_plugin(Cpu *c, Plugin *p, Replacement *r, bool group) {
     if (!kernel_mapped(candidate->base, candidate->size))  // (a reused slot is still mapped: the region table is finite)
         kernel_map_region(candidate->base, candidate->size, 3, 5);
     interp_code_changed();  // reused addresses may still have decoded blocks on any guest thread
-    plugin_initializers(c, candidate);
+}
+
+static int start_plugin(Cpu *c, Plugin *p, unsigned count) {
     if (p->on_load) {
         memset(G2H(p->param), 0, 72);
         gcall(c, p->on_load, p->param, 0, 0, 0);
         if (!plugin_supported(p)) return 1;
-        gcall(c, p->on_init, 0, 0, 0, 0);
+        if (p->on_init) gcall(c, p->on_init, 0, 0, 0, 0);
     }
-    LOG("[forge] %s: code replaced; %u hooks restored\n", p->name, r->count);
+    LOG("[forge] %s: code replaced; %u hooks restored\n", p->name, count);
     return 0;
+}
+
+// A trampoline can point to the previous detour. Include every owner of a
+// shared site, even when only one file changed or hooks were installed late.
+static int hook_owner(unsigned i) {
+    const Module *m = reload_hooks[i].owner;
+    if (!m) m = plugin_code(reload_hooks[i].detour);
+    for (int j = 0; j < nplugins; j++)
+        if (plugins[j].active && plugins[j].m == m) return j;
+    return -1;
+}
+
+// Follow both registry and hook dependencies, processing each plugin once.
+static int reload_group(Plugin *p, Plugin **members, const char **registry, int *owners) {
+    bool selected[MAX_PLUGINS] = {0};
+    int queue[MAX_PLUGINS], tail = 0;
+    queue[tail++] = p - plugins;
+    selected[p - plugins] = true;
+    for (unsigned i = 0; i < reload_hook_count; i++)
+        owners[i] = reload_hooks[i].detour ? hook_owner(i) : -1;
+    for (int head = 0; head < tail; head++) {
+        int i = queue[head];
+        const char *name = registration(plugins[i].m);
+        int providers = 0;
+        for (int j = 0; j < nplugins; j++) {
+            if (!plugins[j].active || j == i) continue;
+            const char *other = registration(plugins[j].m);
+            if (!!name == !!other) continue;
+            const char *key = name ? name : other;
+            if (!references_name(plugins[name ? j : i].m, key)) continue;
+            if ((name && ++providers > 1) || (registry[i] && strcmp(registry[i], key)))
+                return restart_reason(p, "ambiguous callback registry");
+            registry[i] = key;
+            if (!selected[j]) { queue[tail++] = j; selected[j] = true; }
+        }
+        for (unsigned h = 0; h < reload_hook_count; h++) {
+            if (owners[h] != i) continue;
+            for (unsigned k = 0; k < reload_hook_count; k++) {
+                if (!reload_hooks[k].detour || reload_hooks[k].target != reload_hooks[h].target) continue;
+                int j = owners[k];
+                if (j < 0) return restart_reason(p, "unknown hook owner");
+                if (!selected[j]) { queue[tail++] = j; selected[j] = true; }
+            }
+        }
+    }
+    int count = 0;
+    for (int i = 0; i < nplugins; i++)
+        if (selected[i]) members[count++] = &plugins[i];
+    for (unsigned i = 0; i < reload_hook_count; i++)
+        if (owners[i] >= 0 && !selected[owners[i]]) owners[i] = -1;
+    return count;
+}
+
+static int check_hooks(Plugin *p, const int *owners, unsigned *owned) {
+    unsigned hooks = 0;
+    for (unsigned i = 0; i < reload_hook_count; i++) {
+        if (owners[i] < 0) continue;
+        unsigned j = hooks++;
+        while (j && reload_hooks[owned[j - 1]].sequence > reload_hooks[i].sequence) {
+            owned[j] = owned[j - 1]; j--;
+        }
+        owned[j] = i;
+    }
+    // Check each link against the next hook's saved words, and the head against live memory.
+    for (unsigned j = 0; j < hooks; j++) {
+        unsigned i = owned[j];
+        uint32_t target = reload_hooks[i].target;
+        unsigned k = j + 1;
+        while (k < hooks && reload_hooks[owned[k]].target != target) k++;
+        if (k < hooks) {
+            unsigned next = owned[k];
+            if (reload_hooks[next].words[0] != 0xE51FF004u || reload_hooks[next].words[1] != reload_hooks[i].detour ||
+                (reload_hooks[i].entry && reload_hooks[next].previous != reload_hooks[i].detour))
+                return restart_reason(p, "hook chain changed");
+        } else if (LD32(target) != 0xE51FF004u || LD32(target + 4) != reload_hooks[i].detour ||
+                   (reload_hooks[i].entry && fnhook_get(target) != reload_hooks[i].detour))
+            return restart_reason(p, "another mod covers a hook");
+    }
+    return hooks;
 }
 
 // A registry may keep pointers in both directions. Stage the entire group at fresh
@@ -2101,35 +2144,14 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     free(data);
     if (!changed) return 2;
 
-    Plugin *members[MAX_PLUGINS] = {p};
-    int count = 1;
-    const char *name = registration(p->m);
-    Plugin *provider = NULL;
-    for (int i = 0; i < nplugins; i++) {
-        Plugin *q = &plugins[i];
-        if (!q->active || q == p) continue;
-        const char *other = registration(q->m);
-        if (name && !other && references_name(q->m, name)) {
-            if (provider) return restart_reason(p, "ambiguous callback registry");
-            provider = q;
-        } else if (!name && other && references_name(p->m, other)) {
-            provider = p;
-            name = other;
-            break;
-        }
-    }
-    if (provider) {
-        count = 0;
-        for (int i = 0; i < nplugins; i++) {
-            Plugin *q = &plugins[i];
-            if (!q->active) continue;
-            const char *other = registration(q->m);
-            if (!other && q != provider && references_name(q->m, name))
-                return restart_reason(p, "ambiguous callback registry");
-            if (q == provider || (other && !strcmp(other, name))) members[count++] = q;
-        }
-    }
-    bool group = count > 1;
+    Plugin *members[MAX_PLUGINS];
+    const char *registry[MAX_PLUGINS] = {0};
+    int owners[RELOAD_HOOKS];
+    unsigned owned[RELOAD_HOOKS];
+    int count = reload_group(p, members, registry, owners);
+    if (count < 0) return -1;
+    int hooks = check_hooks(p, owners, owned);
+    if (hooks < 0) return -1;
     Replacement *plans = calloc(count, sizeof *plans);
     if (!plans) return 1;
     uint32_t base = next_reload;
@@ -2137,14 +2159,15 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     uint64_t total = retained;
     int result = 0;
     for (int i = 0; i < count; i++) {
-        result = prepare_plugin(members[i], &plans[i], group, base);
-        if (!result && group) {
+        const char *name = registry[members[i] - plugins];
+        result = prepare_plugin(members[i], &plans[i], name != NULL, base);
+        if (!result && (name || count > 1)) {
             Module *m = plans[i].next.m;
             const char *entry = registration(m);
-            total += plans[i].retained;
+            if (name) total += plans[i].retained;
             if (total > ALLOC_WARN_SIZE)
                 result = restart_reason(p, "retained registry memory limit");
-            else if (members[i] == provider ? (entry || !references_name(m, name)) : (!entry || strcmp(entry, name)))
+            else if (name && (registration(members[i]->m) ? (!entry || strcmp(entry, name)) : (entry || !references_name(m, name))))
                 result = restart_reason(p, "registration interface changed");
             for (int j = 0; !result && j < nplugins; j++)
                 if (plugins[j].active && loader_module_imports_from(m, plugins[j].m))
@@ -2156,12 +2179,47 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
             free(plans);
             return result;
         }
-        base += plans[i].need;
+        if (!plans[i].reuse) base += plans[i].need;
+    }
+    for (int i = count - 1; i >= 0; i--) {
+        Plugin *q = members[i];
+        if (q->on_unload && gcall(c, q->on_unload, 0, 0, 0, 0)) {
+            while (count) loader_discard_nro(plans[--count].next.m);
+            free(plans);
+            return 1;
+        }
     }
     retained = total;
+    for (int i = count - 1; i >= 0; i--)
+        detach_plugin(c, members[i], registry[members[i] - plugins] != NULL);
+    unsigned restored[MAX_PLUGINS] = {0};
+    while (hooks) {
+        unsigned i = owned[--hooks];
+        uint32_t target = reload_hooks[i].target;
+        ST32(target, reload_hooks[i].words[0]);
+        ST32(target + 4, reload_hooks[i].words[1]);
+        if (reload_hooks[i].entry) fnhook_set(target, reload_hooks[i].previous);
+        reload_hooks[i].detour = 0;
+        restored[owners[i]]++;
+    }
+    // Compact the staged module tail when only some plugins reuse retired slots.
+    int end = g_nmodules - count;
     for (int i = 0; i < count; i++) {
-        done[members[i] - plugins] = true;
-        if (install_plugin(c, members[i], &plans[i], group)) result = 1;
+        Plugin *q = members[i];
+        Module *dst = q->retired ? q->retired : &g_modules[end++];
+        if (q->retired) free((char *)dst->name);
+        if (dst != plans[i].next.m) {
+            *dst = *plans[i].next.m;
+            memset(plans[i].next.m, 0, sizeof *dst);
+            plans[i].next.m = dst;
+        }
+        done[q - plugins] = true;
+        install_plugin(q, &plans[i], registry[q - plugins] != NULL);
+    }
+    g_nmodules = end;
+    for (int i = 0; i < count; i++) plugin_initializers(c, members[i]->m);
+    for (int i = 0; i < count; i++) {
+        if (start_plugin(c, members[i], restored[members[i] - plugins])) result = 1;
         else (*reloaded)++;
     }
     free(plans);

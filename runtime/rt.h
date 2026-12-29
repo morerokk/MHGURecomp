@@ -69,6 +69,7 @@ uint32_t loader_find_symbol(const char *name);
 // An NRO (a module loaded at run time: Forge plugins) at base, relocated against the loaded modules. NULL if invalid.
 Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base);
 void loader_discard_nro(Module *m);
+void loader_restore_imports(const Module *plugin);
 const char *loader_module_export_suffix(const Module *m, const char *suffix);
 bool loader_module_imports_from(const Module *consumer, const Module *provider);
 uint32_t loader_module_symbol(const Module *m, const char *name);  // a symbol this module defines, or 0
