@@ -717,7 +717,11 @@ Fixed after the merge (2026-12-29), all found with 2-3 instances:
   count} per slot; 0x5b40a4), and a player's delivery goes out as that player's own count so far (0x5b4600 puts it in the box).
   A newcomer's box was empty, and in a slot somebody had left, or its own from before, its first delivery took that slot's
   count back to 1 in every game: 6 of 8 became 4, and eight ferns no longer finished the quest. The host now sends the box
-  too (BoxInfo, 120 bytes, once there is something in it).
+  too (BoxInfo).
+- The supply box is one for all in the game: a player asks for a place (0x4160bc kind 0), the leading game grants it once and
+  sends everybody all places taken (sQuest +0x1a54 +0xb8, a bit each) and there (+0xc0); later supplies (the subquest's row,
+  +0xd0 / +0xda: came) are announced (0x5b0028). A newcomer saw what was already taken until somebody next took something
+  (asking for it gave nothing). BoxInfo has the taken places and what came, too.
 - With SyncSmallMonsters the small monsters pushed the large ones' last actions out of the 8 that a newcomer is told.
 The faints, hunters, waves and objectives come from the quest's host, once a second: a second 0xED message (QuestInfo; games
 and plugins that only know the 16-byte Hello drop both new ones by their size). An emulator newcomer needs a plugin made from this file to get them.

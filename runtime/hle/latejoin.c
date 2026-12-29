@@ -44,6 +44,7 @@
 #define FN_EM_ACTION  0x003f4554u  // (receiver, message, received, from): a monster's action arrives
 #define FN_CLOCK      0x005a57e0u  // (sQuest, slot, received 0: asked / 1: an answer, clock): the quest clock's correction
 #define FN_DELIVERED  0x005b4600u  // (the delivery box, slot, item, count): so many of it from that player so far
+#define FN_ARRIVED    0x005b0028u  // (the supply box, 0 or 1): that lot of later supplies is there
 #define FN_LIST       0x003e1c04u  // (net): the records -> the Quest Board's four entries
 #define FN_BOARD      0x0081171cu  // (widget, chosen row, 4 entries): the Quest Board's list is drawn
 #define FN_GAME_TEXT  0x0075bc7cu  // (texts, file, id) -> char *
@@ -85,6 +86,8 @@
 #define SQ_SPAWN_STEP 0x48u        // u8: the spawn manager (0x5a08e8): 1 waits for a monster that is due, 2-6 one is coming
 #define SQ_UNITS      0x12d4u      // the five large monsters, 16 bytes each: u32 its network id: 10 x its wave + its place in it (-1: none)
 #define SQ_BOX        0x1778u      // the delivery box: +4 seven {u16 item, s16 count} per slot. What is left to deliver is counted from it.
+#define SQ_SUPPLIES   0x1a54u      // the supply box, one for all: 40 places, a bit each in u32s: +0xb8 [2] taken, +0xc0 [2] there;
+                                   // +0xd0, +0xda u8: the two lots of later supplies (the subquest's, a delivery's) came
 #define SQ_SPAWNS     0x1514u      //   12 bytes each: u8 when it comes, u8 0 not yet / 1 due / 2 it came, u8 flags (4: an intruder)
 #define SQ_WAVE       0x1560u      // u8 the wave, u8 how many of it came, u8 who of the five is to come (a bit each)
 #define SQ_ARRIVAL    0x155eu      // u8: how far the next monster's arrival is, agreed on by all games: 5 waits for its place from the leader
@@ -123,11 +126,17 @@ typedef struct {
     uint32_t flags[3];  // the objectives'
     uint16_t left[3], pad2;
 } QuestInfo;
-// ... and what is in the quest's delivery box, when there is something. Each player's deliveries go out as that player's own
+// ... and what the quest's two boxes hold. Each player's deliveries go out as that player's own
 // count so far, which the others put in the box: a newcomer needs the box also for its own slot (whoever left it, or left
-// and came back: its next delivery would count as the first, in every game).
-typedef struct { uint8_t magic, slot, version, pad; uint32_t quest; struct { uint16_t item; int16_t n; } in[4][7]; } BoxInfo;
-_Static_assert(sizeof(BoxInfo) == 120, "sent as it is");
+// and came back: its next delivery would count as the first, in every game). The supply box's state goes to everybody each
+// time somebody takes something; until then a newcomer still saw what was gone.
+typedef struct {
+    uint8_t magic, slot, version, came;  // came: the later supplies (a bit each)
+    uint32_t quest;
+    struct { uint16_t item; int16_t n; } in[4][7];
+    uint32_t taken[2];
+} BoxInfo;
+_Static_assert(sizeof(BoxInfo) == 128, "sent as it is");
 // From a newcomer whose game waits for a monster that came to the others long ago: tell again (let_in).
 typedef struct { uint8_t magic, slot, version, monster; } Ask;
 #define ASK_NS    3000000000ull
@@ -322,17 +331,16 @@ static void say_quest(uint64_t now) {  // the host of the quest we are in
     for (uint32_t i = 0; i < 5; i++) m.faints[i] = LD8(q + SQ_FAINTS + i), m.spawns[i] = LD8(q + SQ_SPAWNS + 12 * i + 1), m.units[i] = LD8(q + SQ_UNITS + 16 * i);
     for (uint32_t i = 0; i < 3; i++) m.flags[i] = LD32(q + SQ_OBJECTIVES + 12 * i), m.left[i] = LD16(q + SQ_OBJECTIVES + 12 * i + 6);
     send_all(&m, sizeof m);
-    BoxInfo b = {MAGIC, (uint8_t)me, VERSION, 0, g_own_quest, {{{0}}}};
-    bool any = false;
+    uint32_t sup = q + SQ_SUPPLIES;
+    BoxInfo b = {MAGIC, (uint8_t)me, VERSION, (uint8_t)((LD8(sup + 0xd0) != 0) | (LD8(sup + 0xda) != 0) << 1), g_own_quest, {{{0}}}, {LD32(sup + 0xb8), LD32(sup + 0xbc)}};
     for (uint32_t i = 0; i < 4; i++)
         for (uint32_t k = 0; k < 7; k++) {
             uint32_t at = q + SQ_BOX + 4 + 28 * i + 4 * k;
             b.in[i][k].item = LD16(at), b.in[i][k].n = (int16_t)LD16(at + 2);
-            any |= b.in[i][k].item && b.in[i][k].n > 0;
         }
-    if (any) send_all(&b, sizeof b);
+    send_all(&b, sizeof b);
 }
-// We came late: the deliveries before that (a count only grows: the higher one is the newer).
+// We came late: the supplies taken and come before that, and the deliveries (a count only grows: the higher one is the newer).
 static void hear_box(Cpu *c, uint32_t q) {
     pthread_mutex_lock(&g_lock);
     BoxInfo b = g_box;
@@ -340,6 +348,18 @@ static void hear_box(Cpu *c, uint32_t q) {
     g_box_new = false;
     pthread_mutex_unlock(&g_lock);
     if (!fresh || b.slot != g_came_to || b.quest != g_came_quest) return;
+    uint32_t sup = q + SQ_SUPPLIES;
+    for (uint32_t i = 0; i < 2; i++) {
+        uint32_t gone = b.taken[i] & ~LD32(sup + 0xb8 + 4 * i);
+        if (gone) {
+            ST32(sup + 0xb8 + 4 * i, LD32(sup + 0xb8 + 4 * i) | gone);
+            LOG("[latejoin] supplies already taken: %08x of row %u on\n", gone, 4 * i);
+        }
+        if ((b.came >> i & 1) && !LD8(sup + 0xd0 + 10 * i)) {
+            CALL(FN_ARRIVED, sup, i, 0, 0);
+            LOG("[latejoin] the later supplies %u had come: %u\n", i, LD8(sup + 0xd0 + 10 * i));
+        }
+    }
     for (uint32_t i = 0; i < 4; i++)
         for (uint32_t k = 0; k < 7; k++) {
             uint32_t item = b.in[i][k].item;
