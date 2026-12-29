@@ -978,6 +978,18 @@ HLE_FUNC("ImTextureData_destroy", ig_ImTextureData_destroy) {
 // Context hooks: the plugin's ImGuiContextHook is its own struct (HookId, Type, Owner, Callback, UserData: 5 words),
 // kept in a copy of ours in guest memory (the plugin's may be on its stack). ImGui gets a hook whose callback runs the
 // plugin's on the thread building the frame (overlay_frame: the game's), with that copy, as ImGui would pass its own.
+static struct { ImGuiContext *ctx; ImGuiID id; uint32_t guest; } context_hooks[128];
+
+void forge_imgui_unload(uint32_t base, uint32_t size) {
+    for (unsigned i = 0; i < 128; i++) {
+        uint32_t g = context_hooks[i].guest;
+        if (!g || LD32(g + 12) < base || (uint64_t)LD32(g + 12) >= (uint64_t)base + size) continue;
+        igRemoveContextHook(context_hooks[i].ctx, context_hooks[i].id);
+        context_hooks[i].guest = 0;
+        gmem_free(g, 20);
+    }
+}
+
 static void tr_context_hook(ImGuiContext *ctx, ImGuiContextHook *h) {
     uint32_t g = (uint32_t)(uintptr_t)h->UserData;
     if (!t_cpu) return;  // (not a plugin's thread: ImGui shutting down at exit)
@@ -989,8 +1001,10 @@ HLE_FUNC("igAddContextHook", ig_igAddContextHook) {
     IG_ENTER(c);
     ImGuiContext *ctx = m_in(a0, T_ImGuiContext);
     ImGuiID id = 0;
-    if (ctx && a1 && LD32(a1 + 12)) {
-        uint32_t g = hle_alloc(20);
+    unsigned slot = 0;
+    while (slot < 128 && context_hooks[slot].guest) slot++;
+    if (ctx && a1 && LD32(a1 + 12) && slot < 128) {
+        uint32_t g = gmem_alloc(20);
         memcpy(G2H(g), G2H(a1), 20);
         ImGuiContextHook h = {0};
         h.Type = (ImGuiContextHookType)LD32(a1 + 4);
@@ -999,6 +1013,7 @@ HLE_FUNC("igAddContextHook", ig_igAddContextHook) {
         h.UserData = (void *)(uintptr_t)g;
         id = igAddContextHook(ctx, &h);
         ST32(g, id);
+        context_hooks[slot].ctx = ctx; context_hooks[slot].id = id; context_hooks[slot].guest = g;
     }
     m_after(a0);
     IG_LEAVE(c);

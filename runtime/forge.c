@@ -28,12 +28,15 @@
 #include <SDL3/SDL.h>
 
 #include "config.h"
+#include "cheats.h"
 #include "forge.h"
 #include "hle.h"
 #include "hle/input.h"
 #include "interp.h"
 #include "mods.h"
+#include "net/net.h"
 #include "overlay.h"
+#include "settings_panel.h"
 
 #define FORGE_MAJOR 2
 #define FORGE_MINOR 0
@@ -51,7 +54,12 @@
 typedef struct {
     char name[256];
     Module *m;
-    uint32_t on_load, on_init, on_update;
+    uint32_t on_load, on_init, on_update, on_reload, on_unload;
+    char path[1400];
+    Module *retired;
+    uint32_t capacity, retired_capacity;
+    uint64_t source_hash;
+    bool imgui_pending;
     uint32_t on_imgui[3];  // forge_onImGuiInit, forge_onImGuiRender, forge_onImGuiFreeRender (FORGE_IMGUI_*)
     uint32_t on_nvn_init, on_nvn_ready, on_nvn_render;  // (Forge 2.0.0) forge_onNvnInit, forge_onNvnReady, forge_onNvnRender
     bool nvn_started;  // forge_onNvnInit / forge_onNvnReady called (forge_nvn_present)
@@ -582,8 +590,20 @@ static bool hook_in_plugin(const Module *m, uint32_t target, uint32_t detour, bo
     return true;
 }
 
+// All Forge-created hooks, including interpreted sites and context stubs.
+static struct {
+    uint32_t target, detour, previous, words[2];
+    const Module *owner;
+    uint64_t sequence;
+    bool entry;
+} reload_hooks[1024];
+static uint64_t hook_sequence;
+static unsigned reload_hook_count;
+static struct { uint32_t target, previous, slot; } reusable_trampolines[1024];
+static unsigned reusable_count;
+
 // false: nothing was hooked (logged), whatever the caller's original pointer says; *tramp: the original (0: none wanted)
-static bool hook_install(uint32_t target, uint32_t detour, bool want_orig, uint32_t *tramp) {
+static bool hook_install_raw(uint32_t target, uint32_t detour, bool want_orig, uint32_t *tramp) {
     *tramp = 0;
     if (!target || !detour) {
         flog(3, "Invalid parameters: target=%p, detour=%p", (void *)(uintptr_t)target, (void *)(uintptr_t)detour);
@@ -610,13 +630,18 @@ static bool hook_install(uint32_t target, uint32_t detour, bool want_orig, uint3
         flog(3, "Failed to hook %08x: too many hooks (the game's function hooks, trampolines and entries are 1024 each)", target);
         return false;
     }
-    uint32_t slot = 0;
-    if (want_orig && !(slot = slot_alloc(&tramp_next, FORGE_STUBS, 16, "trampolines"))) return false;
+    uint32_t slot = 0, prior = fnhook_get(target);
+    bool reused = false;
+    for (unsigned i = 0; want_orig && i < reusable_count; ++i)
+        if (reusable_trampolines[i].target == target && reusable_trampolines[i].previous == prior) {
+            slot = reusable_trampolines[i].slot; reused = true; break;
+        }
+    if (!slot && want_orig && !(slot = slot_alloc(&tramp_next, FORGE_STUBS, 16, "trampolines"))) return false;
     pthread_mutex_lock(&forge_lock);
-    uint32_t prev = fnhook_get(target);  // (a hook already there: the original runs it)
+    uint32_t prev = fnhook_get(target);
     if (slot) {
         make_trampoline(slot, target);
-        if (!fnhook_add_trampoline(slot, prev ? prev : target, !prev)) {
+        if (!reused && !fnhook_add_trampoline(slot, prev ? prev : target, !prev)) {
             pthread_mutex_unlock(&forge_lock);
             flog(3, "Failed to hook %08x: too many trampolines", target);
             return false;
@@ -630,9 +655,40 @@ static bool hook_install(uint32_t target, uint32_t detour, bool want_orig, uint3
         flog(3, "Failed to hook %08x", target);
         return false;
     }
+    if (slot && !reused && reusable_count < 1024) {
+        reusable_trampolines[reusable_count].target = target;
+        reusable_trampolines[reusable_count].previous = prev;
+        reusable_trampolines[reusable_count++].slot = slot;
+    }
     if (log_level == 0) LOG("[forge] hook main+%x -> %08x\n", target - main_text, detour);
     *tramp = slot;
     return true;
+}
+
+static bool hook_install_owned(uint32_t target, uint32_t detour, bool want_orig,
+                               uint32_t *tramp, const Module *owner) {
+    unsigned j = 0;
+    while (j < reload_hook_count && reload_hooks[j].detour) j++;
+    if (j == 1024) { flog(3, "Hook journal full: hook not installed"); return false; }
+    uint32_t words[2] = {0}, previous = 0;
+    bool entry = in_code(target) && dispatch_lookup(target);
+    if (in_code(target) || plugin_code(target)) {
+        words[0] = LD32(target); words[1] = LD32(target + 4);
+        if (entry) previous = fnhook_get(target);
+    }
+    if (!hook_install_raw(target, detour, want_orig, tramp)) return false;
+    if (j == reload_hook_count) reload_hook_count++;
+    reload_hooks[j].target = target; reload_hooks[j].detour = detour;
+    reload_hooks[j].previous = previous;
+    memcpy(reload_hooks[j].words, words, sizeof words);
+    reload_hooks[j].owner = owner;
+    reload_hooks[j].sequence = ++hook_sequence;
+    reload_hooks[j].entry = entry;
+    return true;
+}
+
+static bool hook_install(uint32_t target, uint32_t detour, bool want_orig, uint32_t *tramp) {
+    return hook_install_owned(target, detour, want_orig, tramp, plugin_code(detour));
 }
 
 // (debug) Hooks made the way a plugin makes them: MHGU_FORGE_TESTHOOK=<runtime hex address>[,<address>...] hooks there
@@ -720,7 +776,7 @@ HLE_FUNC("forge_hook_createWithContext", f_hook_create_ctx) {
     ST32(stub + 36, detour);
     ST32(stub + 40, context);
     ST32(out + 16, stub + 40);
-    if (!hook_install(target, stub, orig != 0, &tramp)) return;
+    if (!hook_install_owned(target, stub, orig != 0, &tramp, plugin_code(detour))) return;
     ST32(out + 8, tramp);
     if (orig) ST32(orig, tramp);
 }
@@ -749,6 +805,7 @@ HLE_FUNC("forge_hook_getContext", f_hook_get_ctx) { RET(t_hook_context); }
 typedef struct { uint32_t addr, size; bool used; } PBuf;
 static PBuf *pbufs;
 static uint32_t npbufs, cap_pbufs;
+static struct { uint32_t patch; const Module *owner; } reload_patches[256];
 
 static uint32_t pbuf_alloc(uint32_t len) {
     uint32_t size = (len + 63) & ~63u, a = 0;
@@ -804,6 +861,11 @@ HLE_FUNC("forge_patch_create", f_patch_create) {  // (Patch *out, u32 address, c
         LOG("[forge] forge_patch_create: %u bytes at %08x (from %08x) are not valid memory: no patch\n", len, addr, bytes);
         return;
     }
+    unsigned journal = 0;
+    while (journal < 256 && reload_patches[journal].patch) journal++;
+    if (journal == 256) { flog(3, "Patch journal full: patch not created"); return; }
+    reload_patches[journal].patch = out;
+    reload_patches[journal].owner = plugin_code(c->r[14]);
     uint32_t pb = pbuf_alloc(len), ob = pbuf_alloc(len);
     memcpy(G2H(pb), G2H(bytes), len);
     memcpy(G2H(ob), G2H(addr), len);
@@ -819,6 +881,8 @@ HLE_FUNC("forge_patch_destroy", f_patch_destroy) {
     pbuf_release(LD32(p + 8));
     pbuf_release(LD32(p + 12));
     memset(G2H(p), 0, PATCH_SIZE);
+    for (unsigned i = 0; i < 256; i++)
+        if (reload_patches[i].patch == p) reload_patches[i].patch = 0;
 }
 
 // ------------------------------------------------------------------ memory
@@ -1040,7 +1104,7 @@ HLE_FUNC("forge_fs_fileExists", f_file_exists) {
 // plugin, so these say which. The paths of the files plugins opened, by handle, and the call running on each thread
 // (forge_abort_context, printed by runtime/hle/abort.c when the game aborts inside it).
 #define MAX_OPEN_FILES 64
-static struct { uint32_t handle, mode; char path[200], who[200]; } open_files[MAX_OPEN_FILES];
+static struct { uint32_t handle, mode; const Module *owner; char path[200], who[200]; } open_files[MAX_OPEN_FILES];
 
 static const char *open_file_path(uint32_t handle, char *buf, size_t n) {
     snprintf(buf, n, "a file not opened with forge_fs_openFile (handle %08x)", handle);
@@ -1111,6 +1175,7 @@ HLE_FUNC("forge_fs_openFile", f_open_file) {  // (const char *path, ForgeOpenMod
         RET(0);
         return;
     }
+    const Module *owner = plugin_code(c->r[14]);
     char name[200], who[200];
     gstr_copy(path, name, sizeof name);
     snprintf(fs_call, sizeof fs_call, "forge_fs_openFile(\"%s\", mode %u) from plugin %s", name, mode,
@@ -1129,6 +1194,7 @@ HLE_FUNC("forge_fs_openFile", f_open_file) {  // (const char *path, ForgeOpenMod
             if (!open_files[i].path[0] || open_files[i].handle == h) { free_at = i; if (open_files[i].handle == h) break; }
         if (free_at >= 0) {
             open_files[free_at].handle = h, open_files[free_at].mode = mode;
+            open_files[free_at].owner = owner;
             snprintf(open_files[free_at].path, sizeof open_files[free_at].path, "%s", name);
             snprintf(open_files[free_at].who, sizeof open_files[free_at].who, "%s", who);
         }
@@ -1442,6 +1508,9 @@ HLE_FUNC("forge_graphics_getSwapChainTextures", f_gfx_swapchain) {  // (size_t *
     RET(swap_count ? swap_textures : 0);
 }
 
+// Only Forge-owned handles are closed during a development reload.
+static struct { int fd; const Module *owner; } reload_sockets[128];
+
 // ------------------------------------------------------------------ sockets
 // forge_socket_*: Forge's thin wrappers of nn::socket (a Socket is {int fd}, returned in r0), on the port's own
 // nn::socket: the virtual network of runtime/net/vsock.c, which carries the game's local play and nothing else. Calls
@@ -1466,15 +1535,24 @@ SOCKET_FWD("forge_socket_setSockOpt", "_ZN2nn6socket10SetSockOptEiiiPKvj", f_soc
 
 HLE_FUNC("forge_socket_create", f_sock_create) {  // (int domain, int type, int protocol) -> Socket
     HostFn impl = hle_lookup_impl("_ZN2nn6socket6SocketEiii");
-    if (impl) impl(c);
-    else RET(-1);
+    const Module *owner = plugin_code(c->r[14]);
+    unsigned slot = 0;
+    while (slot < 128 && reload_sockets[slot].owner) slot++;
+    if (!impl || slot == 128) { RET(-1); return; }
+    impl(c);
+    if ((int32_t)c->r[0] >= 0) {
+        reload_sockets[slot].fd = (int)c->r[0]; reload_sockets[slot].owner = owner;
+    }
 }
 HLE_FUNC("forge_socket_destroy", f_sock_destroy) {  // (Socket *)
     uint32_t p = ARG(0);
     HostFn impl = hle_lookup_impl("_ZN2nn6socket5CloseEi");
     if (!p || !impl || !kernel_mapped(p, 4) || (int32_t)LD32(p) < 0) return;
-    c->r[0] = LD32(p);
+    int fd = (int)LD32(p);
+    c->r[0] = (uint32_t)fd;
     impl(c);
+    for (unsigned i = 0; i < 128; i++)
+        if (reload_sockets[i].owner && reload_sockets[i].fd == fd) reload_sockets[i].owner = NULL;
     ST32(p, (uint32_t)-1);
 }
 // The game's sockets are initialized by the game: what Forge's initDefault gets out of the game's own library
@@ -1539,8 +1617,20 @@ HLE_FUNC("__aeabi_read_tp", f_read_tp) {
 
 // ------------------------------------------------------------------ plugins
 void forge_plugins_imgui(Cpu *c, int which, uint32_t a0, uint32_t a1, uint32_t a2) {
-    for (int i = 0; i < nplugins; i++)
-        if (plugins[i].active && plugins[i].on_imgui[which]) gcall(c, plugins[i].on_imgui[which], a0, a1, a2, 0);
+    static uint32_t init_args[3];
+    if (which == FORGE_IMGUI_INIT) {
+        init_args[0] = a0; init_args[1] = a1; init_args[2] = a2;
+    }
+    for (int i = 0; i < nplugins; i++) {
+        Plugin *p = &plugins[i];
+        if (!p->active) continue;
+        if (p->imgui_pending && which != FORGE_IMGUI_INIT && init_args[0]) {
+            p->imgui_pending = false;
+            gcall(c, p->on_imgui[FORGE_IMGUI_INIT], init_args[0], init_args[1], init_args[2], 0);
+        }
+        if (which == FORGE_IMGUI_INIT) p->imgui_pending = false;
+        gcall(c, p->on_imgui[which], a0, a1, a2, 0);
+    }
 }
 
 bool forge_plugins_have(int which) {
@@ -1592,6 +1682,43 @@ static void plugin_initializers(Cpu *c, Module *m) {
 // What Forge does in sApp::run (source/main.c): singletons resolved, the library for sockets up, every plugin loaded
 // (forge_init did that, with the relocations) and initialized, then each plugin's forge_onLoad, the version check and
 // forge_onInit. A plugin with no forge_onLoad gets neither call but stays: it still gets its update and ImGui calls.
+static bool plugin_supported(Plugin *p) {
+    ST8(p->param + 69, 0);  // (the name is a C string)
+    uint32_t major = LD16(p->param), minor = LD16(p->param + 2), patch = LD16(p->param + 4);
+    if (major > FORGE_MAJOR || (major == FORGE_MAJOR && minor > FORGE_MINOR)) {
+        flog(3, "Plugin app:/nativeNX/plugins/%s requires Forge version %u.%u.*, but loader is version %d.%d.%d", p->name,
+             major, minor, FORGE_MAJOR, FORGE_MINOR, FORGE_PATCH);
+        p->active = false;
+        return false;
+    }
+    (void)patch;
+    // The emulators' Lag Compensation plugin (the port's net/hitsync.c as a Forge plugin): the port has it built in
+    // and speaks its messages in crossplay, and with both on every hit would be reported twice.
+    if (!strcmp(gstr(p->param + 6), "Lag Compensation")) {
+        LOG("[forge] plugin %s (Lag Compensation) not started: built into the port ([Multiplayer] LagCompensation)\n", p->name);
+        p->active = false;
+        return false;
+    }
+    // The emulators' High Frame Rate Fixes plugin (the port's hle/emjump.c, emstall.c, hatestep.c, combowin.c,
+    // mashrate.c and buffcycle.c as a Forge plugin): built in here, and both would scale the same things twice.
+    // MHGU_FORGE_HFR=1 starts it anyway (tests, with MHGU_NO_EMJUMP=1 MHGU_NO_EMSTALL=1 MHGU_NO_HATESTEP=1
+    // MHGU_NO_MASHRATE=1; its hooks then take the patched sites over)
+    if (!strcmp(gstr(p->param + 6), "High Frame Rate Fixes") && !(getenv("MHGU_FORGE_HFR") && *getenv("MHGU_FORGE_HFR") == '1')) {
+        LOG("[forge] plugin %s (High Frame Rate Fixes) not started: built into the port\n", p->name);
+        p->active = false;
+        return false;
+    }
+    // The emulators' Partial Archives plugin (merges nativeNX/partial/<mod>/ archives over the game's when they
+    // are read): romfs.c merges that folder itself when the mods load. MHGU_FORGE_PARTIAL=1 starts it anyway
+    // (tests: romfs.c then leaves the folder as plain files)
+    if (!strcmp(gstr(p->param + 6), "Partial Archives") && !(getenv("MHGU_FORGE_PARTIAL") && *getenv("MHGU_FORGE_PARTIAL") == '1')) {
+        LOG("[forge] plugin %s (Partial Archives) not started: built into the port\n", p->name);
+        p->active = false;
+        return false;
+    }
+    return true;
+}
+
 static void app_run(Cpu *c) {
     uint32_t args[4];
     memcpy(args, c->r, sizeof args);
@@ -1615,39 +1742,7 @@ static void app_run(Cpu *c) {
             continue;
         }
         gcall(c, p->on_load, p->param, 0, 0, 0);
-        ST8(p->param + 69, 0);  // (the name is a C string)
-        uint32_t major = LD16(p->param), minor = LD16(p->param + 2), patch = LD16(p->param + 4);
-        if (major > FORGE_MAJOR || (major == FORGE_MAJOR && minor > FORGE_MINOR)) {
-            flog(3, "Plugin app:/nativeNX/plugins/%s requires Forge version %u.%u.*, but loader is version %d.%d.%d", p->name,
-                 major, minor, FORGE_MAJOR, FORGE_MINOR, FORGE_PATCH);
-            p->active = false;
-            continue;
-        }
-        (void)patch;
-        // The emulators' Lag Compensation plugin (the port's net/hitsync.c as a Forge plugin): the port has it built in
-        // and speaks its messages in crossplay, and with both on every hit would be reported twice.
-        if (!strcmp(gstr(p->param + 6), "Lag Compensation")) {
-            LOG("[forge] plugin %s (Lag Compensation) not started: built into the port ([Multiplayer] LagCompensation)\n", p->name);
-            p->active = false;
-            continue;
-        }
-        // The emulators' High Frame Rate Fixes plugin (the port's hle/emjump.c, emstall.c, hatestep.c, combowin.c,
-        // mashrate.c and buffcycle.c as a Forge plugin): built in here, and both would scale the same things twice.
-        // MHGU_FORGE_HFR=1 starts it anyway (tests, with MHGU_NO_EMJUMP=1 MHGU_NO_EMSTALL=1 MHGU_NO_HATESTEP=1
-        // MHGU_NO_MASHRATE=1; its hooks then take the patched sites over)
-        if (!strcmp(gstr(p->param + 6), "High Frame Rate Fixes") && !(getenv("MHGU_FORGE_HFR") && *getenv("MHGU_FORGE_HFR") == '1')) {
-            LOG("[forge] plugin %s (High Frame Rate Fixes) not started: built into the port\n", p->name);
-            p->active = false;
-            continue;
-        }
-        // The emulators' Partial Archives plugin (merges nativeNX/partial/<mod>/ archives over the game's when they
-        // are read): romfs.c merges that folder itself when the mods load. MHGU_FORGE_PARTIAL=1 starts it anyway
-        // (tests: romfs.c then leaves the folder as plain files)
-        if (!strcmp(gstr(p->param + 6), "Partial Archives") && !(getenv("MHGU_FORGE_PARTIAL") && *getenv("MHGU_FORGE_PARTIAL") == '1')) {
-            LOG("[forge] plugin %s (Partial Archives) not started: built into the port\n", p->name);
-            p->active = false;
-            continue;
-        }
+        if (!plugin_supported(p)) continue;
         if (p->on_init) {
             flog(0, "Initializing plugin app:/nativeNX/plugins/%s", p->name);
             gcall(c, p->on_init, 0, 0, 0, 0);
@@ -1658,12 +1753,268 @@ static void app_run(Cpu *c) {
     fnhook_call_original(c, text_addr(OFF_APP_RUN));
 }
 
+// Settings can run on the render thread while the game is paused.
+static pthread_mutex_t reload_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int status, ok, failed, restart_only;
+} reload;
+
+bool fs_writing(void);
+const char *forge_reload_blocked(void) {
+    if (!ldn_offline()) return "Reload works only offline: leave the Online Hub and turn off Hunter Search.";
+    if (fs_writing()) return "The game is saving. Try again in a moment.";
+    return NULL;
+}
+
+bool forge_request_reload(void) {
+    if (forge_reload_blocked()) return false;
+    pthread_mutex_lock(&reload_lock);
+    bool queued = reload.status != FORGE_RELOAD_PENDING;
+    if (queued) {
+        reload.status = FORGE_RELOAD_PENDING;
+        reload.ok = reload.failed = reload.restart_only = 0;
+    }
+    pthread_mutex_unlock(&reload_lock);
+    return queued;
+}
+
+int forge_reload_status(int *ok, int *failed, int *restart_only) {
+    pthread_mutex_lock(&reload_lock);
+    int status = reload.status;
+    if (ok) *ok = reload.ok;
+    if (failed) *failed = reload.failed;
+    if (restart_only) *restart_only = reload.restart_only;
+    pthread_mutex_unlock(&reload_lock);
+    return status;
+}
+
+// Local development reload. Only changed NROs are restarted; unrelated mods
+// keep their state. The old image remains mapped, and replacement slots are reused.
+#define RELOAD_BASE (PLUGIN2_END - 0x2000000u)
+static uint32_t next_reload = RELOAD_BASE;
+static bool module_contains(const Module *m, uint32_t pc) {
+    return pc >= m->base && (uint64_t)pc < (uint64_t)m->base + m->size;
+}
+static uint8_t *read_all(const char *path, size_t *len);
+static uint64_t source_hash(const uint8_t *data, size_t len) {
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < len; i++) h = (h ^ data[i]) * 1099511628211ull;
+    return h;
+}
+static uint32_t plugin_symbol(Module *m, const char *name) {
+    uint32_t fn = loader_module_symbol(m, name);
+    return fn && !(fn & 3) && fn >= m->base + m->text_off &&
+           (uint64_t)fn < (uint64_t)m->base + m->text_off + m->text_size ? fn : 0;
+}
+static void plugin_bind(Plugin *p, Module *m) {
+    p->on_load = plugin_symbol(m, "forge_onLoad");
+    p->on_init = plugin_symbol(m, "forge_onInit");
+    p->on_update = plugin_symbol(m, "forge_onUpdate");
+    p->on_reload = plugin_symbol(m, "forge_onReload");
+    p->on_unload = plugin_symbol(m, "forge_onUnload");
+    p->on_imgui[0] = plugin_symbol(m, "forge_onImGuiInit");
+    p->on_imgui[1] = plugin_symbol(m, "forge_onImGuiRender");
+    p->on_imgui[2] = plugin_symbol(m, "forge_onImGuiFreeRender");
+    p->on_nvn_init = plugin_symbol(m, "forge_onNvnInit");
+    p->on_nvn_ready = plugin_symbol(m, "forge_onNvnReady");
+    p->on_nvn_render = plugin_symbol(m, "forge_onNvnRender");
+}
+static int restart_reason(Plugin *p, const char *reason) {
+    LOG("[forge] %s: restart needed: %s\n", p->name, reason);
+    return -1;
+}
+static void reload_close_handles(Cpu *c, const Module *m) {
+    for (unsigned i = 0; i < MAX_OPEN_FILES; i++) {
+        if (!open_files[i].path[0] || open_files[i].owner != m) continue;
+        gcall(c, gsym(SYM_FS_CLOSE), open_files[i].handle, 0, 0, 0);
+        open_files[i].path[0] = 0;
+    }
+    for (unsigned i = 0; i < 128; i++) {
+        if (reload_sockets[i].owner != m) continue;
+        HostFn close = hle_lookup_impl("_ZN2nn6socket5CloseEi");
+        if (close) { c->r[0] = (uint32_t)reload_sockets[i].fd; close(c); }
+        reload_sockets[i].owner = NULL;
+    }
+}
+static int reload_plugin_code(Cpu *c, Plugin *p) {
+    size_t len;
+    uint8_t *data = read_all(p->path, &len);
+    if (!data) return 1;
+    uint64_t hash = source_hash(data, len);
+    if (hash == p->source_hash) { free(data); return 2; } // unchanged
+    free(data);
+    if (p->m->tls_size) return restart_reason(p, "thread-local storage");
+    pthread_mutex_lock(&alloc_lock);
+    uint64_t live_bytes = alloc_live[p->m - g_modules];
+    pthread_mutex_unlock(&alloc_lock);
+    if (!p->on_unload && live_bytes)
+        return restart_reason(p, "live allocations without an unload callback");
+    if (plugin_symbol(p->m, "purplelib_on_register") || plugin_symbol(p->m, "wishfinder_on_register"))
+        return restart_reason(p, "persistent library callback registration");
+    if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
+        return restart_reason(p, "NVN rendering resources");
+    // Foreign entry hooks or imported symbols can still point at the old image.
+    for (unsigned i = 0; i < reload_hook_count; i++) {
+        if (reload_hooks[i].owner != p->m && reload_hooks[i].detour &&
+            module_contains(p->m, reload_hooks[i].target))
+            return restart_reason(p, "another mod hooks this module");
+    }
+    for (int i = 0; i < nplugins; i++) {
+        if (!plugins[i].active || &plugins[i] == p) continue;
+        if (loader_module_imports_from(plugins[i].m, p->m))
+            return restart_reason(p, "another mod imports symbols from this module");
+        if (loader_module_imports_from(p->m, plugins[i].m))
+            return restart_reason(p, "another plugin may retain this module's callbacks");
+    }
+    unsigned owned[1024], count = 0;
+    for (unsigned i = 0; i < reload_hook_count; i++) {
+        if (!reload_hooks[i].detour ||
+            (reload_hooks[i].owner != p->m && !module_contains(p->m, reload_hooks[i].detour))) continue;
+        unsigned j = count++;
+        while (j && reload_hooks[owned[j - 1]].sequence > reload_hooks[i].sequence) {
+            owned[j] = owned[j - 1]; j--;
+        }
+        owned[j] = i;
+    }
+    for (unsigned j = 0; j < count; j++) {
+        unsigned i = owned[j];
+        bool covered = false;
+        for (unsigned k = j + 1; k < count; k++)
+            covered |= reload_hooks[owned[k]].target == reload_hooks[i].target;
+        if (covered) continue;
+        uint32_t target = reload_hooks[i].target;
+        if (LD32(target) != 0xE51FF004u || LD32(target + 4) != reload_hooks[i].detour ||
+            (reload_hooks[i].entry && fnhook_get(target) != reload_hooks[i].detour))
+            return restart_reason(p, "another mod covers a hook");
+    }
+    for (unsigned i = 0; i < 256; i++) {
+        uint32_t patch = reload_patches[i].patch;
+        if (!patch || reload_patches[i].owner != p->m || !LD8(patch + 16)) continue;
+        if (memcmp(G2H(LD32(patch)), G2H(LD32(patch + 8)), LD32(patch + 4)))
+            return restart_reason(p, "another mod changed a patched site");
+    }
+    data = read_all(p->path, &len);
+    if (!data) return 1;
+    hash = source_hash(data, len);
+    uint32_t bss = 0;
+    if (len >= 0x3c) memcpy(&bss, data + 0x38, 4);
+    uint64_t need = ((uint64_t)len + bss + 0xffff) & ~0xffffull;
+    bool reuse = p->retired && need <= p->retired_capacity;
+    uint32_t base = reuse ? p->retired->base : next_reload;
+    if (len < 0x80 || need > PLUGIN2_END - RELOAD_BASE ||
+        (!reuse && (uint64_t)base + need > PLUGIN2_END)) { free(data); return 1; }
+    Module *candidate = loader_load_nro(p->name, data, len, base);
+    free(data);
+    if (!candidate) return 1;
+    Plugin next = *p;
+    plugin_bind(&next, candidate);
+    if (candidate->tls_size || next.on_nvn_init || next.on_nvn_ready || next.on_nvn_render) {
+        loader_discard_nro(candidate);
+        return restart_reason(p, "replacement uses TLS or NVN resources");
+    }
+    if (p->on_unload && gcall(c, p->on_unload, 0, 0, 0, 0)) {
+        loader_discard_nro(candidate); return 1;
+    }
+    forge_imgui_unload(p->m->base, p->m->size);
+    reload_close_handles(c, p->m);
+    for (unsigned i = 0; i < 256; i++) {
+        uint32_t patch = reload_patches[i].patch;
+        if (!patch || reload_patches[i].owner != p->m) continue;
+        patch_apply(patch, false);
+        pbuf_release(LD32(patch + 8)); pbuf_release(LD32(patch + 12));
+        memset(G2H(patch), 0, PATCH_SIZE);
+        reload_patches[i].patch = 0;
+    }
+    for (unsigned j = count; j; --j) {
+        unsigned i = owned[j - 1];
+        uint32_t target = reload_hooks[i].target;
+        ST32(target, reload_hooks[i].words[0]);
+        ST32(target + 4, reload_hooks[i].words[1]);
+        if (reload_hooks[i].entry) fnhook_set(target, reload_hooks[i].previous);
+        reload_hooks[i].detour = 0;
+    }
+    Module *old = p->m;
+    old->nsyms = 0;  // retired images must not supply imports, including while their slots are reused
+    uint32_t old_capacity = p->capacity;
+    if (!old_capacity) old_capacity = (old->size + 0xffff) & ~0xffffu;
+    uint32_t new_capacity = reuse ? p->retired_capacity : (uint32_t)need;
+    if (!reuse) next_reload += (uint32_t)need;
+    if (p->retired) {
+        free((char *)p->retired->name);
+        *p->retired = *candidate;
+        memset(candidate, 0, sizeof *candidate);
+        g_nmodules--;
+        candidate = p->retired;
+    }
+    *p = next;
+    p->retired = old; p->retired_capacity = old_capacity;
+    p->m = candidate; p->capacity = new_capacity;
+    p->source_hash = hash; p->imgui_pending = true;
+    interp_add_range(candidate->base + candidate->text_off,
+                     candidate->base + candidate->text_off + candidate->text_size);
+    kernel_map_region(candidate->base, candidate->size, 3, 5);
+    interp_code_changed();  // reused addresses may still have decoded blocks on any guest thread
+    plugin_initializers(c, candidate);
+    if (p->on_load) {
+        memset(G2H(p->param), 0, 72);
+        gcall(c, p->on_load, p->param, 0, 0, 0);
+        if (!plugin_supported(p)) return 1;
+        gcall(c, p->on_init, 0, 0, 0, 0);
+    }
+    LOG("[forge] %s: code replaced; %u hooks restored\n", p->name, count);
+    return 0;
+}
+
+static void reload_plugins(Cpu *c) {
+    if (forge_reload_status(NULL, NULL, NULL) != FORGE_RELOAD_PENDING ||
+        (nplugins && !__atomic_load_n(&plugins_started, __ATOMIC_ACQUIRE))) return;
+    const char *why = forge_reload_blocked();
+    if (why) {
+        pthread_mutex_lock(&reload_lock);
+        reload.status = FORGE_RELOAD_COMPLETE;
+        reload.failed = 1;
+        pthread_mutex_unlock(&reload_lock);
+        LOG("[mods] reload cancelled: %s\n", why);
+        return;
+    }
+    int ok = 0, failed = 0, restart_only = 0;
+    cheats_rescan();
+    if (mods_reload_files()) ok++; else failed++;
+    int patches = mods_reload_patches();
+    if (patches < 0) restart_only++; else if (patches) ok++;
+    Cpu saved = *c;
+    for (int i = 0; i < nplugins; i++) {
+        Plugin *p = &plugins[i];
+        if (!p->active) continue;
+        int32_t result;
+        if (p->path[0]) result = reload_plugin_code(c, p);
+        else if (p->on_reload) result = (int32_t)gcall(c, p->on_reload, 0, 0, 0, 0);
+        else result = -1;
+        *c = saved;
+        if (result == 2) continue;
+        if (result < 0) { restart_only++; continue; }
+        if (!result) {
+            ok++;
+            LOG("[forge] %s: reloaded\n", p->name);
+        } else {
+            failed++;
+            LOG("[forge] %s: reload failed (%d)\n", p->name, result);
+        }
+    }
+    pthread_mutex_lock(&reload_lock);
+    reload.status = FORGE_RELOAD_COMPLETE;
+    reload.ok = ok, reload.failed = failed, reload.restart_only = restart_only;
+    pthread_mutex_unlock(&reload_lock);
+    LOG("[forge] reload: %d reloaded, %d failed, %d require restart\n", ok, failed, restart_only);
+}
+
 static void frame_update(Cpu *c) {
     uint32_t self = c->r[0];
     fnhook_call_original(c, text_addr(OFF_UPDATE));
     uint32_t ret[2] = {c->r[0], c->r[1]};
     float dt = LDF(self + 0x68), s0 = c->v.f[0];
     __atomic_add_fetch(&frame_no, 1, __ATOMIC_RELAXED);
+    reload_plugins(c);
     for (int i = 0; i < nplugins; i++) {
         if (!plugins[i].active || !plugins[i].on_update) continue;
         c->v.f[0] = dt;  // (plugins are softfp, as Forge: the float in r0; s0 too, for any built hard-float)
@@ -1881,6 +2232,7 @@ static void plugin_size_warning(const Module *m, const char *path) {
 }
 
 void forge_init(void) {
+    settings_panel_mod_reload(forge_reload_blocked, forge_request_reload, forge_reload_status);
     const char *lv = getenv("MHGU_FORGE_LOG");  // debug, info, warn, error
     if (lv && log_level_of(lv) >= 0) log_level = log_level_of(lv), env_level = true;
     main_text = g_modules[0].base + g_modules[0].text_off;
@@ -1929,8 +2281,9 @@ void forge_init(void) {
         // (the image, its bss and the 64 KiB alignment of the next one; the trampolines and stubs have their own regions)
         bool room = data && (uint64_t)at + len + bss + 0x10000 <= PLUGIN_END;
         bool high = false;  // (the first region is full: the second one, as far from everything as the guest space allows)
-        if (data && !room && (uint64_t)at2 + len + bss + 0x10000 <= PLUGIN2_END) room = high = true;
+        if (data && !room && (uint64_t)at2 + len + bss + 0x10000 <= RELOAD_BASE) room = high = true;
         Module *m = room ? loader_load_nro(name, data, len, high ? at2 : at) : NULL;
+        uint64_t hash = data ? source_hash(data, len) : 0;
         free(data);
         if (!m) {
             if (!data) flog(3, "Failed to read plugin file app:/nativeNX/plugins/%s (%s)", name, found[i]);
@@ -1941,15 +2294,10 @@ void forge_init(void) {
         Plugin *p = &plugins[nplugins++];
         snprintf(p->name, sizeof p->name, "%s", name);
         p->m = m;
-        p->on_load = loader_module_symbol(m, "forge_onLoad");
-        p->on_init = loader_module_symbol(m, "forge_onInit");
-        p->on_update = loader_module_symbol(m, "forge_onUpdate");
-        p->on_imgui[FORGE_IMGUI_INIT] = loader_module_symbol(m, "forge_onImGuiInit");
-        p->on_imgui[FORGE_IMGUI_RENDER] = loader_module_symbol(m, "forge_onImGuiRender");
-        p->on_imgui[FORGE_IMGUI_FREE_RENDER] = loader_module_symbol(m, "forge_onImGuiFreeRender");
-        p->on_nvn_init = loader_module_symbol(m, "forge_onNvnInit");
-        p->on_nvn_ready = loader_module_symbol(m, "forge_onNvnReady");
-        p->on_nvn_render = loader_module_symbol(m, "forge_onNvnRender");
+        snprintf(p->path, sizeof p->path, "%s", found[i]);
+        p->source_hash = hash;
+        p->capacity = (m->size + 0xffff) & ~0xffffu;
+        plugin_bind(p, m);
         interp_add_range(m->base + m->text_off, m->base + m->text_off + m->text_size);
         kernel_map_region(m->base + m->text_off, m->ro_off - m->text_off, 3, 5);
         kernel_map_region(m->base + m->ro_off, m->data_off - m->ro_off, 3, 1);

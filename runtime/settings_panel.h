@@ -21,6 +21,8 @@ extern "C" {
 bool settings_panel_pad_capture(void); // Choosing a controller input for a game action: the host gives the next press.
 // A connected controller as the settings menu lists it: its [Controls] Controller value, its name (numbered when
 // several have it) and whether it is the one in use (runtime/host_input.c).
+// Runtime-provided developer reload actions; absent in a standalone menu preview.
+void settings_panel_mod_reload(const char *(*blocked)(void), bool (*request)(void), int (*status)(int *, int *, int *));
 typedef struct { char value[160], label[96]; bool in_use; } HostPad;
 int host_input_controllers(HostPad *out, int max); // (runtime/host_input.c) The controllers connected now (any thread).
 bool settings_panel_controller_capture(void); // Choosing the controller: the host gives the next controller pressed.

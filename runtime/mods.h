@@ -25,6 +25,8 @@ int mods_romfs_layers(const char **out, int max);  // host folders to layer over
 const char *mods_layer_mod(int i);  // the mod (its folder's name) of the i-th of those
 int mods_loaded(const char **out, int max);  // the mods running (folder names, load order): how many, up to max given
 void mods_patch_module(struct Module *m, const uint8_t build_id[32]);  // exefs patches for a loaded module
+bool mods_reload_files(void);  // development: fresh app:/ opens; loaded assets need their screen/area reopened
+int mods_reload_patches(void);  // -1: another owner or live data requires a restart
 void mods_patch_code(void);  // then the patches of main's and sdk's code: once the dispatch tables are set up
 // pc is where a mod's patch jumps to no code (logged by mods_patch_code): a line naming the mod in buf
 bool mods_jump_note(uint32_t pc, char *buf, size_t n);

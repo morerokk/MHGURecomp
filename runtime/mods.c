@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 
 #include "rt.h"
+#include "interp.h"
 
 static bool is_dir(const char *p) {
     struct stat st;
@@ -92,6 +93,14 @@ typedef struct {
 typedef struct { Module *m; uint32_t off, len; uint8_t *bytes; const char *mod, *file; } Pending;
 static Pending *pending;
 static int npending, pending_cap;
+// Code patches can be restored at runtime. Data patches precede relocation and
+// may describe live objects, so those and replacement subsdks still need a restart.
+typedef struct { uint32_t addr, len; uint8_t *before, *after; } Undo;
+static Undo *undo;
+static int nundo;
+static bool data_patched, collecting, collect_bad;
+static uint8_t patch_ids[MAX_MODULES][32];
+static bool patch_known[MAX_MODULES];
 
 // Every patch of the module being patched (mods_patch_module), in the order applied: two mods that change the same
 // bytes differently are logged (report_overlaps), the later one's bytes are the ones used.
@@ -154,6 +163,10 @@ static void apply(Apply *a, uint32_t off, const uint8_t *bytes, uint32_t len) {
     Module *m = a->m;
     if (!len) return;
     if ((uint64_t)off + len > m->size) { a->bad++; return; }
+    if (collecting && (m > &g_modules[1] || off < m->text_off ||
+                       (uint64_t)off + len > (uint64_t)m->text_off + m->text_size)) {
+        collect_bad = true; return;
+    }
     remember(a->mod, off, bytes, len);
     bool compiled = m == &g_modules[0] || m == &g_modules[1];  // (a subsdk's code is interpreted: it just changes)
     if (compiled && off < m->text_off + m->text_size && off + len > m->text_off) {  // code: see mods_patch_code
@@ -167,6 +180,7 @@ static void apply(Apply *a, uint32_t off, const uint8_t *bytes, uint32_t len) {
         a->code++;
         return;
     }
+    data_patched = true;
     memcpy(G2H(m->base + off), bytes, len);
     a->data++;
 }
@@ -337,6 +351,11 @@ void mods_patch_code(void) {
                 bad++;
             }
         }
+        undo = realloc(undo, (size_t)(nundo + 1) * sizeof *undo);
+        Undo *u = &undo[nundo++];
+        *u = (Undo){a, p->len, malloc(p->len), malloc(p->len)};
+        memcpy(u->before, G2H(a), p->len);
+        memcpy(u->after, p->bytes, p->len);
         memcpy(G2H(a), p->bytes, p->len);
         uint32_t last = 0;
         for (uint32_t w = a & ~3u; w < a + p->len; w += 4, words++) {
@@ -467,10 +486,16 @@ static void ips(Apply *a, const char *path) {
         if (off < 0x100) { a->bad++; continue; }
         apply(a, off - 0x100, data, size);
     }
+    if (p + ow > got || memcmp(b + p, i32 ? "EEOF" : "EOF", ow)) a->bad++;
     free(b);
 }
 
 void mods_patch_module(Module *m, const uint8_t build_id[32]) {
+    int index = (int)(m - g_modules);
+    if (index >= 0 && index < MAX_MODULES) {
+        memcpy(patch_ids[index], build_id, 32);
+        patch_known[index] = true;
+    }
     list_mods();
     for (int i = 0; i < g_nmods; i++) {
         char mod[1100], ex[1100];
@@ -493,10 +518,61 @@ void mods_patch_module(Module *m, const uint8_t build_id[32]) {
             }
             LOG("[mods] %s: %s for %s: %d data patch(es) applied", a.mod, a.file, m->name, a.data);
             if (a.code) LOG(", %d code patch(es) (applied once the game's code is set up)", a.code);
+            if (collecting && a.bad) collect_bad = true;
             if (a.bad) LOG(", %d outside the module (ignored)", a.bad);
             LOG("\n");
         }
         closedir(d);
     }
     report_overlaps(m);
+}
+
+static void discard_pending(void) {
+    for (int i = 0; i < npending; i++) free(pending[i].bytes);
+    free(pending); pending = NULL; npending = pending_cap = 0;
+}
+
+int mods_reload_patches(void) {
+    if (data_patched) { LOG("[mods] patches touch live data: restart needed\n"); return -1; }
+    collecting = true; collect_bad = false;
+    for (int i = 0; i < g_nexefs; i++)
+        if (patch_known[i]) mods_patch_module(&g_modules[i], patch_ids[i]);
+    collecting = false;
+    if (collect_bad) {
+        discard_pending();
+        LOG("[mods] invalid patch or replacement touches live data: restart needed\n");
+        return -1;
+    }
+    // Extending a patch to a new address could overwrite an unjournalled hook
+    // or live object. This development path updates the already patched sites.
+    for (int i = 0; i < npending; i++)
+        for (uint32_t k = 0; k < pending[i].len; k++) {
+            uint32_t addr = pending[i].m->base + pending[i].off + k;
+            bool covered = false;
+            for (int j = 0; j < nundo && !covered; j++)
+                covered = addr >= undo[j].addr && addr - undo[j].addr < undo[j].len;
+            if (!covered) { discard_pending(); LOG("[mods] new patch site needs a restart\n"); return -1; }
+        }
+    // Validate the final, layered bytes before touching anything. A Forge hook
+    // or a cheat that covers a patch must not be erased by restoring it.
+    for (int i = 0; i < nundo; i++) {
+        Undo *u = &undo[i];
+        for (uint32_t k = 0; k < u->len; k++) {
+            uint32_t addr = u->addr + k;
+            uint8_t expected = u->after[k];
+            for (int j = i + 1; j < nundo; j++)
+                if (addr >= undo[j].addr && addr - undo[j].addr < undo[j].len) expected = undo[j].after[addr - undo[j].addr];
+            if (LD8(addr) != expected) { discard_pending(); LOG("[mods] patch at %08x was changed by another owner: restart needed\n", addr); return -1; }
+        }
+    }
+    for (int i = nundo; i--;) {
+        memcpy(G2H(undo[i].addr), undo[i].before, undo[i].len);
+        free(undo[i].before); free(undo[i].after);
+    }
+    free(undo); undo = NULL; nundo = 0;
+    nmoved_words = nbad_jumps = 0;
+    mods_patch_code();
+    interp_code_changed();
+    LOG("[mods] code patches refreshed\n");
+    return nundo;
 }

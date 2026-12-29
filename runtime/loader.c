@@ -207,6 +207,15 @@ uint32_t loader_find_symbol(const char *name) {
     return 0;
 }
 
+// A live consumer would retain imports bound to the old module after a swap.
+bool loader_module_imports_from(const Module *consumer, const Module *provider) {
+    for (uint32_t i = 1; i < consumer->nsyms; i++) {
+        const Elf32Sym *s = sym(consumer, i);
+        if (!s->shndx && loader_module_symbol(provider, symname(consumer, s))) return true;
+    }
+    return false;
+}
+
 const char *loader_symbol_at(uint32_t addr, uint32_t *offset) {
     const char *best = NULL;
     uint32_t best_addr = 0;
@@ -471,4 +480,12 @@ Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint3
         return NULL;
     }
     return m;
+}
+
+void loader_discard_nro(Module *m) {
+    if (!g_nmodules || m != &g_modules[g_nmodules - 1]) return;
+    if (m->tls_size && m->tls_off + m->tls_size == tls_next) tls_next = m->tls_off;
+    free((char *)m->name);
+    memset(m, 0, sizeof *m);
+    g_nmodules--;
 }

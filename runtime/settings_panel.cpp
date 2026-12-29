@@ -39,6 +39,7 @@
 extern "C" const char *plat_utf8_path(const char *path, char *buf, size_t size);  // (runtime/platform.h)
 
 namespace {
+struct { const char *(*blocked)(void); bool (*request)(void); int (*status)(int *, int *, int *); } reload_api;
 enum class View { Main, Keyboard, CloseChanges, Exit, Restart, Reset, Move, Conflicts, KeyCapture, Keybinds, Actions, Changelog, OfflineFriends, PadPick, KeepScreens };
 enum class Command { None, Save };
 struct Row {
@@ -2590,6 +2591,23 @@ void mods_rows(std::vector<Row> &r) {
             }
         mods.scan.reset();
     });
+    if (reload_api.status) {
+        int reloaded = 0, failed = 0, restart_only = 0;
+        int reload = reload_api.status(&reloaded, &failed, &restart_only);
+        const char *blocked = reload_api.blocked();
+        action(r, "mods.reload", tr("Reload mods"), []() {
+            if (!reload_api.request())
+                s.error = tr(reload_api.blocked() ? reload_api.blocked() : "Could not request a mod reload.");
+            else
+                s.error.clear();
+        }, !blocked && reload != FORGE_RELOAD_PENDING);
+        r.back().help = blocked ? tr(blocked) : tr("Reload files, code patches and supported Forge plugins for testing. Newly opened files use the refreshed assets; resident UI may still need a restart. Existing enabled mods only. Retained callbacks, live allocations without cleanup, TLS, NVN and native modules need a restart. Resume the game if queued.");
+        if (reload == FORGE_RELOAD_PENDING)
+            action(r, "mods.reload.status", tr("Reloading mods..."), []() {}, false);
+        else if (reload == FORGE_RELOAD_COMPLETE)
+            action(r, "mods.reload.status", fmt("%d reloaded, %d failed, %d require restart.", reloaded, failed, restart_only),
+                   []() {}, false);
+    }
     // Forge's menu (its plugins' settings) opens with a key ([Controls] ForgeMenuKey): with a controller alone (an
     // Android TV box) this row is the way in. It opens over this menu, which waits under it; closing it comes back here (runtime/overlay.cpp).
     const char *names[1];
@@ -4403,4 +4421,8 @@ void settings_panel(bool *open) {
     capture_controller = *open && s.view == View::PadPick;
     if (!*open)
         s.editing = false;
+}
+
+void settings_panel_mod_reload(const char *(*blocked)(void), bool (*request)(void), int (*status)(int *, int *, int *)) {
+    reload_api = {blocked, request, status};
 }
