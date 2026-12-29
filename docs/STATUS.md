@@ -722,7 +722,15 @@ Fixed after the merge (2026-12-29), all found with 2-3 instances:
   sends everybody all places taken (sQuest +0x1a54 +0xb8, a bit each) and there (+0xc0); later supplies (the subquest's row,
   +0xd0 / +0xda: came) are announced (0x5b0028). A newcomer saw what was already taken until somebody next took something
   (asking for it gave nothing). BoxInfo has the taken places and what came, too.
+- A quest that ended (won or lost) while a newcomer loaded left them alone in a new one: their game had heard its end, then set
+  the quest up. The end is one record (sQuest 0x5a9490: clock, objectives, +0x28 state, +0x2a 1 = final). The newcomer's
+  game keeps the one it hears while loading, and every game in the quest passes it on meanwhile (EndInfo, 60 bytes); 1.5 s
+  into its hunt it ends its own quest with it, also when everybody else has gone: rewards after a win, the Hub after a loss.
+  Which quest it is and the hunters it started with are noted when it is let in: the host can be gone before its setup.
 - With SyncSmallMonsters the small monsters pushed the large ones' last actions out of the 8 that a newcomer is told.
+The quest's host leaving (abandon, or its game closed) needs nothing: the quest goes on for the others as in the original game,
+another game runs the monsters after a few seconds, and it can be finished, by a late joiner alone too. Nobody can join late
+any more then.
 The faints, hunters, waves and objectives come from the quest's host, once a second: a second 0xED message (QuestInfo; games
 and plugins that only know the 16-byte Hello drop both new ones by their size). An emulator newcomer needs a plugin made from this file to get them.
 Rig: C:\MHGURecompile\scratch-pr622-rig (lj.py; s7.py times a join on the clock, v1.py all three).
