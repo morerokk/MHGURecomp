@@ -2026,7 +2026,7 @@ retested the same way: the bar still turns. Not tested: a Prowler in multiplayer
 Sound and a look at the bar (2026-12-29, #621): a notch without L was silent, because the HUD's bar widget (0x762f60; a
 Prowler's 0x83c0e8; state +0x4c: 0 closed, 1 opening, 2 open, 3 closing) plays the turn's sound (0x74f260(0, 7)) only
 while it is open. After a notch the widget alone is now told that the bar is open (0x4a3018, by the return address) until
-1 s after the last notch, so it opens as with L, and A / Y still act as with it closed. Its opening / closing sounds (6 / 2)
+0.5 s after the last notch (PEEK_NS), so it opens as with L, and A / Y still act as with it closed. Its opening / closing sounds (6 / 2)
 are left out then; one turn sound per notch, also while it is still opening. L pressed meanwhile: the game's own bar again.
 Checked with `MHGU_ITEMBAR_LOG=1` and `wheel` in quest 101 at 30, 120 and 240 fps: single notches, bursts, L held, A during
 it (the item stays), the start menu open (nothing), and a Prowler without moves (class 0xf poked into both player records,

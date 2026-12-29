@@ -54,7 +54,7 @@
 #define HUD_PROWLER_SOUND_LR 0x83c538u
 #define HUD_STATE        0x4cu      // u32: 0 closed, 1 opening, 2 open, 3 closing
 #define SOUND_TURN       7
-#define PEEK_NS          1000000000ull  // the bar stays open this long after the last notch
+#define PEEK_NS          500000000ull  // the bar stays open this long after the last notch
 #define TURN_NS          100000000ull   // a notch the widget hasn't seen by then (the HUD hidden) stays silent
 #define MAX_WAITING      4
 #define ACTIVE_NS        200000000ull  // notches older than the handler's last run by this much are dropped
