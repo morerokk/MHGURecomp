@@ -55,8 +55,7 @@ typedef struct {
     Module *m;
     uint32_t on_load, on_init, on_update, on_unload;  // on_unload: forge_onUnload, the port's own (docs/STATUS.md "Reload mods")
     char path[1400];
-    Module *retired;
-    uint32_t capacity, retired_capacity;
+    uint32_t home, capacity;
     uint64_t source_hash;
     bool imgui_pending;
     uint32_t on_imgui[3];  // forge_onImGuiInit, forge_onImGuiRender, forge_onImGuiFreeRender (FORGE_IMGUI_*)
@@ -316,6 +315,8 @@ HLE_FUNC("forge_singleton_getAllInstances", f_singleton_all) {
 // A hook makes the target's first two words Forge's `ldr pc, [pc, #-4]; .word detour` (plugins check that) and
 // installs the detour as a function hook; the original is a trampoline holding the two original words and a jump
 // back, as Forge builds it (plugins check that too), which dispatch.c runs as the unhooked function.
+#define RELOAD_HOOKS 4096
+static struct { uint32_t slots[RELOAD_HOOKS], count; } free_stubs[2];
 static uint32_t tramp_next = FORGE_TRAMP, stub_next = FORGE_STUBS;
 static pthread_mutex_t forge_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread uint32_t t_hook_context;
@@ -368,7 +369,10 @@ static void code_changed(uint32_t a, uint32_t n, uint32_t orig) {
 static uint32_t slot_alloc(uint32_t *next, uint32_t end, uint32_t n, const char *what) {
     uint32_t a = 0;
     pthread_mutex_lock(&forge_lock);
-    if (*next + n <= end) {
+    unsigned pool = n == 48;
+    if (next == &stub_next && (n == 16 || n == 48) && free_stubs[pool].count)
+        a = free_stubs[pool].slots[--free_stubs[pool].count];
+    else if (*next + n <= end) {
         a = *next;
         *next += n;
     }
@@ -377,10 +381,13 @@ static uint32_t slot_alloc(uint32_t *next, uint32_t end, uint32_t n, const char 
     return a;
 }
 
-// Give back a slot that nothing uses (the last one taken; an earlier one stays, there is no free list for 16 bytes)
+// Context stubs and interpreted trampolines may be retired out of order.
 static void slot_release(uint32_t *next, uint32_t a, uint32_t n) {
     pthread_mutex_lock(&forge_lock);
+    unsigned pool = n == 48;
     if (*next == a + n) *next = a;
+    else if (next == &stub_next && free_stubs[pool].count < RELOAD_HOOKS)
+        free_stubs[pool].slots[free_stubs[pool].count++] = a;
     pthread_mutex_unlock(&forge_lock);
 }
 
@@ -409,8 +416,10 @@ static const Module *plugin_code(uint32_t a) {
 // the Switch too: Forge loads the plugins there as well), plain new main's own heaps. The plugin is the one whose code made the call (lr); a call it makes as a tail call from code the
 // game or Forge called is not counted. A block is counted until it is freed, by whichever code frees it.
 #define ALLOC_WARN_SIZE (10u << 20)
-enum { AK_SIZE0, AK_SIZE1, AK_CALLOC, AK_REALLOC, AK_POSIX, AK_STRDUP, AK_FREE };
+enum { AK_SIZE0, AK_SIZE1, AK_CALLOC, AK_REALLOC, AK_POSIX, AK_STRDUP, AK_FREE, AK_TLS, AK_TLS_FREE };
 #define ALLOC_FUNCS(X) \
+    X(nnosAllocateTlsSlot, AK_TLS) X(nnosFreeTlsSlot, AK_TLS_FREE) \
+    X(_ZN2nn2os15AllocateTlsSlotEPNS0_7TlsSlotEPFvjE, AK_TLS) X(_ZN2nn2os11FreeTlsSlotENS0_7TlsSlotE, AK_TLS_FREE) \
     X(malloc, AK_SIZE0) X(_Znwj, AK_SIZE0) X(_Znaj, AK_SIZE0) X(_ZnwjRKSt9nothrow_t, AK_SIZE0) \
     X(_ZnajRKSt9nothrow_t, AK_SIZE0) X(_ZnwjSt11align_val_t, AK_SIZE0) X(_ZnajSt11align_val_t, AK_SIZE0) \
     X(_ZnwjSt11align_val_tRKSt9nothrow_t, AK_SIZE0) X(_ZnajSt11align_val_tRKSt9nothrow_t, AK_SIZE0) \
@@ -429,16 +438,17 @@ static struct { const char *name; int kind; uint32_t real; } afn[AF_COUNT] = {
 #undef X
 };
 // the blocks plugins hold: guest address -> size and module (open addressing, deletion by backward shift)
-typedef struct { uint32_t ptr, size; uint16_t mod; } ABlock;
+typedef struct { uint32_t ptr, size; uint16_t mod; bool heap; } ABlock;
 _Static_assert(MAX_MODULES <= UINT16_MAX + 1, "ABlock.mod holds any g_modules index");
 static ABlock *ablk;
 static uint32_t ablk_cap, ablk_n;  // (cap a power of two)
 static uint64_t alloc_live[MAX_MODULES];
 static bool alloc_warned[MAX_MODULES];
+static struct { uint32_t slot; const Module *owner; } plugin_tls[128];
 static pthread_mutex_t alloc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t ablk_slot(uint32_t p) { return (p >> 3) * 2654435761u & (ablk_cap - 1); }
-static void ablk_put(uint32_t p, uint32_t size, int mod) {
+static void ablk_put(uint32_t p, uint32_t size, int mod, bool heap) {
     if ((ablk_n + 1) * 2 > ablk_cap) {
         ABlock *old = ablk;
         uint32_t oc = ablk_cap;
@@ -457,7 +467,7 @@ static void ablk_put(uint32_t p, uint32_t size, int mod) {
     while (ablk[j].ptr && ablk[j].ptr != p) j = (j + 1) & (ablk_cap - 1);
     if (ablk[j].ptr) alloc_live[ablk[j].mod] -= ablk[j].size;  // (the game handed out a block it already had: stale)
     else ablk_n++;
-    ablk[j] = (ABlock){p, size, (uint16_t)mod};
+    ablk[j] = (ABlock){p, size, (uint16_t)mod, heap};
     alloc_live[mod] += size;
 }
 static void ablk_drop(uint32_t p) {
@@ -504,10 +514,21 @@ static void alloc_call(Cpu *c, int f) {
     int mod = m ? (int)(m - g_modules) : -1;
     if (mod < g_nexefs) mod = -1;  // (a subsdk's code is no plugin's)
     pthread_mutex_lock(&alloc_lock);
-    if (afn[f].kind == AK_FREE) ablk_drop(a0);
+    if (afn[f].kind == AK_TLS && !r && mod >= 0) {
+        for (unsigned i = 0; i < 128; i++) {
+            if (plugin_tls[i].owner) continue;
+            plugin_tls[i].slot = LD32(a0);
+            plugin_tls[i].owner = m;
+            break;
+        }
+    } else if (afn[f].kind == AK_TLS_FREE) {
+        for (unsigned i = 0; i < 128; i++)
+            if (plugin_tls[i].slot == a0) plugin_tls[i].owner = NULL;
+    } else if (afn[f].kind == AK_FREE) ablk_drop(a0);
     else if (afn[f].kind == AK_REALLOC && (r || !a1)) ablk_drop(a0);  // (moved, or freed by a size of 0)
     if (p && mod >= 0 && afn[f].kind != AK_FREE) {
-        ablk_put(p, size, mod);
+        // C++ new can use a separate game heap. Never pass those blocks to free.
+        ablk_put(p, size, mod, f == AF_malloc || f >= AF_aligned_alloc);
         if (alloc_live[mod] > ALLOC_WARN_SIZE && !alloc_warned[mod]) alloc_warned[mod] = true, alloc_warning(mod);
     }
     pthread_mutex_unlock(&alloc_lock);
@@ -600,9 +621,8 @@ static void journal_missed(const Module *owner) {
 }
 
 // All Forge-created hooks, including interpreted sites and context stubs.
-#define RELOAD_HOOKS 4096
 static struct {
-    uint32_t target, detour, previous, words[2];
+    uint32_t target, detour, previous, words[2], trampoline;
     const Module *owner;
     uint64_t sequence;
     bool entry;
@@ -690,6 +710,7 @@ static bool hook_install_owned(uint32_t target, uint32_t detour, bool want_orig,
     if (j == reload_hook_count) reload_hook_count++;
     reload_hooks[j].target = target; reload_hooks[j].detour = detour;
     reload_hooks[j].previous = previous;
+    reload_hooks[j].trampoline = *tramp;
     memcpy(reload_hooks[j].words, words, sizeof words);
     reload_hooks[j].owner = owner;
     reload_hooks[j].sequence = ++hook_sequence;
@@ -1851,7 +1872,25 @@ int forge_reload_status(int *ok, int *failed, int *restart_only) {
 // Local development reload. Only changed NROs are restarted; unrelated mods
 // keep their state. The old image remains mapped, and replacement slots are reused.
 #define RELOAD_BASE (PLUGIN2_END - 0x2000000u)
-static uint32_t next_reload = RELOAD_BASE;
+
+// Stage alongside the running images. Only live modules and candidates in
+// this batch occupy the arena, so even a growing build can reuse a gap.
+static uint32_t reload_space(const Plugin *p, uint32_t size) {
+    if (p->home && p->m->base != p->home && size <= p->capacity) return p->home;
+    uint32_t base = RELOAD_BASE;
+    while (base < PLUGIN2_END && size <= PLUGIN2_END - base) {
+        int i = 2;
+        for (; i < g_nmodules; i++) {
+            const Module *m = &g_modules[i];
+            if (m->base >= base + size || m->base + m->size <= base) continue;
+            base = (m->base + m->size + 0xffff) & ~0xffffu;
+            break;
+        }
+        if (i == g_nmodules) return base;
+    }
+    return 0;
+}
+
 static bool module_contains(const Module *m, uint32_t pc) {
     return pc >= m->base && (uint64_t)pc < (uint64_t)m->base + m->size;
 }
@@ -1924,24 +1963,54 @@ static const char *registration(const Module *m) {
     return first;
 }
 
-typedef struct {
-    Plugin next;
-    uint32_t need;
-    uint64_t retained;
-    bool reuse, pin;
-} Replacement;
+// Only outstanding C allocations from this plugin can be reclaimed with
+// the guest's free. Recheck after onUnload, which may have released some.
+static bool reload_heap_ready(const Module *m) {
+    int mod = m - g_modules;
+    pthread_mutex_lock(&alloc_lock);
+    uint64_t remaining = alloc_live[mod];
+    for (uint32_t i = 0; i < ablk_cap; i++) {
+        ABlock b = ablk[i];
+        if (!b.ptr || b.mod != mod) continue;
+        if (!b.heap || !afn[AF_free].real) { remaining = 1; break; }
+        remaining -= b.size;
+    }
+    pthread_mutex_unlock(&alloc_lock);
+    return !remaining;
+}
 
-static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base, int first) {
+static void release_heap(Cpu *c, const Module *m) {
+    int mod = m - g_modules;
+    // A slot can hold a destructor pointing into the outgoing module.
+    pthread_mutex_lock(&alloc_lock);
+    for (unsigned i = 0; i < 128; i++) {
+        if (plugin_tls[i].owner != m) continue;
+        uint32_t slot = plugin_tls[i].slot;
+        plugin_tls[i].owner = NULL;
+        pthread_mutex_unlock(&alloc_lock);
+        gcall(c, gsym("nnosFreeTlsSlot"), slot, 0, 0, 0);
+        pthread_mutex_lock(&alloc_lock);
+    }
+    // Deletion shifts entries backwards. Check the same slot again and
+    // never hold the allocation lock while running guest code.
+    for (uint32_t i = 0; i < ablk_cap;) {
+        ABlock b = ablk[i];
+        if (!b.ptr || b.mod != mod || !b.heap) { i++; continue; }
+        ablk_drop(b.ptr);
+        pthread_mutex_unlock(&alloc_lock);
+        gcall(c, afn[AF_free].real, b.ptr, 0, 0, 0);
+        pthread_mutex_lock(&alloc_lock);
+    }
+    pthread_mutex_unlock(&alloc_lock);
+}
+
+static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
     size_t len;
     uint8_t *data;
     uint64_t hash;
     if (p->m->tls_size) return restart_reason(p, "thread-local storage");
-    pthread_mutex_lock(&alloc_lock);
-    uint64_t live_bytes = alloc_live[p->m - g_modules];
-    pthread_mutex_unlock(&alloc_lock);
-    // Keep an old image backed while its outstanding allocations can refer to it.
-    r->pin = group || (live_bytes && !p->on_unload);
-    r->retained = r->pin ? live_bytes : 0;
+    if (!p->on_unload && !reload_heap_ready(p->m))
+        return restart_reason(p, "unmanaged plugin allocations");
     if (!group && !p->on_unload && registration(p->m))
         return restart_reason(p, "persistent library callback registration");
     if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
@@ -1972,35 +2041,27 @@ static int prepare_plugin(Plugin *p, Replacement *r, bool group, uint32_t base, 
     uint32_t bss = 0;
     if (len >= 0x3c) memcpy(&bss, data + 0x38, 4);
     uint64_t need = ((uint64_t)len + bss + 0xffff) & ~0xffffull;
-    bool reuse = !r->pin && p->retired && need <= p->retired_capacity;
-    if (reuse) base = p->retired->base;
     if (len < 0x80 || need > PLUGIN2_END - RELOAD_BASE) { free(data); return 1; }
-    if ((!reuse && (uint64_t)base + need > PLUGIN2_END) || g_nmodules == MAX_MODULES) {
+    uint32_t base = reload_space(p, (uint32_t)need);
+    if (!base || g_nmodules == MAX_MODULES) {
         free(data);
-        return restart_reason(p, "reload storage exhausted");
+        return restart_reason(p, "not enough space to stage this reload");
     }
     Module *candidate = loader_load_nro(p->name, data, len, base, first);
     free(data);
     if (!candidate) return 1;
-    Plugin next = *p;
-    plugin_bind(&next, candidate);
-    if (candidate->tls_size || next.on_nvn_init || next.on_nvn_ready || next.on_nvn_render) {
+    *next = *p;
+    plugin_bind(next, candidate);
+    if (candidate->tls_size || next->on_nvn_init || next->on_nvn_ready || next->on_nvn_render) {
         loader_discard_nro(candidate);
         return restart_reason(p, "replacement uses TLS or NVN resources");
     }
-    if (!group && !next.on_unload && registration(candidate)) {
+    if (!group && !next->on_unload && registration(candidate)) {
         loader_discard_nro(candidate);
         return restart_reason(p, "replacement requires library registration");
     }
-    if (r->pin && (p->retired || !!p->on_unload != !!next.on_unload)) {
-        loader_discard_nro(candidate);
-        return restart_reason(p, "cannot retain a plugin with a separate unload lifecycle");
-    }
-    next.m = candidate;
-    next.source_hash = hash;
-    r->next = next;
-    r->need = (uint32_t)need;
-    r->reuse = reuse;
+    next->m = candidate;
+    next->source_hash = hash;
     return 0;
 }
 
@@ -2023,24 +2084,17 @@ static void detach_plugin(Cpu *c, Plugin *p) {
     free(notes);
 }
 
-static void install_plugin(Plugin *p, Replacement *r) {
-    Module *candidate = r->next.m;
+static void install_plugin(Plugin *p, Plugin *next) {
     Module *old = p->m;
-    old->nsyms = 0;  // retired images must not supply imports, including while their slots are reused
-    uint32_t old_capacity = p->capacity;
-    if (!old_capacity) old_capacity = (old->size + 0xffff) & ~0xffffu;
-    uint32_t new_capacity = r->reuse ? p->retired_capacity : r->need;
-    if (!r->reuse) next_reload += r->need;
-    *p = r->next;
-    // Keep retained pointers backed, but hide old images from registry scans.
-    if (r->pin) ST32(old->base + 0x10, 0);
-    else { p->retired = old; p->retired_capacity = old_capacity; }
-    p->m = candidate; p->capacity = new_capacity;
+    kernel_replace_module(old, next->m);
+    ST32(old->base + 0x10, 0);  // exclude the retired NRO from registry scans
+    free((char *)old->name);
+    *old = *next->m;
+    memset(next->m, 0, sizeof *old);
+    *p = *next;
+    p->m = old;
     p->imgui_pending = true;
-    interp_add_range(candidate->base + candidate->text_off,
-                     candidate->base + candidate->text_off + candidate->text_size);
-    if (!kernel_mapped(candidate->base, candidate->size))  // (a reused slot is still mapped: the region table is finite)
-        kernel_map_region(candidate->base, candidate->size, 3, 5);
+    interp_add_range(old->base + old->text_off, old->base + old->text_off + old->text_size);
     interp_code_changed();  // reused addresses may still have decoded blocks on any guest thread
 }
 
@@ -2160,42 +2214,32 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     if (count < 0) return -1;
     int hooks = check_hooks(p, owners, owned);
     if (hooks < 0) return -1;
-    Replacement *plans = calloc(count, sizeof *plans);
+    Plugin *plans = calloc(count, sizeof *plans);
     if (!plans) return 1;
     int first = g_nmodules;
-    uint32_t base = next_reload;
-    static uint64_t retained;
-    uint64_t total = retained;
     int result = 0;
     for (int i = 0; i < count; i++) {
         const char *name = registry[members[i] - plugins];
-        result = prepare_plugin(members[i], &plans[i], name != NULL, base, first);
-        if (!result && plans[i].pin) {
-            Module *m = plans[i].next.m;
-            total += plans[i].retained;
-            if (total > ALLOC_WARN_SIZE)
-                result = restart_reason(p, "retained plugin memory limit");
-            else if (name && (loader_module_symbol(members[i]->m, name) ? !loader_module_symbol(m, name) : !references_name(m, name)))
+        result = prepare_plugin(members[i], &plans[i], name != NULL, first);
+        if (!result && name) {
+            Module *m = plans[i].m;
+            if (loader_module_symbol(members[i]->m, name) ? !loader_module_symbol(m, name) : !references_name(m, name))
                 result = restart_reason(p, "registration interface changed");
-            if (result) loader_discard_nro(m);
         }
-        if (result) {
-            while (i) loader_discard_nro(plans[--i].next.m);
-            free(plans);
-            return result;
-        }
-        if (!plans[i].reuse) base += plans[i].need;
+        if (result) goto discard;
     }
     for (int i = count - 1; i >= 0; i--) {
         Plugin *q = members[i];
         if (q->on_unload && gcall(c, q->on_unload, 0, 0, 0, 0)) {
             LOG("[forge] %s declined unload; keeping the current group\n", q->name);
-            while (count) loader_discard_nro(plans[--count].next.m);
-            free(plans);
-            return 1;
+            result = 1;
+            goto discard;
+        }
+        if (!reload_heap_ready(q->m)) {
+            result = restart_reason(q, "unmanaged plugin allocations");
+            goto discard;
         }
     }
-    retained = total;
     for (int i = count - 1; i >= 0; i--)
         detach_plugin(c, members[i]);
     unsigned restored[MAX_PLUGINS] = {0};
@@ -2205,29 +2249,25 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
         ST32(target, reload_hooks[i].words[0]);
         ST32(target + 4, reload_hooks[i].words[1]);
         if (reload_hooks[i].entry) fnhook_set(target, reload_hooks[i].previous);
+        else if (reload_hooks[i].trampoline) slot_release(&stub_next, reload_hooks[i].trampoline, 16);
+        uint32_t detour = reload_hooks[i].detour;
+        if (detour >= FORGE_STUBS && detour < FORGE_END) slot_release(&stub_next, detour, 48);
         reload_hooks[i].detour = 0;
         restored[owners[i]]++;
     }
-    // Compact the staged module tail when only some plugins reuse retired slots.
-    int end = g_nmodules - count;
+    for (int i = count - 1; i >= 0; i--) release_heap(c, members[i]->m);
     for (int i = 0; i < count; i++) {
-        Plugin *q = members[i];
-        Module *dst = q->retired ? q->retired : &g_modules[end++];
-        if (q->retired) free((char *)dst->name);
-        if (dst != plans[i].next.m) {
-            *dst = *plans[i].next.m;
-            memset(plans[i].next.m, 0, sizeof *dst);
-            plans[i].next.m = dst;
-        }
-        done[q - plugins] = true;
-        install_plugin(q, &plans[i]);
+        done[members[i] - plugins] = true;
+        install_plugin(members[i], &plans[i]);
     }
-    g_nmodules = end;
+    g_nmodules = first;
     for (int i = 0; i < count; i++) plugin_initializers(c, members[i]->m);
     for (int i = 0; i < count; i++) {
         if (start_plugin(c, members[i], restored[members[i] - plugins])) result = 1;
         else (*reloaded)++;
     }
+discard:
+    while (g_nmodules > first) loader_discard_nro(&g_modules[g_nmodules - 1]);
     free(plans);
     return result;
 }
@@ -2558,12 +2598,11 @@ void forge_init(void) {
         p->m = m;
         snprintf(p->path, sizeof p->path, "%s", found[i]);
         p->source_hash = hash;
+        p->home = m->base;
         p->capacity = (m->size + 0xffff) & ~0xffffu;
         plugin_bind(p, m);
         interp_add_range(m->base + m->text_off, m->base + m->text_off + m->text_size);
-        kernel_map_region(m->base + m->text_off, m->ro_off - m->text_off, 3, 5);
-        kernel_map_region(m->base + m->ro_off, m->data_off - m->ro_off, 3, 1);
-        kernel_map_region(m->base + m->data_off, m->size - m->data_off, 4, 3);
+        kernel_replace_module(NULL, m);
         flog(0, "Found plugin file: app:/nativeNX/plugins/%s", name);
         LOG("[forge] plugin %s (%s)\n", name, found[i]);
         if (m->size > PLUGIN_WARN_SIZE) plugin_size_warning(m, found[i]);

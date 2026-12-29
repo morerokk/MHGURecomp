@@ -130,6 +130,7 @@ KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio
 void kernel_run_main(KThread *t, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
 uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
+void kernel_replace_module(const Module *old, const Module *next);
 void kernel_map_region(uint32_t addr, uint32_t size, uint32_t type, uint32_t perm);  // (QueryMemory shows it)
 bool kernel_mapped(uint64_t addr, uint32_t size);  // [addr, addr + size) is inside one mapped region
 
