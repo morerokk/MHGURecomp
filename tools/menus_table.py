@@ -14,7 +14,7 @@ import os
 import sys
 
 BUILTIN = {0x86F8EC, 0x87D824, 0x880798, 0x5E29A0, 0x87F8A0, 0x8874CC, 0x931D1C, 0x9839B8, 0x984314, 0x981F1C, 0x993D04, 0x967514, 0x5890A8, 0x3B6278, 0x3B4420, 0x3B8514, 0x980040, 0x7E2E74}  # (menuptr.c builtin[]: the pause menu, the front end's)
-NOT_MENUS = {0x980064}  # (menuptr.c CALL_BOARD_DETAILS: the Quest Board's details pages, no menu of their own)
+NOT_MENUS = {0x980064, 0x920CB0, 0x921804, 0x921AF8, 0x923F3C, 0x924D78, 0x924E40, 0x925544}  # (menuptr.c CALL_BOARD_DETAILS, equip_details[]: details pages, no menus of their own)
 MAX_VARIANTS = 4
 ROWS = 16
 
@@ -97,7 +97,11 @@ def read(table, lines):  # (menuptr.c geoms_load)
         if len(v) not in (6, 11, 13, 14, 15) or lr in BUILTIN or lr in NOT_MENUS:
             continue
         v += [0.0] * (15 - len(v))
-        put(table, Geom(lr, *v))
+        g = Geom(lr, *v)
+        o = next((o for o in table.get(lr, []) if o.same_kind(g)), None)
+        if o is not None and o.kw and (((o.dx or o.dy) and not g.dx and not g.dy) or ((o.cdx or o.cdy) and not g.cdx and not g.cdy)):
+            g.x, g.y = o.x, o.y  # (learned before a step was known: its place lacks that step)
+        put(table, g)
 
 
 def fmt(v):

@@ -246,6 +246,10 @@ static bool geoms_line(const char *line) {
     if (k == 7) g.z = g.kw = g.kh = g.ox = g.oy = 0;
     if (k < 14) g.cdx = g.cdy = 0;
     if (is_builtin(g.lr)) return false;
+    // (a line learned before one of the menu's steps was known has the first cell's place without that step - a grid's
+    // columns learned on its third row: two rows too low -; a geometry that has the step, a shipped one, keeps its place)
+    const MenuGeom *o = geom_kind(&g);
+    if (o && o->kw && (((o->dx || o->dy) && !g.dx && !g.dy) || ((o->cdx || o->cdy) && !g.cdx && !g.cdy))) g.x = o->x, g.y = o->y;
     geom_put(&g);
     return true;
 }
@@ -640,6 +644,16 @@ static void probe(Cpu *c, uint32_t cur, uint32_t bits, uint32_t lr, int row0, in
 // the chosen quest's details pages (L / R) - learned (players' menus_learned.txt have it), it took the pointer from the
 // list and from the "Join this Quest?" Yes / No in front of it
 #define CALL_BOARD_DETAILS 0x980064u
+// The equipment box's screens (Item Box > Manage Equipment) run the same pair: the box's list or grid, and just before or
+// after it the pages of the chosen piece's details (one object: the grid at +0x174, the details' cursor at +0x198). The
+// details' cursor doesn't run on an empty slot, so on the next piece it came back as an unknown screen in front of the box
+// and took the pointer from it (#610)
+static const uint32_t equip_details[] = {0x920cb0u, 0x921804u, 0x921af8u, 0x923f3cu, 0x924d78u, 0x924e40u, 0x925544u};
+static bool is_equip_details(uint32_t lr) {
+    for (unsigned i = 0; i < sizeof equip_details / sizeof *equip_details; i++)
+        if (equip_details[i] == lr) return true;
+    return false;
+}
 static uint32_t g_widget_lr;  // (game thread: the caller of the widget running now)
 static void list_widget(Cpu *c) {
     uint32_t saved = g_widget_lr;
@@ -672,7 +686,7 @@ static void cursor_update_as(Cpu *c, const Layout *L) {
     uint32_t cur = c->r[0], lr = c->r[14] & ~1u;
     atomic_store(&g_any_cursor_ns, plat_now_ns());
     if ((lr == CALL_WIDGET_A || lr == CALL_WIDGET_B) && g_widget_lr) lr = g_widget_lr | (lr == CALL_WIDGET_B ? WIDGET_SECOND : 0);
-    if (lr == CALL_BOARD_DETAILS) lr |= WIDGET_SECOND;
+    if (lr == CALL_BOARD_DETAILS || is_equip_details(lr)) lr |= WIDGET_SECOND;
     // (the host's nudge - a short Down that makes a quiet cursor run - never moves anything itself: a jump puts its own
     // step in, and with none, or for another menu than the one that runs, it would walk the selection down)
     if (plat_now_ns() - atomic_load(&g_nudge_ns) < 150000000ull) c->r[1] &= ~BIT_DOWN;
