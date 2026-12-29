@@ -207,16 +207,16 @@ uint32_t loader_find_symbol(const char *name) {
     return 0;
 }
 
-bool loader_module_exports_suffix(const Module *m, const char *suffix) {
+const char *loader_module_export_suffix(const Module *m, const char *suffix) {
     size_t n = strlen(suffix);
     for (uint32_t i = 1; i < m->nsyms; i++) {
         const Elf32Sym *s = sym(m, i);
         if (!s->shndx) continue;
         const char *name = symname(m, s);
         size_t len = strlen(name);
-        if (len >= n && !strcmp(name + len - n, suffix)) return true;
+        if (len >= n && !strcmp(name + len - n, suffix)) return name;
     }
-    return false;
+    return NULL;
 }
 
 // A live consumer would retain imports bound to the old module after a swap.
