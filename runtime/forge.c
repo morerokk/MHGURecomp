@@ -1883,6 +1883,11 @@ static void reload_close_handles(Cpu *c, const Module *m) {
         reload_sockets[i].owner = NULL;
     }
 }
+// Registries can discover callbacks by name without an import and retain them across reloads.
+static bool has_registration_callback(const Module *m) {
+    return loader_module_exports_suffix(m, "_on_register");
+}
+
 static int reload_plugin_code(Cpu *c, Plugin *p) {
     size_t len;
     uint8_t *data = read_all(p->path, &len);
@@ -1896,7 +1901,7 @@ static int reload_plugin_code(Cpu *c, Plugin *p) {
     pthread_mutex_unlock(&alloc_lock);
     if (!p->on_unload && live_bytes)
         return restart_reason(p, "live allocations without an unload callback");
-    if (plugin_symbol(p->m, "purplelib_on_register") || plugin_symbol(p->m, "wishfinder_on_register"))
+    if (has_registration_callback(p->m))
         return restart_reason(p, "persistent library callback registration");
     if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
         return restart_reason(p, "NVN rendering resources");
@@ -1968,6 +1973,10 @@ static int reload_plugin_code(Cpu *c, Plugin *p) {
     if (candidate->tls_size || next.on_nvn_init || next.on_nvn_ready || next.on_nvn_render) {
         loader_discard_nro(candidate);
         return restart_reason(p, "replacement uses TLS or NVN resources");
+    }
+    if (has_registration_callback(candidate)) {
+        loader_discard_nro(candidate);
+        return restart_reason(p, "replacement requires library registration");
     }
     if (p->on_unload && gcall(c, p->on_unload, 0, 0, 0, 0)) {
         loader_discard_nro(candidate); return 1;
