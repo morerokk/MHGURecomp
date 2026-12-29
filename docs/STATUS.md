@@ -697,6 +697,19 @@ it. An emulator without the plugin says nothing, so a quest with it in stays clo
 ours into that same quest; one of ours into the Ryujinx hunter's quest; Ryujinx without the plugin as early joiner (closed).
 HP, hunters and rows agreed in all games. Untested: suyu-style rooms, several emulators, crossplay over the internet.
 
+Fixed after the merge (2026-12-29), all three found with 2-3 instances:
+- "Quest Failed" for everybody with 49 minutes left. Every 61 s the games tell each other their quest clock (0x5a57e0, asked
+  from 0x5a56b4) and go on from the lowest of all present. A newcomer still loading counts as present and said 0: about 5 s of
+  every 61 here, more with slower loads. Now it answers once its hunt is on (sQuest +0x50 = 2), and the games in the quest
+  take a 0 from a newcomer (one without this, the plugin 1.0.0) as their own clock.
+- [Monster HP] by the number of hunters: the newcomer's game counted itself too (host 1634, newcomer 6536 max HP with x0.5 /
+  x2). Once somebody came late every game goes by the hunters the quest started with, part HP and later monsters included.
+- The faints before the join were not told: reward sQuest +0xc0 (0: failed), +0x166a their number, +0x166b per slot, +0x5d the
+  free one (food skill) used up; counted in 0x5a9934.
+The last two come from the quest's host, once a second: a second 0xED message (QuestInfo, 20 bytes; games and plugins that
+only know the 16-byte Hello drop it by its size). An emulator newcomer needs a plugin made from this file to get them.
+Rig: C:\MHGURecompile\scratch-pr622-rig (lj.py; s7.py times a join on the clock, v1.py all three).
+
 ## Quest 713 "Research Team's First Rodeo": black screen after the clear (2026-11-07, not a port bug)
 
 A player's log: black screen right after "quest photo requested", seconds into the quest, with an instant-clear cheat on.

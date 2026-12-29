@@ -11,7 +11,8 @@
 // played alone - unless posted in the Hub or the Hunters' Pub ([Village Quests], runtime/hle/villagehub.c): then
 // their HP gets [Village Quests] HubHP first, then the factor for the number of hunters. Every other quest is
 // Hub-type: Hub and G Rank, Arena, Special Permit, Event, Hub Prowler quests.
-// The number of hunters is the quest's join count (sQuestSelector), as it was when the quest started.
+// The number of hunters is the quest's join count (sQuestSelector), as it was when the quest started (also with somebody
+// joining after the departure, runtime/hle/latejoin.c, in every game).
 // Multiplayer: every game computes a monster's HP itself, so all must use the same factors: the hub's host sends its
 // settings to the others (ldn_send_aux), whose games use them instead of their own while they are in that hub.
 #include <math.h>
@@ -72,6 +73,8 @@ bool hpscale_village_from_hub(uint32_t quest) {
 }
 
 static int hunters(void) {
+    int start = latejoin_started_with();  // (somebody joined after the departure: still by the hunters it started with)
+    if (start) return start;
     uint32_t sel = LD32(G_SELECTOR);
     int n = sane(sel) ? (int)LD32(sel + 0xd750) : 0;
     if (n >= 1 && n <= 4) return n;
