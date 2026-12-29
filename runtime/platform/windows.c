@@ -160,6 +160,25 @@ bool plat_lock_file(const char *path) {
     return GetLastError() != ERROR_SHARING_VIOLATION;
 }
 
+static HANDLE g_use = INVALID_HANDLE_VALUE;  // (stays open: its locks go with the process)
+bool plat_use_begin(const char *path) {
+    if (g_use == INVALID_HANDLE_VALUE)
+        g_use = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g_use == INVALID_HANDLE_VALUE) return false;
+    OVERLAPPED o = {0};
+    if (LockFileEx(g_use, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o)) return true;
+    LockFileEx(g_use, 0, 0, 1, 0, &o);  // (waits while another process has it alone)
+    return false;
+}
+void plat_use_share(void) {
+    // (a shared lock may lie over this handle's own exclusive one, and the first unlock then takes off the exclusive
+    // one: never a moment without a lock)
+    OVERLAPPED o = {0};
+    if (g_use != INVALID_HANDLE_VALUE && LockFileEx(g_use, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o))
+        UnlockFileEx(g_use, 0, 1, 0, &o);
+}
+
 bool plat_exe_path(char *buf, size_t size) {
     DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)size);
     return n > 0 && n < size;

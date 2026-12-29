@@ -6,6 +6,7 @@
 #include "overlay.h"
 #include "modorder.h"
 #include "net/net.h"
+#include "platform.h"
 #include "imgui_internal.h"
 #include <SDL3/SDL.h>
 #include <cassert>
@@ -60,6 +61,9 @@ extern "C" bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime
     *mtime = *change = (int64_t)time.time_since_epoch().count();
     return true;
 }
+extern "C" bool plat_list_dir(const char *, PlatListFn, void *) { return false; }  // (no merges made here)
+extern "C" bool plat_use_begin(const char *) { return false; }
+extern "C" void plat_use_share(void) {}
 extern "C" int ldn_hub_status(const char *, const char *, int *, int *) { return 0; }
 extern "C" void ldn_hub_check(const char *, const char *) {}
 extern "C" bool ldn_session_code(char *, size_t) { return false; }

@@ -87,12 +87,13 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     return h;
 }
 // (a file's part of a cache key: its path, size, time and change stamp, so an archive a mod's update rewrote is a new
-// one even when the update kept its size and time - a zip's files keep the zip's times)
-static uint64_t fnv_file(uint64_t h, const char *path) {
+// one even when the update kept its size and time - a zip's files keep the zip's times. Without `stamp`, for the game's
+// own files: 0 in its place, arcmerge.h's ArcFile)
+static uint64_t fnv_file(uint64_t h, const char *path, bool stamp) {
     uint64_t size;
     int64_t mtime, change;
     if (!plat_file_stamp(path, &size, &mtime, &change)) return h;
-    long long v[3] = {(long long)size, (long long)mtime, (long long)change};
+    long long v[3] = {(long long)size, (long long)mtime, stamp ? (long long)change : 0};
     return fnv(fnv(h, path, strlen(path)), v, sizeof v);
 }
 
@@ -114,7 +115,7 @@ bool arc_partial(const char *orig, const char *mod) {
 // call), 13.4 s for an HD texture mod's 7644 archives, at every start - where gu-native, with no partial archives, takes
 // none. Now:
 // - the answers are kept in cache/arccheck.bin (8-byte magic, then a 64-bit key and a byte each), the key made of both
-//   files' paths, sizes, modification times and change stamps: a start with the same mods opens none of their archives;
+//   files' paths, sizes and modification times, and the mod's change stamp: a start with the same mods opens none of their archives;
 // - the game's archives' entry tables are kept in cache/arctables.bin (magic, then records: 64-bit key of the file,
 //   u16 version, u16 count, per entry u32 type, u8 name length, the name): a mod's first start opens only its own files;
 // - a file is read with one fopen and one read of the size the scan found (most tables fit in the first 64 KB).
@@ -135,8 +136,8 @@ static size_t ck_hits, ck_tab_hits, ck_misses;  // (under ck_lock)
 static pthread_mutex_t ck_lock = PTHREAD_MUTEX_INITIALIZER;
 #define CK_FILE "cache/arccheck.bin"
 #define TAB_FILE "cache/arctables.bin"
-#define CK_MAGIC "ARCCHK02"   // (01: keys without the change stamp, not to be used)
-#define TAB_MAGIC "ARCTAB02"
+#define CK_MAGIC "ARCCHK03"   // (01: keys without the change stamp, not to be used; 02: with the game's files' as well)
+#define TAB_MAGIC "ARCTAB03"
 #define CK_MAX 500000u        // answers kept at most (this start's first, then the older ones)
 #define TAB_MAX (64u << 20)   // bytes of tables kept at most (this start's first)
 
@@ -396,9 +397,109 @@ void arc_check_save(void) {
     pthread_mutex_unlock(&ck_lock);
 }
 
+// ---- the merged archives in use, and the old ones' removal
+// A merge's name is made from its files' keys, so an updated mod, another load order or another version of the port
+// leaves the old file behind: 24000 of the 32000 (5 GB of 7) in one cache. Each start notes the merges it used, those
+// between two mods as well (the next one's key is made from them), and keeps the start before's too, so a mod turned
+// off and on again isn't merged anew.
+#define USED_FILE "cache/arcmerge/used.bin"  // magic, then the 64-bit names
+#define USED_LOCK "cache/arcmerge/lock"
+#define USED_MAGIC "ARCUSE01"
+static uint64_t *u_key;
+static size_t u_n, u_cap;
+static bool u_alone;
+
+static void merge_used(uint64_t h) {
+    if (!u_alone) return;
+    if (u_n == u_cap) {
+        uint64_t *n = realloc(u_key, (u_cap = u_cap ? u_cap * 2 : 4096) * sizeof *u_key);
+        if (!n) { u_alone = false, plat_use_share(); return; }  // (not all of them noted: nothing is removed)
+        u_key = n;
+    }
+    u_key[u_n++] = h;
+}
+
+void arc_merge_begin(void) {
+    mkdir("cache", 0755);
+    mkdir("cache/arcmerge", 0755);
+    uint64_t t = plat_now_ns();
+    u_n = 0;
+    u_alone = plat_use_begin(USED_LOCK);
+    if (!u_alone) {
+        double s = (plat_now_ns() - t) / 1e9;
+        LOG("[romfs] merged archives: another game started from this folder may be using them, old ones stay (waited "
+            "%.1f s for it)\n", s);
+    }
+}
+
+static int by_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+typedef struct { const uint64_t *now, *before; size_t nnow, nbefore; char (*name)[64]; size_t n, cap; uint64_t bytes; } Old;
+static void old_entry(const char *name, int kind, uint64_t size, int64_t mtime, int64_t change, void *arg) {
+    (void)mtime, (void)change;
+    Old *o = arg;
+    size_t len = strlen(name);
+    if (kind != PLAT_ENT_FILE || len >= sizeof *o->name || strspn(name, "0123456789abcdef") != 16 ||
+        memcmp(name + 16, ".arc", 4))
+        return;
+    if (len == 20) {
+        uint64_t h = strtoull(name, NULL, 16);
+        if (bsearch(&h, o->now, o->nnow, 8, by_u64) || (o->nbefore && bsearch(&h, o->before, o->nbefore, 8, by_u64)))
+            return;
+    } else if (len < 25 || strcmp(name + len - 4, ".tmp")) {  // (.arc.<process>.tmp: a merge a killed game left)
+        return;
+    }
+    if (o->n == o->cap) {
+        void *p = realloc(o->name, (o->cap ? o->cap * 2 : 1024) * sizeof *o->name);
+        if (!p) return;
+        o->name = p, o->cap = o->cap ? o->cap * 2 : 1024;
+    }
+    memcpy(o->name[o->n++], name, len + 1);
+    o->bytes += size;
+}
+
+static void *prune_thread(void *arg) {
+    (void)arg;
+    uint64_t t = plat_now_ns();
+    qsort(u_key, u_n, 8, by_u64);
+    size_t len = 0;
+    uint8_t *b = read_whole(USED_FILE, &len);
+    size_t nb = b && len >= 8 && !memcmp(b, USED_MAGIC, 8) ? (len - 8) / 8 : 0;
+    if (nb) memmove(b, b + 8, nb * 8);  // (sorted, as they were written)
+    Old o = {u_key, (const uint64_t *)b, u_n, nb, NULL, 0, 0, 0};
+    if (nb != u_n || memcmp(b, u_key, nb * 8)) write_atomic(USED_FILE, USED_MAGIC, 8, u_key, u_n * 8, NULL, 0);
+    plat_list_dir("cache/arcmerge", old_entry, &o);
+    size_t gone = 0;
+    for (size_t i = 0; i < o.n; i++) {
+        char path[96];
+        snprintf(path, sizeof path, "cache/arcmerge/%s", o.name[i]);
+        if (!remove(path)) gone++;
+    }
+    if (o.n)
+        LOG("[romfs] merged archives: %zu in use, %zu of %zu old ones removed (%.0f MB) in %.1f s\n", u_n, gone, o.n,
+            o.bytes / 1e6, (plat_now_ns() - t) / 1e9);
+    free(o.name), free(b), free(u_key);
+    u_key = NULL, u_n = u_cap = 0;
+    plat_use_share();
+    return NULL;
+}
+
+void arc_merge_end(void) {
+    if (!u_alone) return;
+    u_alone = false;
+    if (!u_key && !(u_key = malloc(8))) { plat_use_share(); return; }
+    pthread_t th;
+    if (pthread_create(&th, NULL, prune_thread, NULL) == 0) pthread_detach(th);
+    else prune_thread(NULL);
+}
+
 // The cache names' version: earlier ones are not to be reused (none: 0.10.8's merges matched entries by name alone;
-// 2: keys without the change stamp, which gave a mod's update that kept an archive's size and time the old merge).
-#define MERGE_VERSION "3"
+// 2: keys without the change stamp, which gave a mod's update that kept an archive's size and time the old merge;
+// 3: with the game's files' stamp as well, which merged everything again when only that had changed).
+#define MERGE_VERSION "4"
 // arc_merge's cache name for orig = prev, from the sizes and times the scan found (fnv_file's key, without its stats):
 // one stat of the merged file instead of five, which on Android's FUSE storage are a round trip each. Its size in
 // *size. False: not merged on an earlier start (arc_merge makes it).
@@ -413,17 +514,18 @@ bool arc_merge_cached(const ArcFile *orig, const ArcFile *mod, char *out, size_t
     struct stat st;
     if (stat(out, &st) || st.st_size <= 0) return false;
     *size = (uint64_t)st.st_size;
+    merge_used(h);
     return true;
 }
 
-bool arc_merge(const char *orig, const char *prev, const char *mod, char *out, size_t outsz) {
+bool arc_merge(const char *orig, bool game, const char *prev, const char *mod, char *out, size_t outsz) {
     uint64_t h = 14695981039346656037ull;
     h = fnv(h, MERGE_VERSION, 1);
-    h = fnv_file(fnv_file(fnv_file(h, orig), prev), mod);
+    h = fnv_file(fnv_file(fnv_file(h, orig, !game), prev, !game || strcmp(orig, prev)), mod, true);
     snprintf(out, outsz, "cache/arcmerge/%016llx.arc", (unsigned long long)h);
     struct stat st;
     bool cached = !stat(out, &st) && st.st_size > 0;  // (the same files merged on an earlier start)
-    if (cached && !strcmp(orig, prev)) return true;   // (no earlier mod to report overlaps with: nothing to read)
+    if (cached && !strcmp(orig, prev)) { merge_used(h); return true; }  // (no earlier mod to report overlaps with: nothing to read)
 
     Arc o = {0}, p = {0}, m = {0};
     bool ok = false;
@@ -480,6 +582,7 @@ bool arc_merge(const char *orig, const char *prev, const char *mod, char *out, s
     if (!ok) remove(tmp);
     else LOG("[romfs] archives merged: %s <- %d entries changed by %s\n", prev, changed, mod);
 done:
+    if (ok) merge_used(h);
     free(res), free(img);
     arc_free(&o), arc_free(&p), arc_free(&m);
     return ok;

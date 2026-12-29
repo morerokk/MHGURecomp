@@ -27,6 +27,7 @@ typedef struct {
     char *orig;         // the game's own file, once a mod has replaced it
     uint64_t size, data_off;
     int64_t mtime, change;  // (the scan's: with the size and path, what arc_partial_cached remembers a check by)
+    bool added;         // (a file in the image) a mod's own, which the game hasn't
     uint32_t off;
     Dir *parent;
     char *rpath;        // path inside the RomFS
@@ -230,6 +231,10 @@ static bool is_arc(const char *name) {
 // shared storage is a round trip to another process (FUSE), and an HD mod's 7644 checks took 13.4 s at every start on
 // an AYN Thor. A start with the same mods now opens none of those archives.
 typedef struct { File *orig, *f; } Check;
+
+static ArcFile arc_file(const File *f, bool mod) {  // (the game's own files: without their change stamp, arcmerge.h)
+    return (ArcFile){f->path, f->size, f->mtime, mod ? f->change : 0};
+}
 typedef struct { Check *c; int n, cap; atomic_int next; } Checks;
 
 static void find_checks(Dir *dst, Dir *src, Checks *cs) {  // (merge()'s matching: the archives it will ask about)
@@ -255,7 +260,7 @@ static void *check_thread(void *arg) {
     Checks *cs = arg;
     for (int i; (i = atomic_fetch_add(&cs->next, 1)) < cs->n;) {
         const File *o = cs->c[i].orig, *m = cs->c[i].f;
-        ArcFile ao = {o->path, o->size, o->mtime, o->change}, am = {m->path, m->size, m->mtime, m->change};
+        ArcFile ao = arc_file(o, o->added), am = arc_file(m, true);
         cs->c[i].f->partial = arc_partial_cached(&ao, &am) ? 1 : 2;
         atomic_fetch_add(&g_mods_done, 1);  // (its file's count: merge() doesn't add it again)
     }
@@ -292,7 +297,7 @@ static int merge(Dir *dst, Dir *src) {
             if (arc && !d->orig) g_arcs_compared++;
             // (merged on an earlier start: its cache file, found with one stat - not arc_merge's five)
             uint64_t msize;
-            ArcFile ao = {d->path, d->size, d->mtime, d->change}, am = {f->path, f->size, f->mtime, f->change};
+            ArcFile ao = arc_file(d, d->added), am = arc_file(f, true);
             bool part = f->partial == 1 || f->partial == 3;
             if (arc && !d->orig && part && arc_merge_cached(&ao, &am, merged, sizeof merged, &msize)) {
                 g_arcs_merged++;
@@ -306,7 +311,7 @@ static int merge(Dir *dst, Dir *src) {
             }
             if (arc && !d->orig && !f->partial) part = arc_partial(d->path, f->path);
             if (arc && (d->orig || part) &&
-                arc_merge(d->orig ? d->orig : d->path, d->path, f->path, merged, sizeof merged)) {
+                arc_merge(d->orig ? d->orig : d->path, !d->added, d->path, f->path, merged, sizeof merged)) {
                 struct stat st;
                 if (!stat(merged, &st)) {
                     g_arcs_merged++;
@@ -337,7 +342,7 @@ static int merge(Dir *dst, Dir *src) {
         } else {
             File *n = calloc(1, sizeof *n);
             n->name = strdup(f->name), n->path = strdup(f->path), n->size = f->size, n->mtime = f->mtime;
-            n->change = f->change;
+            n->change = f->change, n->added = true;
             n->mods = g_mod_bit;
             add_file(dst, n);
         }
@@ -533,7 +538,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
         atomic_store(&g_mods_done, 0);
         atomic_store(&g_mods_phase, MODS_APPLYING);
     }
-    if (noverlays) arc_check_load();  // (the checks earlier starts made: arc_partial_cached)
+    if (noverlays) arc_merge_begin(), arc_check_load();  // (the checks earlier starts made: arc_partial_cached)
     for (int i = 0; i < noverlays; i++) {
         if (!ov[i]) continue;
         LOG("[romfs] mod %s: %d files found in %.1f s, applying them\n", overlays[i], found[i], read_ns[i] / 1e9);
@@ -547,7 +552,7 @@ bool romfs_open(const char *base_dir, const char *const *overlays, int noverlays
             n, (plat_now_ns() - t) / 1e9, g_arcs_compared, g_arcs_merged);
         if (part) apply_partial(root, part, overlays[i]);
     }
-    if (noverlays) arc_check_save();
+    if (noverlays) arc_check_save(), arc_merge_end();
     atomic_store(&g_mods_phase, MODS_IDLE);
     uint64_t mods_ns = plat_now_ns() - t0;
     sort_tree(root);

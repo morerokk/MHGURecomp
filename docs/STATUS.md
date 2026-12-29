@@ -2830,8 +2830,18 @@ replaces the file, and so does one with none of the game's entries (an unrelated
 out entries on purpose now gets them back. So mods needn't ship the rest of the game's data; the load order doesn't
 matter for this. Checked with quest 101: 85 partial arcs (9 MB, in place of 237 MB) plus a second partial mod over one
 of them reached the hunt, the same 88 arcs read as without mods, a weapon texture changed on screen. Merged arcs are
-full size in cache/arcmerge, and old ones aren't removed. A start with the merges cached reads only the entry tables,
+full size in cache/arcmerge; old ones are removed (below). A start with the merges cached reads only the entry tables,
 unless a second mod changes the same arc (then all three files are read again, to report overlaps).
+
+Old merged archives (arcmerge.c arc_merge_begin / arc_merge_end, 2026-12-29): nothing removed them, and one cache held
+32036 (7.15 GB) of which 7972 were different. Now each start with mods notes the merges it used (cache/arcmerge/used.bin,
+those between two mods as well: the next merge's key is made from them) and removes, on a thread of its own, those that
+neither it nor the start before used. Only when no other game started from the folder uses them: each holds a shared lock
+on cache/arcmerge/lock until it ends (plat_use_begin), a start has it alone while it merges and removes, and a second one
+waits for that. The game's own files no longer count by their change stamp (File.added tells a mod's own archive, which
+does): hard-linking them for a test had given them all a new one, and every archive was merged again. Checked with the
+user's mods: 7929 stale merges removed in 0.5 s, none of the ones in use; two and three games in one folder; a mod's
+update with the same size and time, also one other mods merge onto. Linux: compiled, the lock tried, no game run.
 
 nativeNX/partial/ (romfs.c take_partial / keep_partial / apply_partial, 2026-12-05, uncommitted): a mod's
 romfs/nativeNX/partial/<folder>/<path under nativeNX> archives merge over nativeNX/<path>, after the mod's other files,

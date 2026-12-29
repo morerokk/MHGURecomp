@@ -58,6 +58,12 @@ bool plat_wait_process(unsigned long pid); // Restart child waits for old host t
 // another process holds it (exec.c: two games started from one folder must not both append to cache/programs.src);
 // true too when the lock can't be had for another reason (a read-only folder: the caches won't open for writing either).
 bool plat_lock_file(const char *path);
+// Files several games started from one folder read, and one of them may want to clear out (arcmerge.c: cache/arcmerge).
+// plat_use_begin marks them in use by this process until it ends, through a lock on path (made if missing). true: no
+// other process uses them, and one that starts now waits in its own plat_use_begin until plat_use_share. false: others
+// may (or the lock can't be had): nothing may be deleted. One path a process.
+bool plat_use_begin(const char *path);
+void plat_use_share(void);
 // Started without a game folder: work in the executable's folder; log to log.txt there when there is no terminal
 // (plat_fatal_notice then tells the player about a fatal error).
 void plat_standalone(void);
