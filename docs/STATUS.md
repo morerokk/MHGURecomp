@@ -2432,6 +2432,9 @@ and with Hunter Search (ldn_offline, as Pause/Suspend) and while the game saves;
 - Forge plugins: one whose file changed gets its hooks, patches, sockets and files undone and the new file loaded and
   started. forge_onUnload (the port's own, optional; not 0: refused) runs first; without it a plugin holding memory needs
   a restart. log.txt says "restart needed" and why.
+- A plugin that exports a function ending in _on_register, before or after the change, needs a restart (PR 624): library mods
+  (Purple-lib's purplelib_on_register, WishFinder's wishfinder_on_register) find it by name, call it once and may keep
+  pointers into the plugin. A new library's callback should be named <library>_on_register: under another name it is missed.
 - The lists of what a plugin made (reload_hooks, patch_notes, reload_sockets) never refuse the plugin anything: with one
   full, that plugin needs a restart to change. As merged, the 257th forge_patch_create of a normal game did nothing.
 - The open menu's Cheats tab follows the cheats folder read again (cheats_version), by file and name.
