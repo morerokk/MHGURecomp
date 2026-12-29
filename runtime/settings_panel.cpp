@@ -2993,7 +2993,7 @@ std::vector<Row> main_rows() {
                    [](int v) { c.mouse_capture = v; }, ini("MouseCapture"));
         add_bool(r, "mouse.menus", "Mouse in menus", &c.menu_mouse, ini("MenuMouse"));
         add_bool(r, "mouse.input", "Mouse input", &c.mouse_input, ini("MouseInput"));
-        add_bool(r, "mouse.hybrid", "Mouse and controller together", &c.hybrid_input, ini("HybridInput"));
+        add_bool(r, "mouse.hybrid", "Allow mouse when using controller", &c.hybrid_input, ini("HybridInput"));
         action(r, "keybinds", tr("Keybinds"), []() { push(View::Keybinds, "bind.0"); });
         r.back().help = tr("The keys and mouse buttons for the Switch controller's buttons, for moving and for the item bar, and the chat key.");
         action(r, "actions", tr("Game actions"), []() { push(View::Actions, "act.enable"); });
