@@ -1209,6 +1209,7 @@ static void *station_thread(void *arg) {
             if (!aux_from(l, slot, buf, n) || !ak_relayed(buf, n)) continue;
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
+            latejoin_aux_received(buf, (uint32_t)n);
             hitsync_aux_received(buf, (uint32_t)n);
             partsync_aux_received(buf, (uint32_t)n);
             friends_aux_received(buf, (uint32_t)n);
@@ -3283,6 +3284,7 @@ static void *uplink_thread(void *arg) {
             ak_received(buf, n);
             emsync_aux_received(buf, (uint32_t)n);
             hpscale_aux_received(buf, (uint32_t)n);
+            latejoin_aux_received(buf, (uint32_t)n);
             hitsync_aux_received(buf, (uint32_t)n);
             partsync_aux_received(buf, (uint32_t)n);
             friends_aux_received(buf, (uint32_t)n);
@@ -4116,7 +4118,7 @@ static volatile int ak_own_slot = -1;  // the host's own game's player slot (ldn
 static int aux_slot(const uint8_t *m, int n) {
     if (n < 3) return -1;
     switch (m[0]) {
-    case 0xE5: case 0xEA: return m[1];
+    case 0xE5: case 0xEA: case 0xED: return m[1];  // (0xED: late join, hle/latejoin.c)
     case 0xE9: return n == 6 ? m[1] : -1;
     case HITSYNC_HELLO: case 0xE8: return m[2];
     case AK_MAGIC: return m[1] == AK_MEMBER ? m[2] : -1;

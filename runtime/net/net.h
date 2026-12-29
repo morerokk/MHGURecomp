@@ -139,6 +139,10 @@ void partsync_aux_received(const void *data, uint32_t len);  // an F_AUX message
 void hpscale_tick(void);            // each frame, from the game's input polling
 void hpscale_aux_received(const void *data, uint32_t len);
 
+// hle/latejoin.c: a quest joined after its host departed; who can do it is told to the others
+void latejoin_tick(struct Cpu *c);  // game thread, each frame
+void latejoin_aux_received(const void *data, uint32_t len);
+
 #ifdef __cplusplus
 }
 #endif

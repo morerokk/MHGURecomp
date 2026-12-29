@@ -36,7 +36,9 @@ void forge_init(void);  // Forge plugins from the mods' RomFS (runtime/forge.c):
 uint32_t forge_alloc_import(const char *name);
 void hpscale_init(void);  // large monster HP by the number of hunters (runtime/hle/hpscale.c)
 bool hpscale_village_from_hub(uint32_t quest);  // a Village quest started from the Hub or the Pub (hpscale.c)
+void latejoin_init(void);  // joining a quest after its host departed (runtime/hle/latejoin.c)
 void villagehub_init(void);  // Village quests at the Hub / Pub counter (runtime/hle/villagehub.c)
+int game_text_language(void);  // the settings menu's language for texts drawn by the game, where its font has the letters (hubak.c)
 void hubak_init(void);  // [Multiplayer] AutokickCheaters as a row of the game's Create Hub window (runtime/hle/hubak.c)
 void rewardbox_init(void);  // the quest rewards screen: sending the rewards to the item box faster (runtime/hle/rewardbox.c)
 struct Cpu;

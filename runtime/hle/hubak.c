@@ -315,7 +315,7 @@ static void set_text(Cpu *c, uint32_t gui, uint32_t inst, uint32_t str) { call4(
 
 // The settings menu's language for the row, where the game's font has its letters: Chinese only in the game's Chinese
 // (sGameControl +0xa5: 7 Traditional, 8 Simplified), else English (Korean: the Korean patch's English font has it)
-static int text_language(void) {
+int game_text_language(void) {
     int lang = config_language();
     uint32_t gc = LD32(G_GAMECONTROL);
     uint8_t game = gc ? LD8(gc + GC_LANGUAGE) : 1;
@@ -404,7 +404,7 @@ static void screen_update(Cpu *c) {
     }
     if (!mine) return;
     // the row's texts (the label and the value), when they change
-    int lang = text_language(), val = config_live_autokick() ? 1 : 0;
+    int lang = game_text_language(), val = config_live_autokick() ? 1 : 0;
     if (lang != g.shown_lang || val != g.shown_val) {
         put_str(g.label, settings_text(lang, UI_TEXT("Autokick Cheaters")));
         put_str(g.value, settings_text(lang, val ? UI_TEXT("On") : UI_TEXT("Off")));
@@ -464,7 +464,7 @@ static void help_line(Cpu *c) {
         fnhook_call_next(c, FN_HELP);
         return;
     }
-    put_str(g.help, settings_text(text_language(),
+    put_str(g.help, settings_text(game_text_language(),
                                   UI_TEXT("Kick players who use gameplay mods you don't have.\r\nSame as the Autokick Cheaters setting.")));
     uint32_t sp = c->r[13];
     c->r[13] = sp - 16;
