@@ -136,7 +136,8 @@ static bool mouse_released;   // Esc / focus lost: no automatic capture (MouseCa
 static bool menu_ptr;         // (mouse_update) such a menu (or, in a hunt, a screen it opened) is open, nothing else has the mouse
 static bool menu_ptr_live;    // the mouse is in use there: it was captured when the menu opened with keyboard and mouse the
                               // device last used, or it moved since (a few pixels: not the motion SDL sends as the capture
-                              // is let go or the pointer warped); a controller's press or stick puts it away again
+                              // is let go or the pointer warped); a controller's press or stick puts it away again, unless
+                              // [Mouse] HybridInput is on: then it is in use in every such menu
 static bool menu_ptr_warp;    // put the pointer on the selected row once the capture is off
 static int menu_ptr_hover = MENUPTR_NONE;  // the row the pointer was last over
 static bool menu_ptr_anchored;  // (not live) the pointer was seen at menu_ptr_ax/ay: it is live once it moves away from there
@@ -1114,13 +1115,20 @@ static bool touch_mouse(const SDL_Event *e) {
 }
 void host_input_event(const SDL_Event *e) {
     bool touch = touch_mouse(e), mouse_on = config_live_mouse_input();
+    // ([Mouse] HybridInput: a controller in one hand, the mouse in the other. The stick that walks the hunter must not put
+    // the menu's pointer away, nor a click swap the controller's prompts for the keyboard's: issue #609)
+    bool hybrid = mouse_on && config_live_hybrid_input();
     if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         pad_pressed(e->gbutton.which);
-        if (pad_id_usable(e->gbutton.which)) g_last_dev = 0, menu_ptr_idle();  // (not another window's controller)
-    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e->gaxis.value > 16000 || e->gaxis.value < -16000) &&
+        if (pad_id_usable(e->gbutton.which)) {  // (not another window's controller)
+            g_last_dev = 0;
+            if (!hybrid) menu_ptr_idle();
+        }
+    } else if (!hybrid && e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e->gaxis.value > 16000 || e->gaxis.value < -16000) &&
                pad_id_usable(e->gaxis.which))
         menu_ptr_idle();
-    else if ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) || (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && !touch && mouse_on))
+    else if ((e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) ||
+             (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN && !touch && mouse_on && !(hybrid && pad)))
         g_last_dev = 1;  // (a tap is no keyboard and mouse: the controller's prompts stay)
     if (e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) {
         if (e->key.scancode < SDL_SCANCODE_COUNT) ui_keys[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
@@ -1253,8 +1261,9 @@ static int32_t clamp_axis(int v) { return v < -32767 ? -32767 : v > 32767 ? 3276
 
 // Capture or release the mouse as wanted, and give its movement to the hunt camera or the right stick.
 void host_input_mouse_status(void) {
-    LOG("[mouse] hunt camera %d, hunt menu %d, captured %d, grab %d, released %d\n", mousecam_active(),
-        input_view_hunt_menu_open(), mouse_captured, mouse_grab, mouse_released);
+    LOG("[mouse] hunt camera %d, hunt menu %d, captured %d, grab %d, released %d, pointer in use %d, cursor shown %d, last device %d\n",
+        mousecam_active(), input_view_hunt_menu_open(), mouse_captured, mouse_grab, mouse_released, menu_ptr && menu_ptr_live,
+        SDL_CursorVisible(), host_input_last_device());
     MenuGeom g;
     float m[4] = {0};
     bool mapped = menuptr_screen_map(m);
@@ -1292,7 +1301,13 @@ static void mouse_update(int *rx, int *ry) {
     if (!mouse_on) mouse_held = 0, mouse_grab = false;
     bool menu = mouse_on && menu_tree && config_live_menu_mouse() && !overlay_menu_open() && !chat_active() && !host_input_mouse_free();
     // (a mouse captured with a controller in use - MouseCapture = Hunt, or a click long ago - is not the one in use)
-    if (menu && !menu_ptr) menu_ptr_idle(), menu_ptr_live = menu_ptr_warp = mouse_captured && host_input_last_device() == 1;
+    // ([Mouse] HybridInput: it is, whatever was pressed last, and the pointer shows in every such menu)
+    if (menu && !menu_ptr) {
+        bool hybrid = config_live_hybrid_input();
+        menu_ptr_idle();
+        menu_ptr_warp = mouse_captured && (hybrid || host_input_last_device() == 1);
+        menu_ptr_live = hybrid || menu_ptr_warp;
+    }
     if (!menu) menu_ptr_idle(), menu_ptr_warp = false;
     menu_ptr = menu;
     bool want = (mouse_grab || auto_cap) && mouse_on && !menu && !overlay_menu_open() && !chat_active() && !host_input_mouse_free();

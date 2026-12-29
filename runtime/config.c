@@ -548,6 +548,12 @@ static const char DEFAULT_INI[] =
     "; Default: On\n"
     "MouseInput = On\n"
     "\n"
+    "; For playing with the mouse and a controller at the same time: the pointer always shows in menus that take the\n"
+    "; mouse, and the controller's sticks and buttons don't hide it. Mouse clicks don't switch the button prompts to\n"
+    "; the keyboard's while a controller is connected\n"
+    "; Default: Off\n"
+    "HybridInput = Off\n"
+    "\n"
     "[Keybinds]\n"
     "; The keys or mouse buttons for each Switch button, for moving (the left stick) and for turning the item bar\n"
     "; (ItemLeft / ItemRight: one item per press, in a hunt, without holding L).\n"
@@ -1086,6 +1092,7 @@ const ConfigSetting g_settings[] = {
     {"Mouse", "MouseCapture", SET_CHOICE, F(mouse_capture), 0, 0, 0, "Click,Hunt", NULL, false, ERR_MISC},
     ON_OFF("Mouse", "MenuMouse", menu_mouse, false),
     ON_OFF("Mouse", "MouseInput", mouse_input, false),
+    ON_OFF("Mouse", "HybridInput", hybrid_input, false),
     KEYS("MoveUp", BIND_MOVE_UP), KEYS("MoveDown", BIND_MOVE_DOWN), KEYS("MoveLeft", BIND_MOVE_LEFT),
     KEYS("MoveRight", BIND_MOVE_RIGHT), KEYS("Walk", BIND_WALK), KEYS("A", BIND_A), KEYS("B", BIND_B), KEYS("X", BIND_X),
     KEYS("Y", BIND_Y), KEYS("L", BIND_L), KEYS("R", BIND_R), KEYS("ZL", BIND_ZL), KEYS("ZR", BIND_ZR),
