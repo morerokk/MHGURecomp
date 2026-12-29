@@ -686,9 +686,16 @@ Two traps in the game's own code. Somebody signed up but not at the gate yet los
 in: the start goes out again and event 11 drops the sign-up. The board builds its rows from the first record of a quest, so
 an early joiner in a lower slot than the host hid the open quest (0x3e1c04).
 
-The same file also runs as a Forge plugin for emulators; that one was played with four players and with Prowlers (host, early
-joiner, latecomer). After joining, a monster can stand in the wrong place until its next action. Untested: four players with
-this build itself, real internet latency. Off in crossplay hubs: the emulators there don't have the messages.
+The same file also runs as a Forge plugin for emulators (github.com/Huss3A/MHGU-LateJoin); that one was played with four
+players and with Prowlers (host, early joiner, latecomer). After joining, a monster can stand in the wrong place until its
+next action. Untested: four players with this build itself, real internet latency.
+
+Crossplay hubs (2026-12-29): F_AUX doesn't reach the emulators, so there the same 16 bytes go out as UDP broadcasts on port
+47319 inside the hub's network, which is what the plugin sends and hears. A slot belongs to the first address that speaks for
+it. An emulator without the plugin says nothing, so a quest with it in stays closed. Checked with two instances and a Ryujinx
+1.4.0 with plugin 1.0.0 in one hub, over this port's own Ryujinx server: the Ryujinx hunter late into our quest, then one of
+ours into that same quest; one of ours into the Ryujinx hunter's quest; Ryujinx without the plugin as early joiner (closed).
+HP, hunters and rows agreed in all games. Untested: suyu-style rooms, several emulators, crossplay over the internet.
 
 ## Quest 713 "Research Team's First Rodeo": black screen after the clear (2026-11-07, not a port bug)
 

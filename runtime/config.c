@@ -644,6 +644,7 @@ static const char DEFAULT_INI[] =
     "; Experimental. A quest of the hub can still be joined after its host has departed: it stays on the Quest Board until\n"
     "; the hunt is over, and the newcomer goes to the gate as usual. Every hunter in that quest needs this On (and a\n"
     "; version of the port that has it): otherwise the quest closes when it departs, as in the original game.\n"
+    "; Emulator players in a crossplay hub need the Late Join Forge plugin for it.\n"
     "; Default: On\n"
     "LateJoin = On\n"
     "\n"

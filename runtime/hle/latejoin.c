@@ -14,7 +14,9 @@
 // quest and its players. Only a quest whose host says open is shown as one to join; otherwise it stays "departed", as in
 // the original game. Open: the hunt is on (not loading, not over) and every hunter in it has said Hello.
 //
-// Not in crossplay lobbies (emulators have no messages of ours).
+// Crossplay (a Ryujinx LDN lobby or a suyu-style room): F_AUX doesn't travel there, so Hello goes as a UDP broadcast on
+// port 47319 of the local play network, which is what the emulators' Late Join Forge plugin (this file ported to Forge)
+// sends and listens to. An emulator without the plugin says nothing: a quest with that hunter in it stays closed.
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -147,7 +149,7 @@ static uint32_t call5(Cpu *c, uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2
 #define VCALL(obj, slot, a1) CALL(LD32(LD32(obj) + (slot)), obj, a1, 0, 0)
 
 // ---- who can do this
-static bool active(void) { return config_live_late_join() && ldn_net_up() && !ldn_crossplay(); }
+static bool active(void) { return config_live_late_join() && ldn_net_up(); }
 static bool can(uint32_t i, Hello *out) {
     if (i > 3 || !active()) return false;
     pthread_mutex_lock(&g_lock);
@@ -179,6 +181,37 @@ void latejoin_aux_received(const void *data, uint32_t len) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// ---- crossplay
+// To every other game: the link's F_AUX, or in crossplay a UDP broadcast (as the plugin sends).
+static void send_all(const void *m, uint32_t len) {
+    if (!ldn_crossplay()) { ldn_send_aux(m, len); return; }
+    VPacket p = {ldn_own_ip(), ldn_broadcast_ip(), LATEJOIN_UDP_PORT, LATEJOIN_UDP_PORT, VPROTO_UDP, 0, 0};
+    ldn_send(&p, m, len);
+}
+// Nothing vouches for the slot such a message names, so (as in net/hitsync.c) a slot belongs to the address that named it
+// first, for as long as it keeps saying so or until the slot is empty, and an address has one slot.
+static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];  // (g_lock)
+void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
+    const uint8_t *m = data;
+    if (!ldn_crossplay() || len != sizeof(Hello) || m[0] != MAGIC || m[1] > 3) return;
+    if (!src_ip || src_ip == ldn_own_ip() || m[1] == own()) return;  // (a broadcast comes back to its sender)
+    uint32_t slot = m[1];
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&g_lock);
+    bool other = false;  // (this address holds another slot)
+    for (uint32_t i = 0; i < 4; i++) other |= i != slot && g_udp_slot[i].ip == src_ip && now - g_udp_slot[i].seen < STALE_NS;
+    bool ok = !other && (g_udp_slot[slot].ip == src_ip || !g_udp_slot[slot].ip || now - g_udp_slot[slot].seen >= STALE_NS);
+    if (ok) g_udp_slot[slot].ip = src_ip, g_udp_slot[slot].seen = now;
+    pthread_mutex_unlock(&g_lock);
+    if (ok) latejoin_aux_received(data, len);
+}
+static void forget(uint32_t i) {  // that slot's player is gone
+    pthread_mutex_lock(&g_lock);
+    g_heard[i] = 0, g_udp_slot[i].ip = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---- who can do it
 static void say_hello(uint64_t now) {
     static uint64_t last;
     static Hello was;
@@ -190,7 +223,7 @@ static void say_hello(uint64_t now) {
     if (now - last < HELLO_NS && !memcmp(&m, &was, sizeof m)) return;
     if (m.open != was.open) LOG("[latejoin] our quest is %s for late joiners\n", m.open ? "open" : "closed");
     last = now, was = m;
-    ldn_send_aux(&m, sizeof m);
+    send_all(&m, sizeof m);
 }
 
 // ---- the records
@@ -606,9 +639,7 @@ void latejoin_tick(Cpu *c) {
     bool on = active();
     if (!on) {
         if (was) {
-            pthread_mutex_lock(&g_lock);
-            memset(g_heard, 0, sizeof g_heard);
-            pthread_mutex_unlock(&g_lock);
+            for (uint32_t i = 0; i < 4; i++) forget(i);
             g_we_late = g_was_quest = g_restart = false, g_late = g_rebuild = g_opened = g_touched = g_signed = g_own_quest = g_recolour = 0, g_start_at = 0;
             memset(g_spawn_at, 0, sizeof g_spawn_at), memset(g_again, 0, sizeof g_again);
         }
@@ -617,11 +648,7 @@ void latejoin_tick(Cpu *c) {
     }
     was = true;
     for (uint32_t i = 0; i < 4; i++)  // (an empty slot: the next player in it says so itself)
-        if (i != own() && !member(i)) {
-            pthread_mutex_lock(&g_lock);
-            g_heard[i] = 0;
-            pthread_mutex_unlock(&g_lock);
-        }
+        if (i != own() && !member(i)) forget(i);
     static uint32_t knew;  // (logged only while that player is in the hub or the quest)
     for (uint32_t i = 0; i < 4; i++) {
         bool ok = can(i, NULL);
