@@ -43,6 +43,7 @@
 #define FN_START_MSG  0x005ad71cu  // (sQuest, message, from): a start message arrives
 #define FN_EM_ACTION  0x003f4554u  // (receiver, message, received, from): a monster's action arrives
 #define FN_CLOCK      0x005a57e0u  // (sQuest, slot, received 0: asked / 1: an answer, clock): the quest clock's correction
+#define FN_DELIVERED  0x005b4600u  // (the delivery box, slot, item, count): so many of it from that player so far
 #define FN_LIST       0x003e1c04u  // (net): the records -> the Quest Board's four entries
 #define FN_BOARD      0x0081171cu  // (widget, chosen row, 4 entries): the Quest Board's list is drawn
 #define FN_GAME_TEXT  0x0075bc7cu  // (texts, file, id) -> char *
@@ -83,6 +84,7 @@
 #define SQ_FLAGS      0xb8u        // u32: 8 = the monsters come one after another (a hunt-a-thon)
 #define SQ_SPAWN_STEP 0x48u        // u8: the spawn manager (0x5a08e8): 1 waits for a monster that is due, 2-6 one is coming
 #define SQ_UNITS      0x12d4u      // the five large monsters, 16 bytes each: u32 its network id: 10 x its wave + its place in it (-1: none)
+#define SQ_BOX        0x1778u      // the delivery box: +4 seven {u16 item, s16 count} per slot. What is left to deliver is counted from it.
 #define SQ_SPAWNS     0x1514u      //   12 bytes each: u8 when it comes, u8 0 not yet / 1 due / 2 it came, u8 flags (4: an intruder)
 #define SQ_WAVE       0x1560u      // u8 the wave, u8 how many of it came, u8 who of the five is to come (a bit each)
 #define SQ_ARRIVAL    0x155eu      // u8: how far the next monster's arrival is, agreed on by all games: 5 waits for its place from the leader
@@ -121,6 +123,11 @@ typedef struct {
     uint32_t flags[3];  // the objectives'
     uint16_t left[3], pad2;
 } QuestInfo;
+// ... and what is in the quest's delivery box, when there is something. Each player's deliveries go out as that player's own
+// count so far, which the others put in the box: a newcomer needs the box also for its own slot (whoever left it, or left
+// and came back: its next delivery would count as the first, in every game).
+typedef struct { uint8_t magic, slot, version, pad; uint32_t quest; struct { uint16_t item; int16_t n; } in[4][7]; } BoxInfo;
+_Static_assert(sizeof(BoxInfo) == 120, "sent as it is");
 // From a newcomer whose game waits for a monster that came to the others long ago: tell again (let_in).
 typedef struct { uint8_t magic, slot, version, monster; } Ask;
 #define ASK_NS    3000000000ull
@@ -132,6 +139,8 @@ static Hello g_hello[4];           // the others' last (g_lock)
 static uint64_t g_heard[4];        // when; 0: never
 static QuestInfo g_info[4];        // the others' last (g_lock)
 static uint64_t g_info_at[4];      //   when; 0: never
+static BoxInfo g_box;              // the last one heard (g_lock)
+static bool g_box_new;
 static bool g_asked[4];            // that slot asked for the monsters again (g_lock)
 
 static bool g_was_quest;
@@ -233,6 +242,15 @@ void latejoin_aux_received(const void *data, uint32_t len) {
         pthread_mutex_unlock(&g_lock);
         return;
     }
+    if (len == sizeof(BoxInfo)) {
+        BoxInfo b;
+        memcpy(&b, data, sizeof b);
+        if (b.magic != MAGIC || b.slot > 3 || b.version != VERSION) return;
+        pthread_mutex_lock(&g_lock);
+        g_box = b, g_box_new = true;
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
     if (len == sizeof q) {
         memcpy(&q, data, sizeof q);
         if (q.magic != MAGIC || q.slot > 3) return;
@@ -262,7 +280,7 @@ static void send_all(const void *m, uint32_t len) {
 static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];  // (g_lock)
 void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
     const uint8_t *m = data;
-    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo) && len != sizeof(Ask)) || m[0] != MAGIC || m[1] > 3) return;
+    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo) && len != sizeof(BoxInfo) && len != sizeof(Ask)) || m[0] != MAGIC || m[1] > 3) return;
     if (!src_ip || src_ip == ldn_own_ip() || m[1] == own()) return;  // (a broadcast comes back to its sender)
     uint32_t slot = m[1];
     uint64_t now = plat_now_ns();
@@ -304,13 +322,45 @@ static void say_quest(uint64_t now) {  // the host of the quest we are in
     for (uint32_t i = 0; i < 5; i++) m.faints[i] = LD8(q + SQ_FAINTS + i), m.spawns[i] = LD8(q + SQ_SPAWNS + 12 * i + 1), m.units[i] = LD8(q + SQ_UNITS + 16 * i);
     for (uint32_t i = 0; i < 3; i++) m.flags[i] = LD32(q + SQ_OBJECTIVES + 12 * i), m.left[i] = LD16(q + SQ_OBJECTIVES + 12 * i + 6);
     send_all(&m, sizeof m);
+    BoxInfo b = {MAGIC, (uint8_t)me, VERSION, 0, g_own_quest, {{{0}}}};
+    bool any = false;
+    for (uint32_t i = 0; i < 4; i++)
+        for (uint32_t k = 0; k < 7; k++) {
+            uint32_t at = q + SQ_BOX + 4 + 28 * i + 4 * k;
+            b.in[i][k].item = LD16(at), b.in[i][k].n = (int16_t)LD16(at + 2);
+            any |= b.in[i][k].item && b.in[i][k].n > 0;
+        }
+    if (any) send_all(&b, sizeof b);
+}
+// We came late: the deliveries before that (a count only grows: the higher one is the newer).
+static void hear_box(Cpu *c, uint32_t q) {
+    pthread_mutex_lock(&g_lock);
+    BoxInfo b = g_box;
+    bool fresh = g_box_new;
+    g_box_new = false;
+    pthread_mutex_unlock(&g_lock);
+    if (!fresh || b.slot != g_came_to || b.quest != g_came_quest) return;
+    for (uint32_t i = 0; i < 4; i++)
+        for (uint32_t k = 0; k < 7; k++) {
+            uint32_t item = b.in[i][k].item;
+            int n = b.in[i][k].n, have = 0;
+            if (!item || n <= 0) continue;
+            for (uint32_t j = 0; j < 7; j++) {
+                uint32_t at = q + SQ_BOX + 4 + 28 * i + 4 * j;
+                if (LD16(at) == item) have = (int16_t)LD16(at + 2);
+            }
+            if (n <= have) continue;
+            CALL(FN_DELIVERED, q + SQ_BOX, i, item, (uint32_t)n);
+            LOG("[latejoin] slot %u had delivered %d of item %x (%d here)\n", i, n, item, have);
+        }
 }
 // We came late: what happened before that. The game counts a faint or a kill when it hears of it, and loses the ones it hears
 // of while loading.
-static void hear_quest(uint64_t now) {
+static void hear_quest(Cpu *c, uint64_t now) {
     uint32_t q = global(G_SQUEST);
     QuestInfo m;
     if (g_came_to < 0 || !in_quest() || LD8(q + SQ_STATE) != 2 || !info_of(g_came_to, &m) || m.quest != g_came_quest) return;
+    hear_box(c, q);
     static uint64_t waits, asked;  // (the next monster's arrival is agreed on by all games: the others did that before we came)
     uint32_t which = LD8(q + SQ_ARRIVES);
     if (LD8(q + SQ_ARRIVAL) != 5 || which > 4 || LD8(q + SQ_PLACED + which)) waits = 0;
@@ -838,7 +888,7 @@ void latejoin_tick(Cpu *c) {
     clock_answer(c);
     say_hello(now);
     say_quest(now);
-    hear_quest(now);
+    hear_quest(c, now);
 }
 
 void latejoin_init(void) {

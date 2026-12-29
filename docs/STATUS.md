@@ -713,6 +713,11 @@ Fixed after the merge (2026-12-29), all found with 2-3 instances:
   gets the host's wave (3 s after its own quest began) and asks for the place again (Ask, 4 bytes) when it waits for it.
 - Objective progress ("slay 20" with 8 slain showed 20 left): sQuest +0xec, three of 12 bytes. Only for show: a game takes
   another's count only when it is lower (0x5a823c), and the quest's end comes from the host for everybody.
+- Deliveries ("Find the Ferns", Village 101): what is left is counted from the delivery box (sQuest +0x1778, +4 seven {item,
+  count} per slot; 0x5b40a4), and a player's delivery goes out as that player's own count so far (0x5b4600 puts it in the box).
+  A newcomer's box was empty, and in a slot somebody had left, or its own from before, its first delivery took that slot's
+  count back to 1 in every game: 6 of 8 became 4, and eight ferns no longer finished the quest. The host now sends the box
+  too (BoxInfo, 120 bytes, once there is something in it).
 - With SyncSmallMonsters the small monsters pushed the large ones' last actions out of the 8 that a newcomer is told.
 The faints, hunters, waves and objectives come from the quest's host, once a second: a second 0xED message (QuestInfo; games
 and plugins that only know the 16-byte Hello drop both new ones by their size). An emulator newcomer needs a plugin made from this file to get them.
