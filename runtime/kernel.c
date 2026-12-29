@@ -114,8 +114,9 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 }
 
 // ------------------------------------------------------------------ memory map
+#define MAX_REGIONS 2048  // each loaded Forge plugin maps 3 regions (text, rodata, data+bss)
 typedef struct { uint32_t addr, size, type, perm; } Region;
-static Region regions[1024];
+static Region regions[MAX_REGIONS];
 static int nregions;
 static uint32_t heap_size;
 static uint32_t tls_next = TLS_BASE;
@@ -131,7 +132,7 @@ static bool span_ok(uint32_t addr, uint32_t size, const char *what) {
 }
 
 static void region_add(uint32_t addr, uint32_t size, uint32_t type, uint32_t perm) {
-    if (nregions == 1024) FATAL("too many regions\n");
+    if (nregions == MAX_REGIONS) FATAL("too many regions\n");
     plat_commit(GUEST_BASE + addr, size);  // back it before the OS writes there (file reads into the heap)
     int i = nregions++;
     while (i > 0 && regions[i - 1].addr > addr) { regions[i] = regions[i - 1]; i--; }
@@ -612,7 +613,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint32_t pc) {
         pthread_mutex_lock(&g_klock);  // (the region table is read by kernel_mapped on other threads)
         if (size > heap_size) plat_commit(GUEST_BASE + HEAP_BASE + heap_size, 0);  // (backed lazily)
         region_remove(HEAP_BASE);
-        if (size && nregions == 1024) { pthread_mutex_unlock(&g_klock); r[0] = R_OUT_OF_RESOURCE; break; }
+        if (size && nregions == MAX_REGIONS) { pthread_mutex_unlock(&g_klock); r[0] = R_OUT_OF_RESOURCE; break; }
         heap_size = size;
         if (size) {
             int i = nregions++;
