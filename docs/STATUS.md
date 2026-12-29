@@ -731,8 +731,11 @@ Fixed after the merge (2026-12-29), all found with 2-3 instances:
 The quest's host leaving (abandon, or its game closed) needs nothing: the quest goes on for the others as in the original game,
 another game runs the monsters after a few seconds, and it can be finished, by a late joiner alone too. Nobody can join late
 any more then.
-The faints, hunters, waves and objectives come from the quest's host, once a second: a second 0xED message (QuestInfo; games
-and plugins that only know the 16-byte Hello drop both new ones by their size). An emulator newcomer needs a plugin made from this file to get them.
+The faints, hunters, waves, objectives and boxes come from the quest's host (QuestInfo 48 bytes, BoxInfo 128; games and
+plugins that only know the 16-byte Hello drop them by their size), and only when somebody needs them: once a second while a
+newcomer stands by at the gate or loads and for 10 s after, when they change while somebody who came late is in the quest,
+and when one of those finds its quest isn't as last said and asks (Ask 0xff). Nobody joins late: nothing but the Hello, once
+a second as the lag compensation's. An emulator newcomer needs a plugin made from this file to get them.
 Rig: C:\MHGURecompile\scratch-pr622-rig (lj.py; s7.py times a join on the clock, v1.py all three).
 
 ## Quest 713 "Research Team's First Rodeo": black screen after the clear (2026-11-07, not a port bug)
