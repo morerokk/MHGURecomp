@@ -4232,12 +4232,39 @@ static void ak_refused(const uint8_t *buf, int n) {
     LOG("[ldn] the host autokicked us a moment ago: we can join its hub again in %u s\n", rd32(buf + 8));
 }
 
+// That player runs mods, and every mod and cheat code it says it runs (mods_aux_received) is on in this game too: then what
+// it does is nothing "this game doesn't have", even if this game's own hunter hasn't done it yet. By the mods' folder names;
+// no list (an older build), a cut one, or no mods in it: false.
+static bool only_our_mods(uint32_t ip) {
+    enum { MAX_ITEMS = 1024 };
+    uint8_t *raw = malloc(MODLIST_MAX);
+    ModListItem *them = malloc(sizeof *them * MAX_ITEMS), *us = malloc(sizeof *us * MAX_ITEMS);
+    bool all = false;
+    if (raw && them && us) {
+        ModListCounts ct = {0}, cu = {0};
+        uint32_t len = ldn_mod_list_of(ip, raw, MODLIST_MAX);
+        int nt = len ? modlist_parse(raw, len, them, MAX_ITEMS, &ct) : -1;
+        len = modlist_build(raw, MODLIST_MAX);
+        int nu = len ? modlist_parse(raw, len, us, MAX_ITEMS, &cu) : -1;
+        all = nt > 0 && nu > 0 && ct.mods > 0 && nt == ct.mods_running + ct.cheats_running;
+        for (int i = 0; all && i < nt; i++) {
+            bool have = false;
+            for (int k = 0; k < nu && !have; k++) have = us[k].cheat == them[i].cheat && !strcmp(us[k].name, them[i].name);
+            all = have;
+        }
+    }
+    free(raw), free(them), free(us);
+    return all;
+}
+
 bool ldn_autokick(int slot, int why, const char *name) {
     if (slot < 0 || slot > 3 || L.state != ST_AP_CREATED) return false;
     uint64_t now = plat_now_ns();
     if (now < ak_next[slot]) return false;
     ak_next[slot] = now + AK_RETRY_NS;
-    const char *what = why == LDN_KICK_CLASS ? "a weapon type" : why == LDN_KICK_STYLE ? "a hunting style" : "weapon actions";
+    const char *what = why == LDN_KICK_CLASS ? "a weapon type" : why == LDN_KICK_STYLE ? "a hunting style"
+                     : why == LDN_KICK_SWAP ? "moves of another hunting style, which" : why == LDN_KICK_DRINK ? "walking while drinking, which"
+                     : "weapon actions";
     int node = -1, claims = 0, unknown = 0, unknown_node = -1;
     uint32_t ip = 0;
     uint8_t account[8] = {0}, mac[6] = {0};
@@ -4263,6 +4290,10 @@ bool ldn_autokick(int slot, int why, const char *name) {
         if (claims || unknown)  // (else nobody is left: a hunter's copy the game hasn't taken out yet)
             LOG("[ldn] autokick: slot %d plays %s this game doesn't have, but which player that is can't be told (%d claim "
                 "the slot, %d say none): not kicked\n", slot, what, claims, unknown);
+        return false;
+    }
+    if ((why == LDN_KICK_SWAP || why == LDN_KICK_DRINK) && ours && only_our_mods(ip)) {
+        LOG("[ldn] autokick: slot %d plays %s the original game doesn't have, but it runs only mods this game has too: not kicked\n", slot, what);
         return false;
     }
     bool again = false;
@@ -4293,6 +4324,8 @@ bool ldn_autokick(int slot, int why, const char *name) {
     int lang = config_language();
     const char *line = why == LDN_KICK_CLASS ? UI_TEXT("Their weapon type isn't in your game.")
                      : why == LDN_KICK_STYLE ? UI_TEXT("Their hunting style isn't in your game.")
+                     : why == LDN_KICK_SWAP ? UI_TEXT("They used moves of another hunting style.")
+                     : why == LDN_KICK_DRINK ? UI_TEXT("They walked around while drinking.")
                                              : UI_TEXT("They used moves your game doesn't have.");
     char text[300];
     if (name && *name) snprintf(text, sizeof text, "%.32s: %s", name, settings_text(lang, line));
