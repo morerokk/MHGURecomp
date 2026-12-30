@@ -174,6 +174,7 @@ static void apply(Apply *a, uint32_t off, const uint8_t *bytes, uint32_t len) {
             pending_cap = pending_cap ? 2 * pending_cap : 256;
             pending = realloc(pending, pending_cap * sizeof *pending);
         }
+        if (!a->code) a->file = strdup(a->file);  // Keep the name until the last code patch is logged.
         Pending *p = &pending[npending++];
         p->m = m, p->off = off, p->len = len, p->bytes = malloc(len), p->mod = a->mod, p->file = a->file;
         memcpy(p->bytes, bytes, len);
@@ -330,13 +331,17 @@ static void report_bad_jumps(const char *mod, const char *file, int first, int c
 // on (dispatch_interpret, as a cheat's changes do), which reads them there.
 void mods_patch_code(void) {
     int words = 0, fns = 0, moved = 0, failed = 0, bad = 0, bad_first = nbad_jumps;
+    if (npending) {
+        undo = realloc(undo, ((size_t)nundo + npending) * sizeof *undo);
+        if (!undo) FATAL("mods: no memory for patch records\n");
+    }
     for (int i = 0; i < npending; i++) {
         Pending *p = &pending[i];
         const Module *m = p->m;
         uint32_t a = m->base + p->off;
-        undo = realloc(undo, (size_t)(nundo + 1) * sizeof *undo);
         Undo *u = &undo[nundo++];
-        *u = (Undo){a, p->len, malloc(p->len), malloc(p->len), malloc(p->len)};
+        *u = (Undo){a, p->len, malloc(p->len), p->bytes, malloc(p->len)};
+        if (!u->before || !u->source) FATAL("mods: no memory for patch bytes\n");
         memcpy(u->source, p->bytes, p->len);
         for (uint32_t k = (4 - (a & 3)) & 3; k + 4 <= p->len; k += 4) {
             uint32_t w, mem;
@@ -356,7 +361,6 @@ void mods_patch_code(void) {
             }
         }
         memcpy(u->before, G2H(a), p->len);
-        memcpy(u->after, p->bytes, p->len);
         memcpy(G2H(a), p->bytes, p->len);
         uint32_t last = 0;
         for (uint32_t w = a & ~3u; w < a + p->len; w += 4, words++) {
@@ -368,7 +372,6 @@ void mods_patch_code(void) {
             if (r < 0) LOG("[mods] %s: %s: the function at %s+%x can't run in the interpreter: the patch at %s+%x has no effect\n",
                            p->mod, p->file, m->name, entry - m->base, m->name, a - m->base);
         }
-        free(p->bytes);
         bool last_of_file = i + 1 == npending || pending[i + 1].file != p->file;
         if (!last_of_file) continue;
         LOG("[mods] %s: %s: %d word(s) of code patched, %d function(s) run in the interpreter now", p->mod, p->file,
@@ -511,13 +514,10 @@ void mods_patch_module(Module *m, const uint8_t build_id[32]) {
             if (!dot) continue;
             char path[1300];
             snprintf(path, sizeof path, "%s/%s", ex, e->d_name);
-            Apply a = {m, g_names[i], strdup(e->d_name), 0, 0, 0};  // (the name stays: mods_patch_code logs it)
+            Apply a = {m, g_names[i], e->d_name, 0, 0, 0};
             if (!strcasecmp(dot, ".pchtxt")) pchtxt(&a, path, build_id);
             else if (!strcasecmp(dot, ".ips") && id_matches(e->d_name, build_id)) ips(&a, path);
-            if (!a.data && !a.code && !a.bad) {  // (for another module or version)
-                free((char *)a.file);
-                continue;
-            }
+            if (!a.data && !a.code && !a.bad) continue;  // (for another module or version)
             LOG("[mods] %s: %s for %s: %d data patch(es) applied", a.mod, a.file, m->name, a.data);
             if (a.code) LOG(", %d code patch(es) (applied once the game's code is set up)", a.code);
             if (collecting && a.bad) collect_bad = true;
