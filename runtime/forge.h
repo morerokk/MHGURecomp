@@ -26,7 +26,7 @@ int forge_plugin_titles(const char **out, int max);  // the started plugins' nam
 // Reload on the game thread before the next Forge update, outside ImGui.
 // Files and code patches refresh too. Changed Forge NROs are replaced for local development.
 // Unchanged plugins stay loaded. Unowned resources and external callbacks require a restart.
-enum { FORGE_RELOAD_IDLE, FORGE_RELOAD_PENDING, FORGE_RELOAD_COMPLETE };
+enum { FORGE_RELOAD_IDLE, FORGE_RELOAD_PENDING, FORGE_RELOAD_COMPLETE, FORGE_RELOAD_QUEST };
 const char *forge_reload_blocked(void);  // reason, or NULL; checked again before execution
 bool forge_request_reload(void);  // false if a request is already pending
 int forge_reload_status(int *ok, int *failed, int *restart_only);  // optional output counts

@@ -57,7 +57,7 @@ typedef struct {
     char path[1400];
     uint32_t home, capacity;
     uint64_t source_hash;
-    bool imgui_pending;
+    bool imgui_pending, first_update;
     uint32_t on_imgui[3];  // forge_onImGuiInit, forge_onImGuiRender, forge_onImGuiFreeRender (FORGE_IMGUI_*)
     uint32_t on_nvn_init, on_nvn_ready, on_nvn_render;  // (Forge 2.0.0) forge_onNvnInit, forge_onNvnReady, forge_onNvnRender
     bool nvn_started;  // forge_onNvnInit / forge_onNvnReady called (forge_nvn_present)
@@ -1841,12 +1841,14 @@ static struct {
 } reload;
 
 bool fs_writing(void);
+// sQuest::active, also used by late join. Unknown state gets the restricted path.
+static bool reload_in_quest(void) {
+    uint32_t quest = LD32(0x1a8ad90u);
+    return quest && (!kernel_mapped(quest, 0xd4) || LD32(quest + 0xd0));
+}
+
 const char *forge_reload_blocked(void) {
     if (!ldn_offline()) return "Reload works only offline: leave the Online Hub and turn off Hunter Search.";
-    // sQuest::active, also used by late join. Check both at request time and on the game thread.
-    uint32_t quest = LD32(0x1a8ad90u);
-    if (quest && (!kernel_mapped(quest, 0xd4) || LD32(quest + 0xd0)))
-        return "Return to town before reloading mods.";
     if (fs_writing()) return "The game is saving. Try again in a moment.";
     return NULL;
 }
@@ -1912,6 +1914,7 @@ static void plugin_bind(Plugin *p, Module *m) {
     p->on_load = plugin_symbol(m, "forge_onLoad");
     p->on_init = plugin_symbol(m, "forge_onInit");
     p->on_update = plugin_symbol(m, "forge_onUpdate");
+    p->first_update = p->on_update != 0;
     p->on_unload = plugin_symbol(m, "forge_onUnload");
     p->on_imgui[0] = plugin_symbol(m, "forge_onImGuiInit");
     p->on_imgui[1] = plugin_symbol(m, "forge_onImGuiRender");
@@ -1982,8 +1985,47 @@ static bool reload_heap_ready(const Module *m) {
     return !remaining;
 }
 
+// A plugin can replace a static game table with its own allocation at first update.
+// Remember only direct swaps from a game pointer to a block owned by that plugin.
+typedef struct TableSwap {
+    uint32_t slot, original, installed;
+    struct TableSwap *next;
+} TableSwap;
+static TableSwap *tables[MAX_MODULES];
+
+static void first_update(Cpu *c, Plugin *p) {
+    const Module *main = &g_modules[0];
+    uint32_t base = main->base + main->data_off, size = main->data_size - main->bss_size;
+    uint32_t *before = malloc(size);
+    if (before) memcpy(before, G2H(base), size);
+    p->first_update = false;
+    guest_call(c, p->on_update);
+    if (!before) { journal_missed(p->m); return; }
+    int mod = p->m - g_modules;
+    pthread_mutex_lock(&alloc_lock);
+    for (uint32_t i = 0; i < size / 4 && ablk_n; i++) {
+        uint32_t slot = base + 4 * i, ptr = LD32(slot);
+        if (ptr == before[i] || !ptr || !module_contains(main, before[i])) continue;
+        uint32_t j = ablk_slot(ptr);
+        while (ablk[j].ptr && ablk[j].ptr != ptr) j = (j + 1) & (ablk_cap - 1);
+        if (!ablk[j].ptr || ablk[j].mod != mod) continue;
+        TableSwap *t = malloc(sizeof *t);
+        if (!t) { journal_missed(p->m); break; }
+        *t = (TableSwap){slot, before[i], ptr, tables[mod]};
+        tables[mod] = t;
+    }
+    pthread_mutex_unlock(&alloc_lock);
+    free(before);
+}
+
 static void release_heap(Cpu *c, const Module *m) {
     int mod = m - g_modules;
+    while (tables[mod]) {
+        TableSwap *t = tables[mod];
+        if (LD32(t->slot) == t->installed) ST32(t->slot, t->original);
+        tables[mod] = t->next;
+        free(t);
+    }
     // A slot can hold a destructor pointing into the outgoing module.
     pthread_mutex_lock(&alloc_lock);
     for (unsigned i = 0; i < 128; i++) {
@@ -2221,6 +2263,14 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     unsigned owned[RELOAD_HOOKS];
     int count = reload_group(p, members, registry, owners);
     if (count < 0) return -1;
+    bool quest = reload_in_quest();
+    if (quest) {
+        for (int i = 0; i < count; i++) {
+            if (members[i]->on_unload) continue;
+            LOG("[forge] %s: retry in town, %s has no unload callback\n", p->name, members[i]->name);
+            return -2;
+        }
+    }
     int hooks = check_hooks(p, owners, owned);
     if (hooks < 0) return -1;
     Plugin *plans = calloc(count, sizeof *plans);
@@ -2230,6 +2280,10 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     for (int i = 0; i < count; i++) {
         const char *name = registry[members[i] - plugins];
         result = prepare_plugin(members[i], &plans[i], name != NULL, first);
+        if (!result && quest && !plans[i].on_unload) {
+            LOG("[forge] %s: retry in town, replacement has no unload callback\n", members[i]->name);
+            result = -2;
+        }
         if (!result && name) {
             Module *m = plans[i].m;
             if (loader_module_symbol(members[i]->m, name) ? !loader_module_symbol(m, name) : !references_name(m, name))
@@ -2294,9 +2348,10 @@ static void reload_plugins(Cpu *c) {
         return;
     }
     int ok = 0, failed = 0, restart_only = 0;
-    cheats_rescan();
+    bool quest = reload_in_quest();
+    if (!quest) cheats_rescan();
     if (mods_reload_files()) ok++; else failed++;
-    int patches = mods_reload_patches();
+    int patches = quest ? 0 : mods_reload_patches();
     if (patches < 0) restart_only++; else if (patches) ok++;
     Cpu saved = *c;
     bool done[MAX_PLUGINS] = {0};
@@ -2313,10 +2368,10 @@ static void reload_plugins(Cpu *c) {
         }
     }
     pthread_mutex_lock(&reload_lock);
-    reload.status = FORGE_RELOAD_COMPLETE;
+    reload.status = quest ? FORGE_RELOAD_QUEST : FORGE_RELOAD_COMPLETE;
     reload.ok = ok, reload.failed = failed, reload.restart_only = restart_only;
     pthread_mutex_unlock(&reload_lock);
-    LOG("[forge] reload: %d reloaded, %d failed, %d require restart\n", ok, failed, restart_only);
+    LOG("[forge] reload: %d reloaded, %d failed, %d %s\n", ok, failed, restart_only, quest ? "skipped" : "require restart");
 }
 
 static void frame_update(Cpu *c) {
@@ -2330,7 +2385,8 @@ static void frame_update(Cpu *c) {
         if (!plugins[i].active || !plugins[i].on_update) continue;
         c->v.f[0] = dt;  // (plugins are softfp, as Forge: the float in r0; s0 too, for any built hard-float)
         memcpy(&c->r[0], &dt, 4);
-        guest_call(c, plugins[i].on_update);
+        if (plugins[i].first_update) first_update(c, &plugins[i]);
+        else guest_call(c, plugins[i].on_update);
     }
     input_frame();  // (Forge reads the input when it draws, after the updates: the plugins' view is the last frame's)
     overlay_frame(c);

@@ -2627,9 +2627,12 @@ void mods_rows(std::vector<Row> &r) {
             const char *why = reload_api.blocked();
             s.error = tr(why ? why : "Could not start the reload. Try again.");
         }, !blocked && reload != FORGE_RELOAD_PENDING);
-        r.back().help = blocked ? tr(blocked) : tr("For mod makers: reads the running mods' files, code patches and Forge plugins again without a restart. A changed file shows once its screen or area loads again. Some patches and plugins still need a restart (log.txt says which and why). If the game is paused, resume it.");
+        r.back().help = blocked ? tr(blocked) : tr("For mod makers: reads the running mods' files, code patches and Forge plugins again without a restart. A changed file shows once its screen or area loads again. During quests, only files and plugins with unload callbacks reload. Retry in town for patches and other plugins. If the game is paused, resume it.");
         if (reload == FORGE_RELOAD_PENDING)
             action(r, "mods.reload.status", tr("Reloading mods..."), []() {}, false);
+        else if (reload == FORGE_RELOAD_QUEST)
+            action(r, "mods.reload.status", fmt("%d reloaded, %d failed, %d skipped. Retry in town.", reloaded, failed, restart_only),
+                   []() {}, false);
         else if (reload == FORGE_RELOAD_COMPLETE)
             action(r, "mods.reload.status", fmt("%d reloaded, %d failed, %d need a restart", reloaded, failed, restart_only),
                    []() {}, false);
