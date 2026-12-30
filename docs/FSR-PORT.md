@@ -373,4 +373,7 @@ SGSR 2 is not affected: its images come from VMA.
 **How it was found.** Shown one by one, the colour input, dilated depth and dilated motion were clean and current luminance was noise, although one
 shader writes the last three: the clean images are allocated by our wrapper or by VMA, the noisy ones by the backend.
 
-`make test-fsr` checks the memory type choice against RADV's list, without a GPU.
+A separate hazard, which did not cause the static: PrepareReactivity writes only the thin features of NewLocks while Accumulate reads every pixel,
+so the first frame read undefined contents. The texture is now cleared once before its first use.
+
+`make test-fsr` checks the memory type choice against RADV's list and the upscaler's job schedule, without a GPU.
