@@ -3303,3 +3303,12 @@ RX 9070 XT (Windows, 1280x720): quest 101 at ~34 real + 34 generated frames a se
 apart. The validation layer (with synchronization validation) reports the same messages with it off and on: a shader
 output without an attachment, one 1D image viewed as 2D, and PRESENT_AFTER_WRITE on the swapchain (all there before,
 not fixed here). Untested: other vendors and systems, window resizes, a large monster in a fight, multiplayer.
+
+## Recent players: recent-players.txt (2026-12-30)
+A hunter's friend code only showed while they were in the hub (and in the menu only as a name), so the code of someone
+who left, or whose game crashed yours, was gone. ldn.c recent_note_locked now appends a line (local time, code, name)
+to recent-players.txt in the save folder when a hunter's hello (F_AUX 0xE9) comes, at once and with the file closed
+again, so a crash right after doesn't lose it. One line a stay, another when the code or name in the hello changes, at
+most 4, so a game that says a new one each time can't push the others out. At 64 KB (some 1000 lines) the older half
+goes. Never in log.txt, which players post. Not in it: games with FriendRequests Off (they send no hello), crossplay
+players, games older than link version 4. The code is what the other game says: a modified one can say another's.

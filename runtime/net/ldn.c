@@ -2219,7 +2219,8 @@ void ldn_join_from_secret(const char *secret) {
 // requests. Adding a player is the request; accepting is adding them back. A rejected request stays out until the game
 // restarts (F.rejected), unless we add that player ourselves. In a hub, the games of version 4 tell each other their
 // friend codes and hunter names (F_AUX 0xE9 hellos), so a hunter there is added with a click. ini FriendRequests Off:
-// no requests shown, no hellos sent (adding by code still works).
+// no requests shown, no hellos sent (adding by code still works). recent-players.txt, there too, notes the hunters whose
+// hello came (time, code, name): the code of someone who left, or whose game crashed ours, is found there.
 #define FRIENDS_POLL_NS 30000000000ull
 #define FRIENDS_GAP_NS 5000000000ull  // (the least between two requests: a hosted or joined hub may change fast)
 #define HELLO_EVERY_NS 60000000000ull  // a hub's hellos also again this often (and whenever its players change)
@@ -2263,7 +2264,7 @@ static struct {
     char removed_names[FRIENDS_REMOVED_MAX][33];
     // the hub's hunters that said hello: by their address in the network
     int nhunters;
-    struct { uint32_t ip; uint8_t id[FRIEND_LEN]; char name[33]; } hunters[HUNTERS_MAX];
+    struct { uint32_t ip; uint8_t id[FRIEND_LEN]; char name[33]; int noted; } hunters[HUNTERS_MAX];
     // the friend we invite to our hub (ldn_friend_invite), until inv_until; the FriendStatus the last request told
     uint8_t inv_id[FRIEND_LEN];
     uint64_t inv_until;
@@ -2373,6 +2374,46 @@ static void friends_save_locked(void) {
         fprintf(f, "removed %s %s\n", t, F.removed_names[i]);
     }
     if (fclose(f) || (remove(path), rename(tmp, path))) LOG("[ldn] can't write %s\n", path);
+}
+
+// recent-players.txt: a line for each hunter met in a hub, added the moment their hello comes (a crash right after can't
+// lose it), the newest last. At RECENT_MAX bytes (some 1000 lines) its older half goes. Not in log.txt: players post
+// that one. friends_mu held.
+#define RECENT_MAX 65536
+static void recent_note_locked(const uint8_t *id, const char *name) {
+    static const char head[] = "# MHGURecomp recent players: when a hunter was met in a hub, their friend code, their name (newest last)\n";
+    static char old[RECENT_MAX];
+    char path[512], tmp[520], t[17], code[24], when[32] = "?";
+    friends_file(path, sizeof path, "recent-players.txt");
+    size_t n = 0;
+    bool full = false;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        n = fread(old, 1, sizeof old, f);
+        full = n == sizeof old;
+        if (full && !fseek(f, -(long)(RECENT_MAX / 2), SEEK_END)) n = fread(old, 1, RECENT_MAX / 2, f);
+        fclose(f);
+    }
+    if (full) {  // (the newer half, from its first whole line on)
+        const char *nl = memchr(old, '\n', n);
+        size_t from = nl ? (size_t)(nl + 1 - old) : n;
+        snprintf(tmp, sizeof tmp, "%s.new", path);
+        if ((f = fopen(tmp, "wb"))) {
+            fputs(head, f);
+            fwrite(old + from, 1, n - from, f);
+            if (fclose(f) || (remove(path), rename(tmp, path))) LOG("[ldn] can't write %s\n", path);
+        }
+    }
+    if (!(f = fopen(path, "ab"))) { LOG("[ldn] can't write %s\n", path); return; }
+    if (!n) fputs(head, f);
+    else if (old[n - 1] != '\n') fputc('\n', f);  // (edited by hand)
+    time_t now = time(NULL);
+    struct tm tm;
+    if (localtime_r(&now, &tm)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
+    friend_text(id, t);
+    friend_shown(t, code, sizeof code);
+    fprintf(f, "%s  %s  %s\n", when, code, *name ? name : "(no name)");
+    fclose(f);
 }
 
 static void friends_load_locked(void) {
@@ -2574,15 +2615,23 @@ void friends_aux_received(const void *data, uint32_t len) {
     if (memcmp(m + 8, F.id, FRIEND_LEN)) {
         int i = 0;
         while (i < F.nhunters && F.hunters[i].ip != ip) i++;
-        if (i == F.nhunters && F.nhunters < HUNTERS_MAX)
+        if (i == F.nhunters && F.nhunters < HUNTERS_MAX) {
+            memset(&F.hunters[i], 0, sizeof F.hunters[i]);
             F.nhunters++, LOG("[ldn] friends: a hunter in the hub shared their friend code (%d now)\n", F.nhunters);
+        }
         if (i < F.nhunters) {
+            char was_name[33];
+            memcpy(was_name, F.hunters[i].name, sizeof was_name);
+            bool news = !F.hunters[i].noted || memcmp(F.hunters[i].id, m + 8, FRIEND_LEN);
             F.hunters[i].ip = ip;
             memcpy(F.hunters[i].id, m + 8, FRIEND_LEN);
             size_t k = 0;
             for (size_t j = 0; j < m[2]; j++)
                 if (m[8 + FRIEND_LEN + j] >= 0x20 && m[8 + FRIEND_LEN + j] != 0x7F) F.hunters[i].name[k++] = (char)m[8 + FRIEND_LEN + j];
             F.hunters[i].name[k] = 0;
+            // (4 lines a stay: a game that says another code or name in every hello can't push the others out of the file)
+            if ((news || strcmp(was_name, F.hunters[i].name)) && F.hunters[i].noted < 4)
+                F.hunters[i].noted++, recent_note_locked(F.hunters[i].id, F.hunters[i].name);
         }
         // A friend in our list with no name of their own (added by code alone, which names them with the code; or a
         // friends.txt line without a name) takes the hunter name their game goes by (a name the player typed stays).

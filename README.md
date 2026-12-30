@@ -378,6 +378,7 @@ These need a hub server that knows them (the default one does). In the F1 menu, 
 - **Friend requests** (On by default): a request you reject stays rejected until you restart the game, unless you add that player yourself. Turn it off to get no requests at all; your friend code is then not shared in hubs either, and you can still add others by code.
 - **Remove friends**: a friend you remove is kept in a removed list (in `friends.txt`), so their requests don't come back until you add them again yourself, and their game drops you from its list too (with an up-to-date hub server).
 - **Discord**: with Rich Presence on, friends on Discord can use "Join" on your profile while you're in a hub with room left.
+- **Recent players**: `recent-players.txt` in the save folder lists the hunters you met in hubs: the time, their friend code and their name, newest last. It's there to find someone again after they left (or after a crash). Players on an emulator, and those with **Friend requests** off, aren't in it. Don't post the file publicly: it has other people's friend codes.
 - Your friend code and friends list are kept in the save folder (`friends-id.bin`, `friends.txt`), not in `mhgurecomp.ini`, so sharing your settings never shares them. Keep `friends-id.bin` when you move your saves to keep your friend code.
 
 ### Crossplay with emulators (experimental)

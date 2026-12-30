@@ -73,6 +73,7 @@ void ldn_join_from_secret(const char *secret);  // someone's Discord "Join": onl
 
 // Friends (link version 4): this install's friend code and the list, in the save folder (friends-id.bin,
 // friends.txt); the hub server tells each player which of the friends it lists are online and list it back.
+// recent-players.txt there notes the hunters met in hubs (time, friend code, name).
 #define LDN_FRIENDS_MAX 64
 // (BUSY: their FriendStatus is Do Not Disturb: online, without a hub to join)
 enum { LDN_FRIEND_UNKNOWN, LDN_FRIEND_OFFLINE, LDN_FRIEND_ONLINE, LDN_FRIEND_HOSTING, LDN_FRIEND_IN_HUB, LDN_FRIEND_BUSY };
