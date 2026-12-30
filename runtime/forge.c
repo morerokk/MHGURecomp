@@ -1843,6 +1843,10 @@ static struct {
 bool fs_writing(void);
 const char *forge_reload_blocked(void) {
     if (!ldn_offline()) return "Reload works only offline: leave the Online Hub and turn off Hunter Search.";
+    // sQuest::active, also used by late join. Check both at request time and on the game thread.
+    uint32_t quest = LD32(0x1a8ad90u);
+    if (quest && (!kernel_mapped(quest, 0xd4) || LD32(quest + 0xd0)))
+        return "Return to town before reloading mods.";
     if (fs_writing()) return "The game is saving. Try again in a moment.";
     return NULL;
 }
@@ -1869,15 +1873,14 @@ int forge_reload_status(int *ok, int *failed, int *restart_only) {
     return status;
 }
 
-// Local development reload. Only changed NROs are restarted; unrelated mods
-// keep their state. The old image remains mapped, and replacement slots are reused.
-#define RELOAD_BASE (PLUGIN2_END - 0x2000000u)
+// Everything above the last startup image in the second region is available for staging.
+static uint32_t reload_base = PLUGIN2_BASE;
 
 // Stage alongside the running images. Only live modules and candidates in
 // this batch occupy the arena, so even a growing build can reuse a gap.
 static uint32_t reload_space(const Plugin *p, uint32_t size) {
     if (p->home && p->m->base != p->home && size <= p->capacity) return p->home;
-    uint32_t base = RELOAD_BASE;
+    uint32_t base = reload_base;
     while (base < PLUGIN2_END && size <= PLUGIN2_END - base) {
         int i = 2;
         for (; i < g_nmodules; i++) {
@@ -2017,12 +2020,6 @@ static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
         return restart_reason(p, "NVN rendering resources");
     if (__atomic_load_n(&untracked[p->m - g_modules], __ATOMIC_ACQUIRE))
         return restart_reason(p, "more hooks, patches or sockets than a reload keeps track of");
-    // Hooks into a plugin image cannot be carried across layout changes.
-    for (unsigned i = 0; i < reload_hook_count; i++) {
-        if (reload_hooks[i].owner != p->m && reload_hooks[i].detour &&
-            module_contains(p->m, reload_hooks[i].target))
-            return restart_reason(p, "another mod hooks this module");
-    }
     PatchNote *notes;
     uint32_t nnotes;
     if (!patch_notes_of(p->m, &notes, &nnotes)) return 1;
@@ -2041,7 +2038,7 @@ static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
     uint32_t bss = 0;
     if (len >= 0x3c) memcpy(&bss, data + 0x38, 4);
     uint64_t need = ((uint64_t)len + bss + 0xffff) & ~0xffffull;
-    if (len < 0x80 || need > PLUGIN2_END - RELOAD_BASE) { free(data); return 1; }
+    if (len < 0x80 || need > PLUGIN2_END - reload_base) { free(data); return 1; }
     uint32_t base = reload_space(p, (uint32_t)need);
     if (!base || g_nmodules == MAX_MODULES) {
         free(data);
@@ -2151,7 +2148,19 @@ static int reload_group(Plugin *p, Plugin **members, const char **registry, int 
             if (!selected[j]) { queue[tail++] = j; selected[j] = true; }
         }
         for (unsigned h = 0; h < reload_hook_count; h++) {
+            if (!reload_hooks[h].detour) continue;
+            // A hook into another plugin depends on both images, even if neither imports the other.
+            if (module_contains(plugins[i].m, reload_hooks[h].target)) {
+                int j = owners[h];
+                if (j < 0) return restart_reason(p, "unknown hook owner");
+                if (!selected[j]) { queue[tail++] = j; selected[j] = true; }
+            }
             if (owners[h] != i) continue;
+            for (int j = 0; j < nplugins; j++)
+                if (!selected[j] && plugins[j].active && module_contains(plugins[j].m, reload_hooks[h].target)) {
+                    queue[tail++] = j;
+                    selected[j] = true;
+                }
             for (unsigned k = 0; k < reload_hook_count; k++) {
                 if (!reload_hooks[k].detour || reload_hooks[k].target != reload_hooks[h].target) continue;
                 int j = owners[k];
@@ -2583,7 +2592,7 @@ void forge_init(void) {
         // (the image, its bss and the 64 KiB alignment of the next one; the trampolines and stubs have their own regions)
         bool room = data && (uint64_t)at + len + bss + 0x10000 <= PLUGIN_END;
         bool high = false;  // (the first region is full: the second one, as far from everything as the guest space allows)
-        if (data && !room && (uint64_t)at2 + len + bss + 0x10000 <= RELOAD_BASE) room = high = true;
+        if (data && !room && (uint64_t)at2 + len + bss + 0x10000 <= PLUGIN2_END) room = high = true;
         Module *m = room ? loader_load_nro(name, data, len, high ? at2 : at, 0) : NULL;
         uint64_t hash = data ? source_hash(data, len) : 0;
         free(data);
@@ -2610,6 +2619,7 @@ void forge_init(void) {
         else at = (at + m->size + 0xFFFF) & ~0xFFFFu;
         if (high) LOG("[forge] %s is in the second plugin region (%08x)\n", name, m->base);
     }
+    reload_base = at2;
     // Host settings need the overlay even when no Forge mods are installed.
     fnhook_set(text_addr(OFF_UPDATE), hle_register("forge:update", frame_update));
     overlay_start(layers, nl);
