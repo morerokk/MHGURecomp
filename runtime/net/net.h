@@ -115,6 +115,11 @@ int ldn_game_friends(uint64_t *ids, char (*names)[33], int max);  // the same, w
 // that player, then a 5-minute ban); false: not the host, or which player has the slot can't be told. name may be NULL.
 enum { LDN_KICK_CLASS = 1, LDN_KICK_STYLE, LDN_KICK_MOVES, LDN_KICK_SWAP, LDN_KICK_DRINK };  // (SWAP: moves of another style)
 bool ldn_autokick(int slot, int why, const char *name);
+// The host's own kick (hle/questkick.c), with the same ban: can the hunter in that slot be kicked, and which station it is.
+// members: the player slots the game has in the hub, a bit each. ldn_kick: false if that slot isn't station ip any more.
+enum { LDN_KICK_GONE, LDN_KICK_UNSURE, LDN_KICK_READY };  // (UNSURE: which station has the slot can't be told)
+int ldn_kick_target(int slot, uint32_t members, uint32_t *ip);
+bool ldn_kick(int slot, uint32_t members, uint32_t ip, const char *name);
 void ldn_autokick_tick(int my_slot);  // each frame: our slot to the host (a station), the kicks when due (the host)
 void friends_aux_received(const void *data, uint32_t len);  // an F_AUX message from another game (0xE9: a friend hello)
 

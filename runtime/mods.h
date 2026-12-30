@@ -42,6 +42,7 @@ void latejoin_init(void);  // joining a quest after its host departed (runtime/h
 void villagehub_init(void);  // Village quests at the Hub / Pub counter (runtime/hle/villagehub.c)
 int game_text_language(void);  // the settings menu's language for texts drawn by the game, where its font has the letters (hubak.c)
 void hubak_init(void);  // [Multiplayer] AutokickCheaters as a row of the game's Create Hub window (runtime/hle/hubak.c)
+void questkick_init(void);  // Kick Player as a row of a hunt's Start Menu, for the hub's host (runtime/hle/questkick.c)
 void rewardbox_init(void);  // the quest rewards screen: sending the rewards to the item box faster (runtime/hle/rewardbox.c)
 struct Cpu;
 void villagehub_tick(struct Cpu *c);  // game thread, each frame: drops the Village text bundle on leaving the Hub / Pub
