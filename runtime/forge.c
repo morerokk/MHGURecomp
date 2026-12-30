@@ -2049,11 +2049,20 @@ static void release_heap(Cpu *c, const Module *m) {
     pthread_mutex_unlock(&alloc_lock);
 }
 
+// The resource worker calls sResource's path filter directly (main+0xbc77c8).
+// It lives on the game heap, outside the hook and static table journals.
+static bool owns_path_filter(const Module *m) {
+    uint32_t manager = LD32(0x2326a64u);
+    return manager && kernel_mapped(manager, 0x13044) && module_contains(m, LD32(manager + 0x13040));
+}
+
 static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
     size_t len;
     uint8_t *data;
     uint64_t hash;
     if (p->m->tls_size) return restart_reason(p, "thread-local storage");
+    if (!p->on_unload && owns_path_filter(p->m))
+        return restart_reason(p, "active resource path filter");
     if (!p->on_unload && !reload_heap_ready(p->m))
         return restart_reason(p, "unmanaged plugin allocations");
     // A private SDK mount survives the image. Without a way to unmount it,
@@ -2305,6 +2314,12 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
         }
         if (!reload_heap_ready(q->m)) {
             result = restart_reason(q, "unmanaged plugin allocations");
+            goto discard;
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        if (owns_path_filter(members[i]->m)) {
+            result = restart_reason(members[i], "active resource path filter");
             goto discard;
         }
     }
