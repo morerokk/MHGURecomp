@@ -436,6 +436,11 @@ uint32_t findMemoryTypeIndex(
             (memoryProperties & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD))
             continue;
 
+        // Drivers may offer protected types for ordinary resources (RADV with TMZ), but their
+        // contents are encrypted: unprotected access reads random data.
+        if (memoryProperties & VK_MEMORY_PROPERTY_PROTECTED_BIT)
+            continue;
+
         if ((memRequirements.memoryTypeBits & (1u << i)) &&
             (memoryProperties & requestedProperties) == requestedProperties) {
 

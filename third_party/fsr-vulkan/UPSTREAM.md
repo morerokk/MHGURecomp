@@ -27,7 +27,7 @@ Interpolation 1.1.3, and Optical Flow 1.1.2. The standalone CMake target is
 `ffx-vulkan::fsr3-host-1.1.4`. It intentionally contains no GPU backend or
 shader blobs itself.
 
-Nine vendored files have narrow Linux/compute-only or correctness changes:
+These vendored files have narrow Linux/compute-only or correctness changes:
 
 - `ffx_types.h`: opaque context storage is doubled on non-Windows platforms,
   because upstream sizes it for Windows' two-byte `wchar_t` while the private
@@ -40,6 +40,7 @@ Nine vendored files have narrow Linux/compute-only or correctness changes:
 - `ffx_fsr3upscaler.cpp` and `ffx_frameinterpolation.cpp`: use `std::fabs`
   when generating Lanczos weights; on Clang the upstream unqualified
   `abs(float)` binds to integer `abs` and changes the LUT values.
+- `ffx_fsr3upscaler.cpp`: clears NewLocks once before its first read and no longer discards it every frame.
 - `ffx_fsr3upscaler_reproject.h`: the FP16 history sample uses `PreviousFrameUpscaleSize()` instead of `UpscaleSize()`, as in
   FSR 3.1.6 (SDK 2.4.0, the only shader difference to 1.1.4 apart from copyright years; it matters when the upscale size changes).
 - `ffx_fsr3upscaler_callbacks_glsl.h`: declares the luma-history storage image
@@ -62,7 +63,10 @@ Nine vendored files have narrow Linux/compute-only or correctness changes:
   physical extension support. Without that opt-in, all memory types carrying
   `VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD` are excluded (including the
   general allocator, uniform-buffer fallback, and Breadcrumbs path), avoiding
-  `VUID-VkMemoryAllocateInfo-memoryTypeIndex-02790`. Requested memory property
+  `VUID-VkMemoryAllocateInfo-memoryTypeIndex-02790`. Protected memory types are
+  always excluded: upstream keeps the last matching type, which on RADV with TMZ
+  is an encrypted one, so every internal texture read back as noise (#529).
+  Requested memory property
   sets must also match in full rather than matching any one requested bit.
   Other optional capabilities are likewise enabled only from application
   metadata describing the logical device/instance. Physical support alone no

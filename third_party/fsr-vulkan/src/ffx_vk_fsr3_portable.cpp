@@ -263,6 +263,8 @@ static uint32_t findMemoryType(
         if (deviceCoherentMemoryEnabled != VK_TRUE &&
             (flags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD))
             continue;
+        if (flags & VK_MEMORY_PROPERTY_PROTECTED_BIT)
+            continue;
         if (fallback == UINT32_MAX)
             fallback = index;
         if (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
