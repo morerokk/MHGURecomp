@@ -2053,6 +2053,13 @@ Checked with `MHGU_ITEMBAR_LOG=1` and `wheel` in quest 101 at 30, 120 and 240 fp
 it (the item stays), the start menu open (nothing), and a Prowler without moves (class 0xf poked into both player records,
 +0x4d4, in town, then `depart 101`). Muted runs: the sound was checked by its call, not by ear. Not checked: a second screen.
 
+The item's icon above the hunter (2026-12-30, #621): with L it floats there while the bar is open; a notch left it out. It is
+one of the balloons that also show "gather" and the like: 0x500424 picks one into +0x32b8 / +0x32b4 (7 = the item) and asks
+0x4a3018 itself (return address 0x500644), so that call is told the bar is open too, for the player who turned it. The rest
+only draws it (0x80ebc0), except 0x5011b8, which ends the ballista's camera after stepping off one, as with L. Checked in
+quest 101 at 30, 120 and 240 fps: +0x32b4 is 7 from the notch until 0.5 s after the last one, icon and count in the picture,
+none for "(No Item)" (as with L). A Prowler without moves gets the 7 as well, but has nothing to draw: not seen with moves.
+
 ## BC textures without GPU support (2026-10-31, branch feat/android-build)
 
 First step of the Android build (docs/research/android.md): Adreno and Mali drivers on Android have no

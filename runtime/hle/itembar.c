@@ -25,6 +25,11 @@
 // told that the bar is open, for PEEK_NS: it opens as with L, while A and Y still do what they do with it closed. The
 // opening and closing sounds are left out then, and the turn's is played here for a notch that comes before the widget
 // is open (the first one always does). MHGU_ITEMBAR_LOG=1 logs the widget's states and sounds.
+//
+// The selected item's icon above the hunter is one of the balloons that also show "gather" and the like: 0x500424 (r0 =
+// the player, hunters and Palicoes, right after the item bar handlers) picks the balloon, +0x32b4 / +0x32b8, and takes
+// 7, the item, while the bar is open. Its call is told so too, for the player who turned the bar. The HUD draws the
+// balloon; what A does doesn't depend on it.
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -49,6 +54,7 @@
 #define HUD_BAR_OPEN_LR  0x762fc8u  // (its call of FN_BAR_OPEN)
 #define FN_HUD_PROWLER   0x83c0e8u  // a Prowler's
 #define HUD_PROWLER_OPEN_LR 0x83c1e4u
+#define BALLOON_OPEN_LR  0x500644u  // (the call of FN_BAR_OPEN that picks the balloon above the player)
 #define FN_UI_SOUND      0x74f260u  // (0, sound)
 #define HUD_BAR_SOUND_LR 0x76314cu  // (the widgets' calls of it)
 #define HUD_PROWLER_SOUND_LR 0x83c538u
@@ -103,6 +109,7 @@ static const Bar PROWLER = {FN_PROWLER_NEXT, OT_ITEM_SLOT, OT_ITEM_FLAGS, 0x10, 
 
 // A notch for the HUD: whose bar it turned, and when (0: none)
 static _Atomic(const Bar *) g_peek_bar;
+static atomic_uint g_peek_pl;    // the player who turned it
 static atomic_ullong g_peek_ns;  // the last notch: the widget is open until PEEK_NS after it
 static atomic_ullong g_turn_ns;  // a notch whose sound hasn't been played
 static bool g_log;
@@ -131,13 +138,23 @@ static void turn(Cpu *c, uint32_t pl, const Bar *b) {
     ST16(pl + b->slot, slot);
     ST32(pl + b->flags, LD32(pl + b->flags) | (dir > 0 ? 2u : 4u));
     atomic_store(&g_peek_bar, b);
+    atomic_store(&g_peek_pl, pl);
     atomic_store(&g_peek_ns, now);
     atomic_store(&g_turn_ns, now);
 }
 
+static bool peeking(void) {
+    uint64_t at = atomic_load(&g_peek_ns);
+    return at && plat_now_ns() - at < PEEK_NS;
+}
+
 static void bar_open(Cpu *c) {
-    uint32_t lr = c->r[14];
+    uint32_t lr = c->r[14], pl = c->r[0];
     fnhook_call_next(c, FN_BAR_OPEN);
+    if (lr == BALLOON_OPEN_LR) {
+        if (!c->r[0] && peeking() && atomic_load(&g_peek_pl) == pl) c->r[0] = 1;
+        return;
+    }
     const Bar *b = t_hud;
     if (!b || lr != b->open_lr) return;
     if (c->r[0]) {  // (L is held: the game's own, with its sounds, and it closes when L is let go)
@@ -145,8 +162,7 @@ static void bar_open(Cpu *c) {
         atomic_store(&g_peek_ns, 0);
         return;
     }
-    uint64_t at = atomic_load(&g_peek_ns);
-    if (!at || atomic_load(&g_peek_bar) != b || plat_now_ns() - at >= PEEK_NS) return;
+    if (!peeking() || atomic_load(&g_peek_bar) != b) return;
     g_quiet = true;
     c->r[0] = 1;
 }
