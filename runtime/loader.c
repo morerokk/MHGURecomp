@@ -278,26 +278,28 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin, int first) {
 
 // Plugins can redirect main's import slots directly, outside the Forge hook API.
 // Restore only slots that still point into the retiring plugin.
-static struct { uint32_t slot, original; } *main_imports;
-static unsigned nimports;
+typedef struct { uint32_t slot, original; } Import;
+static Import *main_imports;
+static unsigned nimports, import_capacity;
+
+static void remember_import(uint32_t slot, uint32_t original) {
+    if (nimports == import_capacity) {
+        import_capacity += 256;
+        Import *p = realloc(main_imports, import_capacity * sizeof *p);
+        if (!p) FATAL("cannot record main imports\n");
+        main_imports = p;
+    }
+    main_imports[nimports++] = (Import){slot, original};
+}
 
 // The game also populates dispatch tables at runtime (e.g. NVN). Save the host
 // functions before the first plugin update so reload cannot chain old detours.
 void loader_capture_dispatch(void) {
     const Module *m = &g_modules[0];
     uint32_t end = m->base + m->data_off + m->data_size;
-    unsigned capacity = nimports;
     for (uint32_t slot = end - m->bss_size; slot + 4 <= end; slot += 4) {
         uint32_t fn = LD32(slot);
-        if (fn - HLE_BASE >= HLE_SIZE || (fn & 15)) continue;
-        if (nimports == capacity) {
-            capacity += 256;
-            void *p = realloc(main_imports, capacity * sizeof *main_imports);
-            if (!p) FATAL("cannot record dispatch tables\n");
-            main_imports = p;
-        }
-        main_imports[nimports].slot = slot;
-        main_imports[nimports++].original = fn;
+        if (fn - HLE_BASE < HLE_SIZE && !(fn & 15)) remember_import(slot, fn);
     }
 }
 
@@ -336,10 +338,6 @@ static bool relocate(Module *m, bool plugin, int first) {
             LOG("[loader] %s: relocation table outside the module: not loaded\n", m->name);
             return false;
         }
-        if (pass && m == g_modules && n) {
-            main_imports = calloc(n, sizeof *main_imports);
-            if (!main_imports) FATAL("cannot record main imports\n");
-        }
         for (uint32_t i = 0; i < n; i++) {
             uint32_t off = LD32(tab + 8 * i), info = LD32(tab + 8 * i + 4);
             uint32_t where = m->base + off, type = info & 0xFF, si = info >> 8;
@@ -375,10 +373,7 @@ static bool relocate(Module *m, bool plugin, int first) {
                 uint32_t s = resolve(m, si, plugin, first);
                 if (first && s == UINT32_MAX) return false;
                 ST32(where, s);
-                if (pass && m == g_modules && type == R_ARM_JUMP_SLOT) {
-                    main_imports[nimports].slot = where;
-                    main_imports[nimports++].original = s;
-                }
+                if (pass && m == g_modules && type == R_ARM_JUMP_SLOT) remember_import(where, s);
                 if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) unresolved++;
                 break;
             }

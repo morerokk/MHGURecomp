@@ -1800,6 +1800,17 @@ static bool plugin_supported(Plugin *p) {
     return true;
 }
 
+static bool start_plugin(Cpu *c, Plugin *p) {
+    if (!p->on_load) return true;
+    gcall(c, p->on_load, p->param, 0, 0, 0);
+    if (!plugin_supported(p)) return false;
+    if (p->on_init) {
+        flog(0, "Initializing plugin app:/nativeNX/plugins/%s", p->name);
+        gcall(c, p->on_init, 0, 0, 0, 0);
+    }
+    return true;
+}
+
 static void app_run(Cpu *c) {
     uint32_t args[4];
     memcpy(args, c->r, sizeof args);
@@ -1822,12 +1833,7 @@ static void app_run(Cpu *c) {
             flog(2, "Plugin app:/nativeNX/plugins/%s does not have a forge_onLoad function, skipping", p->name);
             continue;
         }
-        gcall(c, p->on_load, p->param, 0, 0, 0);
-        if (!plugin_supported(p)) continue;
-        if (p->on_init) {
-            flog(0, "Initializing plugin app:/nativeNX/plugins/%s", p->name);
-            gcall(c, p->on_init, 0, 0, 0, 0);
-        }
+        start_plugin(c, p);
     }
     __atomic_store_n(&plugins_started, true, __ATOMIC_RELEASE);
     memcpy(c->r, args, sizeof args);
@@ -2056,11 +2062,45 @@ static bool owns_path_filter(const Module *m) {
     return manager && kernel_mapped(manager, 0x13044) && module_contains(m, LD32(manager + 0x13040));
 }
 
-static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
-    size_t len;
-    uint8_t *data;
-    uint64_t hash;
+static int check_image(Plugin *p, bool group) {
     if (p->m->tls_size) return restart_reason(p, "thread-local storage");
+    if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
+        return restart_reason(p, "NVN rendering resources");
+    if (!group && !p->on_unload && registration(p->m))
+        return restart_reason(p, "persistent library callback registration");
+    return 0;
+}
+
+static int check_hooks(Plugin *p, const int *owners, unsigned *owned) {
+    unsigned count = 0;
+    for (unsigned i = 0; i < reload_hook_count; i++) {
+        if (owners[i] < 0) continue;
+        unsigned j = count++;
+        while (j && reload_hooks[owned[j - 1]].sequence > reload_hooks[i].sequence) {
+            owned[j] = owned[j - 1]; j--;
+        }
+        owned[j] = i;
+    }
+    // Check each link against the next hook's saved words, and the head against live memory.
+    for (unsigned j = 0; j < count; j++) {
+        unsigned i = owned[j];
+        uint32_t target = reload_hooks[i].target;
+        unsigned k = j + 1;
+        while (k < count && reload_hooks[owned[k]].target != target) k++;
+        if (k < count) {
+            unsigned next = owned[k];
+            if (reload_hooks[next].words[0] != 0xE51FF004u || reload_hooks[next].words[1] != reload_hooks[i].detour ||
+                (reload_hooks[i].entry && reload_hooks[next].previous != reload_hooks[i].detour))
+                return restart_reason(p, "hook chain changed");
+        } else if (LD32(target) != 0xE51FF004u || LD32(target + 4) != reload_hooks[i].detour ||
+                   (reload_hooks[i].entry && fnhook_get(target) != reload_hooks[i].detour))
+            return restart_reason(p, "another mod covers a hook");
+    }
+    return count;
+}
+
+static int prepare_plugin(Plugin *p, Plugin *next, const char *registry, int first) {
+    if (check_image(p, registry != NULL)) return -1;
     if (!p->on_unload && owns_path_filter(p->m))
         return restart_reason(p, "active resource path filter");
     if (!p->on_unload && !reload_heap_ready(p->m))
@@ -2070,10 +2110,6 @@ static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
     if (!p->on_unload && references_name(p->m, "_ZN2nn2fs13MountSaveData") &&
         !references_name(p->m, "_ZN2nn2fs7UnmountEPKc"))
         return restart_reason(p, "private save mount without cleanup");
-    if (!group && !p->on_unload && registration(p->m))
-        return restart_reason(p, "persistent library callback registration");
-    if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
-        return restart_reason(p, "NVN rendering resources");
     if (__atomic_load_n(&untracked[p->m - g_modules], __ATOMIC_ACQUIRE))
         return restart_reason(p, "more hooks, patches or sockets than a reload keeps track of");
     PatchNote *notes;
@@ -2088,9 +2124,11 @@ static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
     }
     free(notes);
     if (no) return restart_reason(p, no);
-    data = read_all(p->path, &len);
+    size_t len;
+    uint8_t *data = read_all(p->path, &len);
     if (!data) return 1;
-    hash = source_hash(data, len);
+    *next = *p;
+    next->source_hash = source_hash(data, len);
     uint32_t bss = 0;
     if (len >= 0x3c) memcpy(&bss, data + 0x38, 4);
     uint64_t need = ((uint64_t)len + bss + 0xffff) & ~0xffffull;
@@ -2103,18 +2141,12 @@ static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
     Module *candidate = loader_load_nro(p->name, data, len, base, first);
     free(data);
     if (!candidate) return 1;
-    *next = *p;
-    plugin_bind(next, candidate);
-    if (candidate->tls_size || next->on_nvn_init || next->on_nvn_ready || next->on_nvn_render) {
-        loader_discard_nro(candidate);
-        return restart_reason(p, "replacement uses TLS or NVN resources");
-    }
-    if (!group && !next->on_unload && registration(candidate)) {
-        loader_discard_nro(candidate);
-        return restart_reason(p, "replacement requires library registration");
-    }
     next->m = candidate;
-    next->source_hash = hash;
+    plugin_bind(next, candidate);
+    if (check_image(next, registry != NULL)) return -1;
+    if (registry && (loader_module_symbol(p->m, registry) ? !loader_module_symbol(candidate, registry)
+                                                        : !references_name(candidate, registry)))
+        return restart_reason(p, "registration interface changed");
     return 0;
 }
 
@@ -2151,17 +2183,6 @@ static void install_plugin(Plugin *p, Plugin *next) {
     interp_code_changed();  // reused addresses may still have decoded blocks on any guest thread
 }
 
-static int start_plugin(Cpu *c, Plugin *p, unsigned count) {
-    if (p->on_load) {
-        memset(G2H(p->param), 0, 72);
-        gcall(c, p->on_load, p->param, 0, 0, 0);
-        if (!plugin_supported(p)) return 1;
-        if (p->on_init) gcall(c, p->on_init, 0, 0, 0, 0);
-    }
-    LOG("[forge] %s: code replaced; %u hooks restored\n", p->name, count);
-    return 0;
-}
-
 // A trampoline can point to the previous detour. Include every owner of a
 // shared site, even when only one file changed or hooks were installed late.
 static int hook_owner(unsigned i) {
@@ -2189,36 +2210,31 @@ static int reload_group(Plugin *p, Plugin **members, const char **registry, int 
         int providers = 0;
         for (int j = 0; j < nplugins; j++) {
             if (!plugins[j].active || j == i) continue;
-            if (!selected[j] && (loader_module_imports_from(plugins[i].m, plugins[j].m) ||
-                                 loader_module_imports_from(plugins[j].m, plugins[i].m))) {
+            const char *key = name ? name : names[j];
+            bool linked = !!name != !!names[j] && references_name(plugins[name ? j : i].m, key);
+            if (linked) {
+                if ((name && ++providers > 1) || (registry[i] && strcmp(registry[i], key)))
+                    return restart_reason(p, "ambiguous callback registry");
+                registry[i] = key;
+            }
+            if (!selected[j] && (linked || loader_module_imports_from(plugins[i].m, plugins[j].m) ||
+                                  loader_module_imports_from(plugins[j].m, plugins[i].m))) {
                 queue[tail++] = j;
                 selected[j] = true;
             }
-            const char *other = names[j];
-            if (!!name == !!other) continue;
-            const char *key = name ? name : other;
-            if (!references_name(plugins[name ? j : i].m, key)) continue;
-            if ((name && ++providers > 1) || (registry[i] && strcmp(registry[i], key)))
-                return restart_reason(p, "ambiguous callback registry");
-            registry[i] = key;
-            if (!selected[j]) { queue[tail++] = j; selected[j] = true; }
         }
         for (unsigned h = 0; h < reload_hook_count; h++) {
             if (!reload_hooks[h].detour) continue;
-            // A hook into another plugin depends on both images, even if neither imports the other.
-            if (module_contains(plugins[i].m, reload_hooks[h].target)) {
-                int j = owners[h];
-                if (j < 0) return restart_reason(p, "unknown hook owner");
-                if (!selected[j]) { queue[tail++] = j; selected[j] = true; }
-            }
-            if (owners[h] != i) continue;
+            uint32_t target = reload_hooks[h].target;
+            if (owners[h] != i && !module_contains(plugins[i].m, target)) continue;
+            // Include the target image and every plugin in the same hook chain.
             for (int j = 0; j < nplugins; j++)
-                if (!selected[j] && plugins[j].active && module_contains(plugins[j].m, reload_hooks[h].target)) {
+                if (!selected[j] && plugins[j].active && module_contains(plugins[j].m, target)) {
                     queue[tail++] = j;
                     selected[j] = true;
                 }
             for (unsigned k = 0; k < reload_hook_count; k++) {
-                if (!reload_hooks[k].detour || reload_hooks[k].target != reload_hooks[h].target) continue;
+                if (!reload_hooks[k].detour || reload_hooks[k].target != target) continue;
                 int j = owners[k];
                 if (j < 0) return restart_reason(p, "unknown hook owner");
                 if (!selected[j]) { queue[tail++] = j; selected[j] = true; }
@@ -2231,34 +2247,6 @@ static int reload_group(Plugin *p, Plugin **members, const char **registry, int 
     for (unsigned i = 0; i < reload_hook_count; i++)
         if (owners[i] >= 0 && !selected[owners[i]]) owners[i] = -1;
     return count;
-}
-
-static int check_hooks(Plugin *p, const int *owners, unsigned *owned) {
-    unsigned hooks = 0;
-    for (unsigned i = 0; i < reload_hook_count; i++) {
-        if (owners[i] < 0) continue;
-        unsigned j = hooks++;
-        while (j && reload_hooks[owned[j - 1]].sequence > reload_hooks[i].sequence) {
-            owned[j] = owned[j - 1]; j--;
-        }
-        owned[j] = i;
-    }
-    // Check each link against the next hook's saved words, and the head against live memory.
-    for (unsigned j = 0; j < hooks; j++) {
-        unsigned i = owned[j];
-        uint32_t target = reload_hooks[i].target;
-        unsigned k = j + 1;
-        while (k < hooks && reload_hooks[owned[k]].target != target) k++;
-        if (k < hooks) {
-            unsigned next = owned[k];
-            if (reload_hooks[next].words[0] != 0xE51FF004u || reload_hooks[next].words[1] != reload_hooks[i].detour ||
-                (reload_hooks[i].entry && reload_hooks[next].previous != reload_hooks[i].detour))
-                return restart_reason(p, "hook chain changed");
-        } else if (LD32(target) != 0xE51FF004u || LD32(target + 4) != reload_hooks[i].detour ||
-                   (reload_hooks[i].entry && fnhook_get(target) != reload_hooks[i].detour))
-            return restart_reason(p, "another mod covers a hook");
-    }
-    return hooks;
 }
 
 // A registry may keep pointers in both directions. Stage the entire group at fresh
@@ -2278,12 +2266,10 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     int count = reload_group(p, members, registry, owners);
     if (count < 0) return -1;
     bool quest = reload_in_quest();
-    if (quest) {
-        for (int i = 0; i < count; i++) {
-            if (members[i]->on_unload) continue;
-            LOG("[forge] %s: retry in town, %s has no unload callback\n", p->name, members[i]->name);
-            return -2;
-        }
+    for (int i = 0; quest && i < count; i++) {
+        if (members[i]->on_unload) continue;
+        LOG("[forge] %s: retry in town, %s has no unload callback\n", p->name, members[i]->name);
+        return -2;
     }
     int hooks = check_hooks(p, owners, owned);
     if (hooks < 0) return -1;
@@ -2292,18 +2278,14 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     int first = g_nmodules;
     int result = 0;
     for (int i = 0; i < count; i++) {
-        const char *name = registry[members[i] - plugins];
-        result = prepare_plugin(members[i], &plans[i], name != NULL, first);
-        if (!result && quest && !plans[i].on_unload) {
-            LOG("[forge] %s: retry in town, replacement has no unload callback\n", members[i]->name);
-            result = -2;
-        }
-        if (!result && name) {
-            Module *m = plans[i].m;
-            if (loader_module_symbol(members[i]->m, name) ? !loader_module_symbol(m, name) : !references_name(m, name))
-                result = restart_reason(p, "registration interface changed");
-        }
+        Plugin *q = members[i];
+        result = prepare_plugin(q, &plans[i], registry[q - plugins], first);
         if (result) goto discard;
+        if (quest && !plans[i].on_unload) {
+            LOG("[forge] %s: retry in town, replacement has no unload callback\n", q->name);
+            result = -2;
+            goto discard;
+        }
     }
     for (int i = count - 1; i >= 0; i--) {
         Plugin *q = members[i];
@@ -2346,8 +2328,11 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     g_nmodules = first;
     for (int i = 0; i < count; i++) plugin_initializers(c, members[i]->m);
     for (int i = 0; i < count; i++) {
-        if (start_plugin(c, members[i], restored[members[i] - plugins])) result = 1;
-        else (*reloaded)++;
+        Plugin *q = members[i];
+        if (q->on_load) memset(G2H(q->param), 0, 72);
+        if (!start_plugin(c, q)) { result = 1; continue; }
+        LOG("[forge] %s: code replaced; %u hooks restored\n", q->name, restored[q - plugins]);
+        (*reloaded)++;
     }
 discard:
     while (g_nmodules > first) loader_discard_nro(&g_modules[g_nmodules - 1]);
@@ -2396,7 +2381,8 @@ static void reload_plugins(Cpu *c) {
 
 static void frame_update(Cpu *c) {
     uint32_t self = c->r[0];
-    fnhook_call_original(c, text_addr(OFF_UPDATE));
+    // Let every update detour return before reload can retire its code.
+    fnhook_call_next(c, text_addr(OFF_UPDATE));
     uint32_t ret[2] = {c->r[0], c->r[1]};
     float dt = LDF(self + 0x68), s0 = c->v.f[0];
     if (__atomic_add_fetch(&frame_no, 1, __ATOMIC_RELAXED) == 1) loader_capture_dispatch();
@@ -2697,7 +2683,7 @@ void forge_init(void) {
     }
     reload_base = at2;
     // Host settings need the overlay even when no Forge mods are installed.
-    fnhook_set(text_addr(OFF_UPDATE), hle_register("forge:update", frame_update));
+    fnhook_set_outer(text_addr(OFF_UPDATE), hle_register("forge:update", frame_update));
     overlay_start(layers, nl);
     if (!nplugins) return;
     forge_map_regions();
