@@ -5,7 +5,9 @@
 // old scheduler away in its state 1, makes the new one in state 6, and in state 7 each hunter's area start (0x4ae938) links the
 // lights to the new data set (0x73d4cc, 0x73ce54): once. When the scheduler has no data set to give yet, the link stays 0 and
 // the lights keep the last area's values until the next area change: a player's log showed the camp's 0.30 in area 1, which
-// asks for 1.30 (monsters and scenery have other lights). What made it late there isn't known; it never was in our tests.
+// asks for 1.30 (monsters and scenery have other lights).
+// The game runs one state per frame, and the new scheduler makes its units between 6 and 7. The Instant Area Transitions mod
+// (1.22.0, merge_until = 9) runs states 2 to 10 in one frame: 7 finds nothing, and the lights are never linked. Reproduced.
 //
 // Here a light without a link takes the area's data set as soon as there is one; the light's own update then moves it to the
 // right values, as it does between sun and shade. While an area is thrown away the stage has no scheduler: nothing to link.
@@ -91,6 +93,7 @@ static void game_link(Cpu *c, uint32_t fn, uint32_t link) {
         ST32(l + link, 0);
         for (uint32_t i = 0; i < 3; i++) ST32(l + 0x50 + 4 * i, v[i]);
     }
+    if (!sane(LD32(l + link - (link == LINK_SKY ? 4 : 8)))) return;  // (the area's own lights, no hunter's: they link themselves)
     int i = which(l, link);
     g_wait[i].since = 0;
     g_wait[i].missed = !LD32(l + link);
