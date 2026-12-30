@@ -197,6 +197,13 @@ float g_ui_anchor_aspect = 16.0f / 9.0f;
 uint32_t g_fsr_output[2];
 float g_fsr_lod_bias;
 
+// AMD's FSR 3.1 guide: one mip sharper than the render ratio, for the detail its jittered frames can add up.
+// SGSR 2 keeps the plain ratio.
+static float fsr_lod_bias(int render_w) {
+    float ratio = log2f((float)render_w / (float)g_fsr_output[0]);
+    return g_config.upscaler_method == UPSCALER_SGSR2 ? ratio : ratio - 1.0f;
+}
+
 static const char DEFAULT_INI[] =
     "; MHGU Recomp settings. Delete this file to reset to default settings, the file is regenerated.\n"
     "\n"
@@ -1728,9 +1735,7 @@ void config_load(void) {
         if (g_config.msaa > 1) LOG("[config] FSR is on: MSAA off (FSR does the anti-aliasing)\n");
         if (g_config.fxaa) LOG("[config] FSR is on: FXAA off (FSR does the anti-aliasing)\n");
         g_config.msaa = 1, g_config.fxaa = 0;
-        // textures are sampled for the output size (AMD's recommendation: log2(render / output)); MHGU_FSR_LODBIAS
-        // overrides (A/B)
-        g_fsr_lod_bias = log2f((float)w / (float)g_fsr_output[0]);
+        g_fsr_lod_bias = fsr_lod_bias(w);  // (MHGU_FSR_LODBIAS overrides it, A/B)
         if ((e = getenv("MHGU_FSR_LODBIAS"))) g_fsr_lod_bias = strtof(e, NULL);
         LOG("[config] %s %s (x%.1f): the 3D picture at %dx%d, upscaled to %ux%u, sharpness %.2f, texture LOD bias "
             "%.2f\n", g_config.upscaler_method == UPSCALER_SGSR2 ? "SGSR 2" : "FSR 3.1", names[g_config.fsr_quality], r, w, h,
@@ -1755,7 +1760,7 @@ void config_load(void) {
             fit_aspect((int)(w * s), (int)(h * s), aspect, &w, &h);
             while ((uint64_t)w * (uint64_t)h > max_px) fit_aspect(w - 8, h - 8, aspect, &w, &h);
             LOG("[config] 3D resolution %dx%d is more than the game's memory holds: using %dx%d\n", ow, oh, w, h);
-            if (g_config.fsr && !getenv("MHGU_FSR_LODBIAS")) g_fsr_lod_bias = log2f((float)w / (float)g_fsr_output[0]);
+            if (g_config.fsr && !getenv("MHGU_FSR_LODBIAS")) g_fsr_lod_bias = fsr_lod_bias(w);
         }
     } else if (w > 16384 || h > 16384) {  // (the largest image GPUs make)
         int ow = w, oh = h;
