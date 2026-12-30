@@ -10,7 +10,9 @@
 // - Palicos: with two hunters one each, with three or four none (the game's rule at a quest's start);
 // - the quest's host tells the newcomer what the quest's setup can't (QuestInfo): the faints so far, the objectives'
 //   progress, which later monsters are due (a hunt-a-thon's second one comes when the first one's death is counted), and how
-//   many hunters it started with, which the [Monster HP] factors go by in every game for the whole quest (hpscale.c).
+//   many hunters it started with, which the [Monster HP] factors go by in every game for the whole quest (hpscale.c);
+// - the host also sends the stage's state in the game's own messages: what is broken or moved, a siege's fort (send_stage);
+//   and in one of ours what those can't say (StageInfo): the Dragonator's clock, how damaged each wall is.
 //
 // All of that takes every game in the quest: one without it never shows the newcomer. So each game says once a second
 // which slot it plays and that it can do this (Hello), and the quest's host adds whether its quest is open, with the
@@ -50,6 +52,8 @@
 #define FN_BOARD      0x0081171cu  // (widget, chosen row, 4 entries): the Quest Board's list is drawn
 #define FN_GAME_TEXT  0x0075bc7cu  // (texts, file, id) -> char *
 #define FN_HUD        0x00866324u  // (uUIHud): the list of who is in the quest is made anew
+#define FN_MESSAGE    0x00427b3cu  // (sNetwork, kind) -> what sends that kind of message (+0x24 its id), 0: can't now
+#define FN_POST       0x00bfc3d8u  // (that, its id, message, flags, to) -> FN_SEND
 
 #define G_HALL        0x01a38d74u  // -> ->: the hub ("hall") object
 #define G_SQUEST      0x01a38d28u  // (these five: pointer to a pointer)
@@ -59,6 +63,10 @@
 #define G_NETWORK_P   0x01a38d7cu
 #define G_NETWORK     0x01a843f0u  // sNetwork *
 #define G_GAMECONTROL 0x01a8ca48u  // sGameControl *
+#define G_STAGE       0x01a977a0u  // the stage's objects *
+#define G_ENEMIES     0x01a51fe0u  // sEnemy *: +0x1c ten monsters
+#define EM_STATUS     0x1428u      //   a monster: its status block: +0x40 where it is, +0x50 three u32: how it is turned, +0x1b6 u16 its
+                                   //   number, +0x370 its HP
 #define G_COLOURS     0x01a38bd8u
 #define G_SELECTOR    0x01a8ae38u  // sQuestSelector *
 #define SEL_HUNTERS   0xd750u      //   the quest's hunters (counts the newcomers too)
@@ -97,6 +105,17 @@
 #define SQ_ARRIVES    0x155fu      // u8: which of the five
 #define SQ_PLACED     0x15e4u      // u8 per monster: its place was told
 #define SQ_LOADED     0x166fu      // a byte per slot: that player's "loading finished"
+#define SQ_FORT       0x1772u      // a siege: two u16, what the fort has left (phase 1, phase 3)
+#define SQ_SIEGE      0x1776u      //   u8: its phase, 0 no siege
+#define ST_OBJECTS    0x21cu       // the stage: its objects that break or move, 24 places, then u32 how many are used
+#define ST_COUNT      24u
+#define ST_FLAGS      0x1a2u       //   u16: 2 = there is a Dragonator, 4 / 8 it is being fired
+#define ST_DRAGONATOR 0x36cu       //   u32: 1, 2 not yet (2: waits for the siege's phase 3), 3 gets ready the first time, 5 ready, 6 fired,
+                                   //   7 gets ready again, 0 used up (0x703c7c); then a float: the frames left of 3, 6, 7
+#define KOBJ_AREA     0x182u       //   u8
+#define KOBJ_DAMAGE   0x183u       //   u8: how many times its HP ran out. The next time's action is made from it (0x715d7c)
+#define KOBJ_ACTION   0x185u       //   u8: the last action played, kept for good; 0xff none yet
+#define KOBJ_NUMBER   0x188u       //   u8: which one of the area
 #define BOARD_ENTRY   0x2858u      // a quest of the board: +0 its id (0 none), +8 u32 seconds since the departure
 #define BOARD_SLOT    0x2828u      //   whose
 #define BOARD_GONE    0x282du      //   u8: departed: the ribbon "In Progress", and it can't be joined
@@ -111,8 +130,10 @@
 #define VT_EM_SET     0x01944318u  // the monsters: three messages the leader sends once
 #define VT_EM_CONTACT 0x01944430u
 #define VT_EM_ARRIVE  0x019443e0u
-#define VT_EM_ACTION  0x01941484u  // +0xc u16: the monster
+#define VT_EM_ACTION  0x01941484u  // +0xc u16: the monster, +0x24 where it is, +0x3c its HP, +0x4c three u16: how it is turned
 #define VT_PL_ACTION  0x019421a4u
+#define VT_FORT       0x019444f8u  // kind 102: +8 u8 0-3 the phase / 4: +0xa two u16, the fort (0x5aea24)
+#define VT_OBJECT     0x01944e04u  // kind 112: +8 u8 area, number, action, the u8 that goes with it (0x41d3b4)
 
 #define MAGIC     0xEDu            // aux message (net/ldn.c lists the others)
 #define VERSION   1u               // of how a newcomer is let in: games with another one don't mix
@@ -147,6 +168,12 @@ _Static_assert(sizeof(BoxInfo) == 128, "sent as it is");
 // and then set its quest up as a new one: its hunter stayed behind in a quest that was over for the others.
 typedef struct { uint8_t magic, slot, version, pad; uint32_t quest; uint8_t record[END_SIZE]; } EndInfo;
 _Static_assert(sizeof(EndInfo) == 60, "sent as it is");
+// What the stage's own messages (send_stage) don't say. Every game runs the Dragonator's clock itself, from the siege's phase 3 (or
+// the quest's start) on: a newcomer's began anew, so it was ready there when it was not for the others, or the other way round.
+// And the game ignores the damage in an object's message: the newcomer's next hit on a wall at its second stage put it back to
+// the first for everybody.
+typedef struct { uint8_t magic, slot, version, dragonator; uint32_t quest, frames; uint8_t damage[ST_COUNT]; } StageInfo;
+_Static_assert(sizeof(StageInfo) == 36, "sent as it is");
 #define END_NS    1500000000ull  // our hunt goes on this long after hearing it (the game's own word comes sooner)
 // From a newcomer whose game waits for a monster that came to the others long ago: tell again (let_in). Monster ASK_QUEST: whose
 // quest isn't as the host last said, which was a while ago: QuestInfo again.
@@ -155,7 +182,7 @@ typedef struct { uint8_t magic, slot, version, monster; } Ask;
 #define FRESH_NS  2500000000ull  // (only what the host says now counts: it can have left)
 #define ASK_NS    3000000000ull
 #define BEHIND_NS 3000000000ull  // another count there than here for so long: theirs (what is new arrives by itself, sooner)
-typedef struct { uint32_t mgr, flags, id, n, body[48]; } Msg;  // one of our own messages, kept to be sent again
+typedef struct { uint32_t mgr, flags, id, n, body[48]; uint64_t at; } Msg;  // one of our own messages, kept to be sent again; when it went out
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static Hello g_hello[4];           // the others' last (g_lock)
@@ -166,6 +193,8 @@ static BoxInfo g_box;              // the last one heard (g_lock)
 static bool g_box_new;
 static EndInfo g_end;              // the last one heard (g_lock); quest 0: our own game heard it, loading
 static uint64_t g_end_at;          //   when; 0: never
+static StageInfo g_stage;          // the last one heard (g_lock)
+static uint64_t g_stage_at;        //   when; 0: never
 static bool g_asked_quest;         // somebody asked for QuestInfo (g_lock)
 static bool g_asked[4];            // that slot asked for the monsters again (g_lock)
 
@@ -196,6 +225,8 @@ static uint64_t g_behind;          //   ... since when it counts something else 
 static uint32_t g_started_with;    // the hunters the quest started with; 0: not known
 static bool g_had_late;            // somebody came late to the quest we are in (or we did)
 static bool g_clock_asked;         // newcomer: the others asked for our quest clock, which hasn't started yet
+static uint64_t g_stage_from;      //   ... StageInfo counts from here on (the objects' messages are here by then); 0: our hunt isn't on yet
+static bool g_stage_done;          //   ... and was taken: once, from there on it is the game's own
 static uint64_t g_departed;        // when our quest began
 static int g_drawn = -1, g_ribbons;  // while the board is drawn: the next row with a ribbon; which of them are open (a bit each)
 
@@ -290,6 +321,15 @@ void latejoin_aux_received(const void *data, uint32_t len) {
         pthread_mutex_unlock(&g_lock);
         return;
     }
+    if (len == sizeof(StageInfo)) {
+        StageInfo t;
+        memcpy(&t, data, sizeof t);
+        if (t.magic != MAGIC || t.slot > 3 || t.version != VERSION || t.dragonator > 7) return;
+        pthread_mutex_lock(&g_lock);
+        g_stage = t, g_stage_at = plat_now_ns();
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
     if (len == sizeof(BoxInfo)) {
         BoxInfo b;
         memcpy(&b, data, sizeof b);
@@ -328,7 +368,7 @@ static void send_all(const void *m, uint32_t len) {
 static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];  // (g_lock)
 void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
     const uint8_t *m = data;
-    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo) && len != sizeof(BoxInfo) && len != sizeof(EndInfo) && len != sizeof(Ask)) || m[0] != MAGIC || m[1] > 3) return;
+    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo) && len != sizeof(BoxInfo) && len != sizeof(EndInfo) && len != sizeof(StageInfo) && len != sizeof(Ask)) || m[0] != MAGIC || m[1] > 3) return;
     if (!src_ip || src_ip == ldn_own_ip() || m[1] == own()) return;  // (a broadcast comes back to its sender)
     uint32_t slot = m[1];
     uint64_t now = plat_now_ns();
@@ -388,6 +428,38 @@ static void hear_end(Cpu *c, uint32_t q, uint64_t now) {
     LOG("[latejoin] the quest ended while we loaded (state %u): over here too\n", e.record[0x28]);
     CALL(FN_END, q, g_msg, 0, 0);
 }
+static uint32_t object(uint32_t stage, uint32_t k) {  // one that breaks or moves; 0: none in that place
+    uint32_t o = sane(stage) && k < ST_COUNT ? LD32(stage + ST_OBJECTS + 4 * k) : 0;
+    return sane(o) ? o : 0;
+}
+static void say_stage(void) {
+    uint32_t stage = LD32(G_STAGE);
+    if (!sane(stage)) return;
+    StageInfo t = {MAGIC, (uint8_t)own(), VERSION, (uint8_t)LD32(stage + ST_DRAGONATOR), g_own_quest, LD32(stage + ST_DRAGONATOR + 4), {0}};
+    for (uint32_t k = 0; k < ST_COUNT; k++) if (object(stage, k)) t.damage[k] = LD8(object(stage, k) + KOBJ_DAMAGE);
+    send_all(&t, sizeof t);
+}
+// We came late. (Every game makes the stage's objects in the same order.)
+static void hear_stage(uint64_t now) {
+    if (g_stage_done) return;
+    if (!g_stage_from) g_stage_from = now + BEHIND_NS;
+    pthread_mutex_lock(&g_lock);
+    StageInfo t = g_stage;
+    bool heard = g_stage_at >= g_stage_from;
+    pthread_mutex_unlock(&g_lock);
+    uint32_t stage = LD32(G_STAGE), worse = 0;
+    if (!heard || t.slot != g_came_to || t.quest != g_came_quest || !sane(stage)) return;
+    g_stage_done = true;
+    for (uint32_t k = 0; k < ST_COUNT; k++) {
+        uint32_t o = object(stage, k);
+        if (o && t.damage[k] != LD8(o + KOBJ_DAMAGE)) ST8(o + KOBJ_DAMAGE, t.damage[k]), worse++;
+    }
+    uint32_t was = LD32(stage + ST_DRAGONATOR);
+    bool clock = (LD16(stage + ST_FLAGS) & 2) && t.dragonator != 1 && t.dragonator != 2;
+    if (clock) ST32(stage + ST_DRAGONATOR, t.dragonator), ST32(stage + ST_DRAGONATOR + 4, t.frames);
+    if (worse) LOG("[latejoin] %u object(s) of the stage were damaged\n", worse);
+    if (clock && was != t.dragonator) LOG("[latejoin] the Dragonator: state %u -> %u\n", was, t.dragonator);
+}
 static void say_quest(uint64_t now) {  // the host of the quest we are in
     static uint64_t last, until;
     static QuestInfo was;
@@ -414,6 +486,7 @@ static void say_quest(uint64_t now) {  // the host of the quest we are in
     last = now, was = m, was_b = b;
     send_all(&m, sizeof m);
     send_all(&b, sizeof b);
+    say_stage();
 }
 // We came late: the supplies taken and come before that, and the deliveries (a count only grows: the higher one is the newer).
 static void hear_box(Cpu *c, uint32_t q) {
@@ -475,6 +548,7 @@ static void hear_quest(Cpu *c, uint64_t now) {
     if (!g_came_quest) g_came_quest = m.quest;  // (not told yet when we were let in)
     if (m.quest != g_came_quest) return;
     hear_box(c, q);
+    hear_stage(now);
     bool more = m.faints[0] > LD8(q + SQ_FAINTS), used = m.free_faint == 1 && !LD8(q + SQ_FREE_FAINT), other[3];
     uint32_t due = 0;  // monsters that came (or are due) there and not here (a bit each). Intruders come by the clock.
     for (uint32_t i = 0; i < 5; i++) {
@@ -637,7 +711,7 @@ static void game_text(Cpu *c) {
 
 // ---- messages kept
 static void keep(Msg *m, Cpu *c, uint32_t words) {
-    m->mgr = c->r[0], m->flags = c->r[3], m->id = LD32(c->r[13]), m->n = words;
+    m->mgr = c->r[0], m->flags = c->r[3], m->id = LD32(c->r[13]), m->n = words, m->at = plat_now_ns();
     for (uint32_t k = 0; k < words; k++) m->body[k] = LD32(c->r[1] + 4 * k);
 }
 static void keep_em(Cpu *c) {
@@ -657,6 +731,53 @@ static void send_again(Cpu *c, const Msg *m, uint32_t to) {  // to this player o
     if (!m->n) return;
     for (uint32_t k = 0; k < 48; k++) ST32(g_msg + 4 * k, k < m->n ? m->body[k] : 0);
     call5(c, FN_SEND, m->mgr, g_msg, to, m->flags, m->id);
+}
+
+// The stage: a game says once that a wall broke or a gate moved, and what a siege's fort has left only when it is hit. A
+// newcomer had everything whole and the fort at its full HP, and would have told everybody so with the next hit, had its game
+// come to run the monster. Told twice changes nothing: an object ignores an action it already has (0x715328).
+static void post(Cpu *c, uint32_t kind, uint32_t vt, uint32_t a, uint32_t b, uint32_t to) {
+    uint32_t by = CALL(FN_MESSAGE, LD32(G_NETWORK), kind, 0, 0);
+    if (!sane(by)) return;
+    for (uint32_t k = 0; k < 48; k++) ST32(g_msg + 4 * k, 0);
+    ST32(g_msg, vt), ST32(g_msg + 8, a), ST32(g_msg + 12, b);
+    call5(c, FN_POST, by, LD32(by + 0x24), g_msg, 0x10, to);
+}
+static void send_stage(Cpu *c, uint32_t to) {  // from the quest's host, to this player only
+    uint32_t q = global(G_SQUEST), stage = LD32(G_STAGE), told = 0;
+    if (!g_own_quest || !sane(q)) return;
+    for (uint32_t k = 0; k < ST_COUNT; k++) {
+        uint32_t o = object(stage, k);
+        if (!o || LD8(o + KOBJ_ACTION) == 0xff) continue;
+        post(c, 112, VT_OBJECT, LD8(o + KOBJ_AREA) | LD8(o + KOBJ_NUMBER) << 8 | LD8(o + KOBJ_ACTION) << 16 | (uint32_t)LD8(o + KOBJ_DAMAGE) << 24, 0, to);
+        told++;
+    }
+    uint32_t phase = LD8(q + SQ_SIEGE);
+    if (phase) {
+        post(c, 102, VT_FORT, phase | 0xffff0000u, 0xffff, to);
+        post(c, 102, VT_FORT, 4 | (uint32_t)LD16(q + SQ_FORT) << 16, LD16(q + SQ_FORT + 2), to);
+    }
+    if (told || phase) LOG("[latejoin] slot %u told of %u objects of the stage, siege phase %u, fort %u / %u\n", to, told, phase, LD16(q + SQ_FORT), LD16(q + SQ_FORT + 2));
+}
+
+// A monster's last action says where the monster was and what HP it had as it began. Lao-Shan Lung walks through the Fortress in a
+// few very long ones: a newcomer saw him set out again from there, and stay that far behind. So a long one (a walk, sleep) goes
+// out from where the monster is now; a short one as it was: it ends where it does for the others.
+#define LONG_ACTION_NS 5000000000ull
+static void send_em_action(Cpu *c, const Msg *m, uint32_t to, uint64_t now) {
+    if (!m->n) return;
+    Msg t = *m;
+    uint32_t all = LD32(G_ENEMIES);
+    for (uint32_t k = 0; sane(all) && k < 10; k++) {
+        uint32_t em = LD32(all + 0x1c + 4 * k), st = sane(em) ? LD32(em + EM_STATUS) : 0;
+        if (!sane(st) || LD16(st + 0x1b6) != (t.body[3] & 0xffff)) continue;
+        t.body[15] = LD32(st + 0x370);
+        if (now - t.at < LONG_ACTION_NS) break;
+        for (uint32_t i = 0; i < 3; i++) t.body[9 + i] = LD32(st + 0x40 + 4 * i);
+        t.body[19] = LD16(st + 0x50) | (uint32_t)LD16(st + 0x54) << 16, t.body[20] = (t.body[20] & 0xffff0000u) | LD16(st + 0x58);
+        break;
+    }
+    send_again(c, &t, to);
 }
 
 // ---- hooks: the start
@@ -697,6 +818,7 @@ static void setup(Cpu *c) {
     if (s == 0) {
         if (!g_we_late) g_came_to = -1, g_came_quest = 0;
         g_had_late = g_we_late, g_behind = 0, g_have_record = false;
+        g_stage_from = 0, g_stage_done = false;
         g_started_with = g_we_late ? g_came_with : 0;
         g_recolour = 0, g_start[1].n = 0, g_ems = 0;
         for (int i = 0; i < 8; i++) g_em_action[i].n = 0;
@@ -976,10 +1098,11 @@ static void let_in(Cpu *c, uint64_t now) {
             send_again(c, &g_action, i);
             if (g_again[i] == 1) {
                 for (uint32_t k = 0; k < g_ems; k++) send_again(c, &g_em[k], i);
+                send_stage(c, i);
                 uint32_t q = global(G_SQUEST);
                 ST16(q + SQ_CLOCK_SYNC, 0xffff);  // (last corrected long ago: now, 0x5a56b4)
             }
-            if (g_again[i] == 0) for (int k = 0; k < 8; k++) send_again(c, &g_em_action[k], i);
+            if (g_again[i] == 0) for (int k = 0; k < 8; k++) send_em_action(c, &g_em_action[k], i, now);
         }
     }
 }

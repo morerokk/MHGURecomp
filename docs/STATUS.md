@@ -687,7 +687,7 @@ in: the start goes out again and event 11 drops the sign-up. The board builds it
 an early joiner in a lower slot than the host hid the open quest (0x3e1c04).
 
 The same file also runs as a Forge plugin for emulators (github.com/Huss3A/MHGU-LateJoin); that one was played with four
-players and with Prowlers (host, early joiner, latecomer). After joining, a monster can stand in the wrong place until its
+players and with Prowlers (host, early joiner, latecomer). After joining, a monster can stand a little off until its
 next action. Untested: four players with this build itself, real internet latency.
 
 Crossplay hubs (2026-12-29): F_AUX doesn't reach the emulators, so there the same 16 bytes go out as UDP broadcasts on port
@@ -728,10 +728,29 @@ Fixed after the merge (2026-12-29), all found with 2-3 instances:
   into its hunt it ends its own quest with it, also when everybody else has gone: rewards after a win, the Hub after a loss.
   Which quest it is and the hunters it started with are noted when it is let in: the host can be gone before its setup.
 - With SyncSmallMonsters the small monsters pushed the large ones' last actions out of the 8 that a newcomer is told.
+- What broke or moved in the stage was whole again for a newcomer (walls, rocks, gates: other collision than the others'), and
+  a siege's fort had its full HP there; the newcomer's game running the monster later would have told everybody that HP with
+  the next hit. A game says both once: an object's action as it plays (message 112, 0x715328), the fort when it is hit (102,
+  0x5aec00). An object keeps its last action (+0x185, 0xff none), so the quest's host now sends the state itself, with the
+  monsters' messages: a 112 per object that has one, and the siege's phase (sQuest +0x1776) and fort (+0x1772, +0x1774) if
+  there is one (send_stage; the log says how many). The game's own messages: any newcomer understands them, an emulator host
+  needs a plugin made from this file. The newcomer sees the pieces break as it arrives. (Patch by Scrimas, 2026-12-30.)
+- Tried in the Fortress (Lao-Shan Lung, two games). Before: the newcomer in phase 1 with 600 / 600, and one hit on the fort there
+  healed it for everybody (570 / 555 became 590 / 600). With send_stage: the same phase, fort and walls. Three things were left:
+  - The Dragonator: every game runs its clock itself (stage +0x36c state, +0x370 frames left, 0x703c7c), a newcomer's from the
+    start: ready there with 11 minutes to go for the others. The host's clock now goes along with QuestInfo (StageInfo, 36 bytes),
+    taken once, 3 s into the newcomer's hunt.
+  - How often an object's HP ran out (+0x183) makes its next action (0x715d7c); message 112 has it, but the game doesn't read it.
+    A newcomer's next hit on a wall at its second stage would put it back to the first for everybody. In StageInfo too.
+  - Lao-Shan Lung walks in a few very long actions, and the last action sent again had his place, heading and HP as it began: the
+    newcomer saw him set out from there and stay that far behind (1500 units after 20 s of walking). An action older than 5 s now goes
+    out with the monster's place and heading of now, and every one with its HP of now (send_em_action): within 300 units.
+  Vanilla has three quests there (11319, 90016, 1011037); mods with their own map on that stage use the same fort and Dragonator.
+  Rig: C:\MHGURecompile\scratch-siege (mkquest.py puts 11319 under a number the test save can post; siege.py).
 The quest's host leaving (abandon, or its game closed) needs nothing: the quest goes on for the others as in the original game,
 another game runs the monsters after a few seconds, and it can be finished, by a late joiner alone too. Nobody can join late
 any more then.
-The faints, hunters, waves, objectives and boxes come from the quest's host (QuestInfo 48 bytes, BoxInfo 128; games and
+The faints, hunters, waves, objectives and boxes come from the quest's host (QuestInfo 48 bytes, BoxInfo 128, StageInfo 36; games and
 plugins that only know the 16-byte Hello drop them by their size), and only when somebody needs them: once a second while a
 newcomer stands by at the gate or loads and for 10 s after, when they change while somebody who came late is in the quest,
 and when one of those finds its quest isn't as last said and asks (Ask 0xff). Nobody joins late: nothing but the Hello, once
