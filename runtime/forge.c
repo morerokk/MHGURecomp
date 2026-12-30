@@ -1960,21 +1960,6 @@ static bool references_name(const Module *m, const char *name) {
     return false;
 }
 
-// A client may export several registration callbacks. Match the one used
-// by a loaded provider, regardless of symbol order.
-static const char *registration(const Module *m) {
-    const char *name, *first = NULL;
-    uint32_t index = 1;
-    while ((name = loader_module_export_suffix(m, "_on_register", &index))) {
-        if (!first) first = name;
-        for (int i = 0; i < nplugins; i++)
-            if (plugins[i].active && plugins[i].m != m && !loader_module_symbol(plugins[i].m, name) &&
-                references_name(plugins[i].m, name))
-                return name;
-    }
-    return first;
-}
-
 // Only outstanding C allocations from this plugin can be reclaimed with
 // the guest's free. Recheck after onUnload, which may have released some.
 static bool reload_heap_ready(const Module *m) {
@@ -2062,12 +2047,13 @@ static bool owns_path_filter(const Module *m) {
     return manager && kernel_mapped(manager, 0x13044) && module_contains(m, LD32(manager + 0x13040));
 }
 
-static int check_image(Plugin *p, bool group) {
+static int check_image(Plugin *p) {
     if (p->m->tls_size) return restart_reason(p, "thread-local storage");
     if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
         return restart_reason(p, "NVN rendering resources");
-    if (!group && !p->on_unload && registration(p->m))
-        return restart_reason(p, "persistent library callback registration");
+    if (!p->on_unload && (loader_module_exports_suffix(p->m, "_on_register") ||
+                          references_name(p->m, "_on_register")))
+        return restart_reason(p, "callback registration without forge_onUnload");
     return 0;
 }
 
@@ -2099,8 +2085,8 @@ static int check_hooks(Plugin *p, const int *owners, unsigned *owned) {
     return count;
 }
 
-static int prepare_plugin(Plugin *p, Plugin *next, const char *registry, int first) {
-    if (check_image(p, registry != NULL)) return -1;
+static int prepare_plugin(Plugin *p, Plugin *next, int first) {
+    if (check_image(p)) return -1;
     if (!p->on_unload && owns_path_filter(p->m))
         return restart_reason(p, "active resource path filter");
     if (!p->on_unload && !reload_heap_ready(p->m))
@@ -2143,11 +2129,7 @@ static int prepare_plugin(Plugin *p, Plugin *next, const char *registry, int fir
     if (!candidate) return 1;
     next->m = candidate;
     plugin_bind(next, candidate);
-    if (check_image(next, registry != NULL)) return -1;
-    if (registry && (loader_module_symbol(p->m, registry) ? !loader_module_symbol(candidate, registry)
-                                                        : !references_name(candidate, registry)))
-        return restart_reason(p, "registration interface changed");
-    return 0;
+    return check_image(next);
 }
 
 static void detach_plugin(Cpu *c, Plugin *p) {
@@ -2193,31 +2175,19 @@ static int hook_owner(unsigned i) {
     return -1;
 }
 
-// Follow both registry and hook dependencies, processing each plugin once.
-static int reload_group(Plugin *p, Plugin **members, const char **registry, int *owners) {
+// Follow both import and hook dependencies, processing each plugin once.
+static int reload_group(Plugin *p, Plugin **members, int *owners) {
     bool selected[MAX_PLUGINS] = {0};
     int queue[MAX_PLUGINS], tail = 0;
     queue[tail++] = p - plugins;
     selected[p - plugins] = true;
     for (unsigned i = 0; i < reload_hook_count; i++)
         owners[i] = reload_hooks[i].detour ? hook_owner(i) : -1;
-    const char *names[MAX_PLUGINS] = {0};
-    for (int i = 0; i < nplugins; i++)
-        if (plugins[i].active) names[i] = registration(plugins[i].m);
     for (int head = 0; head < tail; head++) {
         int i = queue[head];
-        const char *name = names[i];
-        int providers = 0;
         for (int j = 0; j < nplugins; j++) {
             if (!plugins[j].active || j == i) continue;
-            const char *key = name ? name : names[j];
-            bool linked = !!name != !!names[j] && references_name(plugins[name ? j : i].m, key);
-            if (linked) {
-                if ((name && ++providers > 1) || (registry[i] && strcmp(registry[i], key)))
-                    return restart_reason(p, "ambiguous callback registry");
-                registry[i] = key;
-            }
-            if (!selected[j] && (linked || loader_module_imports_from(plugins[i].m, plugins[j].m) ||
+            if (!selected[j] && (loader_module_imports_from(plugins[i].m, plugins[j].m) ||
                                   loader_module_imports_from(plugins[j].m, plugins[i].m))) {
                 queue[tail++] = j;
                 selected[j] = true;
@@ -2249,8 +2219,6 @@ static int reload_group(Plugin *p, Plugin **members, const char **registry, int 
     return count;
 }
 
-// A registry may keep pointers in both directions. Stage the entire group at fresh
-// addresses before retiring any hooks. The next update repeats startup registration.
 static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     size_t len;
     uint8_t *data = read_all(p->path, &len);
@@ -2260,10 +2228,9 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     if (!changed) return 2;
 
     Plugin *members[MAX_PLUGINS];
-    const char *registry[MAX_PLUGINS] = {0};
     int owners[RELOAD_HOOKS];
     unsigned owned[RELOAD_HOOKS];
-    int count = reload_group(p, members, registry, owners);
+    int count = reload_group(p, members, owners);
     if (count < 0) return -1;
     bool quest = reload_in_quest();
     for (int i = 0; quest && i < count; i++) {
@@ -2279,7 +2246,7 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     int result = 0;
     for (int i = 0; i < count; i++) {
         Plugin *q = members[i];
-        result = prepare_plugin(q, &plans[i], registry[q - plugins], first);
+        result = prepare_plugin(q, &plans[i], first);
         if (result) goto discard;
         if (quest && !plans[i].on_unload) {
             LOG("[forge] %s: retry in town, replacement has no unload callback\n", q->name);
@@ -2287,6 +2254,8 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
             goto discard;
         }
     }
+    // A declined unload must not be retried through another member of this group.
+    for (int i = 0; i < count; i++) done[members[i] - plugins] = true;
     for (int i = count - 1; i >= 0; i--) {
         Plugin *q = members[i];
         if (q->on_unload && gcall(c, q->on_unload, 0, 0, 0, 0)) {
@@ -2322,7 +2291,6 @@ static int reload_plugin_code(Cpu *c, Plugin *p, bool *done, int *reloaded) {
     }
     for (int i = count - 1; i >= 0; i--) release_heap(c, members[i]->m);
     for (int i = 0; i < count; i++) {
-        done[members[i] - plugins] = true;
         install_plugin(members[i], &plans[i]);
     }
     g_nmodules = first;
