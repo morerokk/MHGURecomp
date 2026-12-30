@@ -2056,6 +2056,11 @@ static int prepare_plugin(Plugin *p, Plugin *next, bool group, int first) {
     if (p->m->tls_size) return restart_reason(p, "thread-local storage");
     if (!p->on_unload && !reload_heap_ready(p->m))
         return restart_reason(p, "unmanaged plugin allocations");
+    // A private SDK mount survives the image. Without a way to unmount it,
+    // the replacement cannot open its save and may retry every frame.
+    if (!p->on_unload && references_name(p->m, "_ZN2nn2fs13MountSaveData") &&
+        !references_name(p->m, "_ZN2nn2fs7UnmountEPKc"))
+        return restart_reason(p, "private save mount without cleanup");
     if (!group && !p->on_unload && registration(p->m))
         return restart_reason(p, "persistent library callback registration");
     if (p->on_nvn_init || p->on_nvn_ready || p->on_nvn_render)
