@@ -269,7 +269,7 @@ typedef struct { uint64_t at; uint16_t id; int part, dmg; } PHit;
 static struct { PHit rep[PQ], copy[PQ]; int nrep, ncopy, pairs, high; int64_t rep_dmg, copy_dmg; } g_pair[4];
 
 // Autokick (autokick_action): a hunter drinking, and per quest and slot the drinks it walked in, another style's moves
-typedef struct { uint32_t pl; uint64_t at, off; float x, z; uint16_t face; bool counted; } Drink;  // pl 0: not drinking
+typedef struct { uint32_t pl; uint64_t at; float x, z, lx, lz; uint16_t face, lface; uint8_t steps; bool gulp; } Drink;  // pl 0: not
 static Drink g_drink[4], g_own_drink;
 static uint8_t g_drinks[4], g_swaps[4];
 
@@ -517,11 +517,15 @@ static void pend_check(int slot, uint64_t now, bool replaced) {
 // -- Autokick only: two mods that send nothing unknown. Both are read from what that hunter's game says (its messages),
 // never from this game's copy moving on by itself, and only a kick follows: its hit reports stay in use.
 //
-// Walking while drinking (a "Rise" style potion mod): the mod keeps the game's own drinking actions (0001:085, then 0001:087)
-// and moves the hunter during them. The original game takes no input there: whatever the stick does, the hunter keeps its
-// place and heading to the unit (measured; the drink has no command table). Something can still push a drinking hunter
-// along, so a new place alone says nothing. Nothing that pushes turns one, though: a drink counts only when the hunter has
-// both turned and gone somewhere, for a while, and DRINK_MANY of them in a quest are needed.
+// Walking while drinking (a "Rise" style potion mod): the mod keeps the game's own drinking actions (0001:085, then 0001:087;
+// only drinks, pills and the like use them) and moves the hunter during them. The original game takes no input there and
+// never turns the hunter: 0.0 degrees in some 200 drinks with the stick held every way, under a monster's attacks and
+// pushes (one moved a hunter 161 units), with Speed Eating, and with lag and lost packets; a hit ends the drink with an action of
+// its own (group 0040) before the first position after it. So being moved says nothing. A drink counts only when the
+// hunter walks: from one position its game sends to the next (~7.5 a second) a step of a walk's length (the mod's: 14-22),
+// the way it faces, while it faces another way than when the drink began; DRINK_STEPS of those, and DRINK_MANY such drinks
+// in a quest. Looked at only until DRINK_TO_NS: a Speed Eater can be on its way after 2.1 s, even if the message
+// that its drink is over comes late. Not Prowlers, whose actions are numbered their own way.
 //
 // Changing the hunting style in a hunt (Flex Style): the style is changed in that hunter's own game only, so its record here
 // keeps the old one, and its moves are the new style's. The game's archives say which styles have a command for an action
@@ -549,11 +553,12 @@ static void pend_check(int slot, uint64_t now, bool replaced) {
 #define ACT_COMMON    1u
 #define ACT_DRINK     85u         // taking the item out (1.4 s; the mod: 0.6 s)
 #define ACT_DRINK_END 87u         // drinking (2.2 s; the mod: up to 3.9 s)
-#define DRINK_FROM_NS 500000000ull   // since its start: looked at from here (a position from before it can come late)
-#define DRINK_TO_NS   2500000000ull  // ... to here (the original's end is at 3.5 s: a walk after it is never looked at)
-#define DRINK_OFF_NS  400000000ull   // turned and moved for this long
-#define DRINK_TURN    4551           // 25 degrees
-#define DRINK_MOVED   30.0f
+#define DRINK_TO_NS   2100000000ull  // since its start (the original's end: 3.5 s, with Speed Eating 2.1)
+#define DRINK_TURN    4551           // 25 degrees, from the heading it began with
+#define DRINK_STEP_MIN 4.0f
+#define DRINK_STEP_MAX 60.0f         // (a lost position or two makes one step of several)
+#define DRINK_AHEAD   8192           // 45 degrees either side of the heading
+#define DRINK_STEPS   3
 #define DRINK_MANY    2
 #define SWAP_MANY     3
 #define COMMON_ACTS   512u
@@ -566,20 +571,24 @@ static const uint16_t SWAP_ACTS[] = {166, 169,        // Aerial: the hop
 #define STYLE_ALCHEMY 4u
 static volatile bool g_have_drink, g_have_swap;  // this game's own hunter has done it
 
+static int turned(uint32_t a, uint32_t b) { return abs((int)(int16_t)(uint16_t)(a - b)); }
+
 static void drink_start(Drink *d, uint32_t pl, uint32_t x, uint32_t z, uint32_t face) {
     *d = (Drink){.pl = pl, .at = plat_now_ns(), .x = LDF(pl + x), .z = LDF(pl + z), .face = LD16(pl + face)};
+    d->lx = d->x, d->lz = d->z, d->lface = d->face;
 }
 
-// True once per drink: turned and moved, for DRINK_OFF_NS.
-static bool drink_walked(Drink *d, uint32_t x, uint32_t z, uint32_t face) {
-    uint64_t now = plat_now_ns(), age = now - d->at;
-    if (age < DRINK_FROM_NS || age > DRINK_TO_NS || d->counted) return false;
-    float dx = LDF(d->pl + x) - d->x, dz = LDF(d->pl + z) - d->z;
-    int turn = abs((int)(int16_t)(uint16_t)(LD16(d->pl + face) - d->face));
-    if (turn < DRINK_TURN || !(dx * dx + dz * dz >= DRINK_MOVED * DRINK_MOVED)) { d->off = 0; return false; }
-    if (!d->off) d->off = now;
-    if (now - d->off < DRINK_OFF_NS) return false;
-    return d->counted = true;
+// A position from that drinking hunter's game: true once per drink, at its DRINK_STEPS-th step.
+static bool drink_step(Drink *d) {
+    float x = LDF(d->pl + PL_TO_X), z = LDF(d->pl + PL_TO_Z), dx = x - d->lx, dz = z - d->lz, len = sqrtf(dx * dx + dz * dz);
+    uint16_t face = LD16(d->pl + PL_TO_FACE), was = d->lface;
+    d->lx = x, d->lz = z, d->lface = face;
+    if (!d->gulp || LD16(d->pl + PL_ACT_ST) != ACT_COMMON || LD16(d->pl + PL_ACT_NO) != ACT_DRINK_END) return false;
+    if (plat_now_ns() - d->at > DRINK_TO_NS || turned(face, d->face) < DRINK_TURN) return false;
+    if (!(len >= DRINK_STEP_MIN && len <= DRINK_STEP_MAX)) return false;  // (also not a number)
+    uint32_t way = (uint32_t)(int32_t)(atan2f(dx, dz) * (65536.0f / 6.28318531f));
+    if (turned(way, face) > DRINK_AHEAD && turned(way, was) > DRINK_AHEAD) return false;
+    return d->steps < 255 && ++d->steps == DRINK_STEPS;
 }
 
 static bool drink_hooked(void) {
@@ -594,9 +603,15 @@ static void pl_pos(Cpu *c) {
     fnhook_call_next(c, FN_PL_POS);
     int slot = autokicking() && hunt_on() ? slot_of(pl) : -1;
     if (slot < 0 || slot == local_slot() || g_drink[slot].pl != pl) return;
-    if (!drink_walked(&g_drink[slot], PL_TO_X, PL_TO_Z, PL_TO_FACE) || g_have_drink || drink_hooked()) return;
+    Drink *d = &g_drink[slot];
+    bool walked = drink_step(d);
+    if (g_trust_log)
+        LOG("[drink] slot %d age %4llu ms msg87 %d copy %04x:%u at %.1f %.1f face %u from %.1f %.1f %u steps %u\n", slot,
+            (unsigned long long)((plat_now_ns() - d->at) / 1000000), d->gulp, LD16(pl + PL_ACT_ST), LD16(pl + PL_ACT_NO), (double)d->lx,
+            (double)d->lz, d->lface, (double)d->x, (double)d->z, d->face, d->steps);
+    if (!walked || g_have_drink || drink_hooked()) return;
     if (g_drinks[slot] < 255) g_drinks[slot]++;
-    LOG("[hitsync] slot %d walked and turned while drinking (%d of %d)\n", slot, g_drinks[slot], DRINK_MANY);
+    LOG("[hitsync] slot %d walked around while drinking (%d of %d)\n", slot, g_drinks[slot], DRINK_MANY);
     if (g_drinks[slot] >= DRINK_MANY) send_away(slot, LDN_KICK_DRINK, pl);
 }
 
@@ -659,7 +674,9 @@ static int other_style(uint32_t pl, uint32_t no) {
 static void autokick_action(int slot, uint32_t pl, uint32_t st, uint32_t no) {
     if (st != ACT_COMMON || (no != ACT_DRINK && no != ACT_DRINK_END)) g_drink[slot].pl = 0;
     if (st != ACT_COMMON || !autokicking() || !hunt_on()) return;
-    if (no == ACT_DRINK) drink_start(&g_drink[slot], pl, PL_TO_X, PL_TO_Z, PL_TO_FACE);
+    uint32_t rec = LD32(pl + PL_INFO);
+    if (no == ACT_DRINK && sane(rec) && LD8(rec + REC_CLASS) != CLASS_PALICO) drink_start(&g_drink[slot], pl, PL_TO_X, PL_TO_Z, PL_TO_FACE);
+    if (no == ACT_DRINK_END && g_drink[slot].pl == pl) g_drink[slot].gulp = true;
     int s = other_style(pl, no);
     if (s < 0 || g_have_swap || swap_mod_here()) return;
     if (g_swaps[slot] < 255) g_swaps[slot]++;
@@ -674,7 +691,8 @@ static void autokick_own(uint32_t pl) {
     uint32_t st = LD16(pl + PL_ACT_ST), no = LD16(pl + PL_ACT_NO), act = st << 16 | no;
     if (st != ACT_COMMON || (no != ACT_DRINK && no != ACT_DRINK_END)) g_own_drink.pl = 0;
     else if (!g_have_drink && no == ACT_DRINK && act != last) drink_start(&g_own_drink, pl, PL_X, PL_Z, PL_FACE);
-    if (g_own_drink.pl == pl && drink_walked(&g_own_drink, PL_X, PL_Z, PL_FACE)) {
+    float ox = LDF(pl + PL_X) - g_own_drink.x, oz = LDF(pl + PL_Z) - g_own_drink.z;
+    if (g_own_drink.pl == pl && !g_have_drink && turned(LD16(pl + PL_FACE), g_own_drink.face) >= DRINK_TURN && ox * ox + oz * oz >= 900.0f) {
         g_have_drink = true;
         LOG("[hitsync] this game's hunter walks while drinking (a mod's): other hunters may too\n");
     }
