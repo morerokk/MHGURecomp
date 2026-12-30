@@ -524,8 +524,9 @@ static void pend_check(int slot, uint64_t now, bool replaced) {
 // its own (group 0040) before the first position after it. So being moved says nothing. A drink counts only when the
 // hunter walks: from one position its game sends to the next (~7.5 a second) a step of a walk's length (the mod's: 14-22),
 // the way it faces, while it faces another way than when the drink began; DRINK_STEPS of those, and DRINK_MANY such drinks
-// in a quest. Looked at only until DRINK_TO_NS: a Speed Eater can be on its way after 2.1 s, even if the message
-// that its drink is over comes late. Not Prowlers, whose actions are numbered their own way.
+// in a quest. Looked at only until DRINK_TO_NS, before the fastest honest drink is over: its hunter can walk off
+// then, and the message that says so can come late. Speed Eating plays it 1.7 times as fast (2.1 s), a Guild hunter's SP
+// State cuts both halves short (2.6 s, its second half 0001:312, which isn't looked at anyway), both together 1.53 s. Not Prowlers, whose actions are numbered their own way.
 //
 // Changing the hunting style in a hunt (Flex Style): the style is changed in that hunter's own game only, so its record here
 // keeps the old one, and its moves are the new style's. The game's archives say which styles have a command for an action
@@ -553,7 +554,7 @@ static void pend_check(int slot, uint64_t now, bool replaced) {
 #define ACT_COMMON    1u
 #define ACT_DRINK     85u         // taking the item out (1.4 s; the mod: 0.6 s)
 #define ACT_DRINK_END 87u         // drinking (2.2 s; the mod: up to 3.9 s)
-#define DRINK_TO_NS   2100000000ull  // since its start (the original's end: 3.5 s, with Speed Eating 2.1)
+#define DRINK_TO_NS   1400000000ull  // since its start (the original's end: 3.5 s; at its fastest 1.53)
 #define DRINK_TURN    4551           // 25 degrees, from the heading it began with
 #define DRINK_STEP_MIN 4.0f
 #define DRINK_STEP_MAX 60.0f         // (a lost position or two makes one step of several)
