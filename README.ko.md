@@ -58,7 +58,7 @@ Android에서 다시 구현했으며, 렌더링에는 Vulkan을 사용합니다.
 
 ## 요구 사항
 
-- OS: Windows 10/11 64비트, 또는 glibc 2.39 이상의 64비트 Linux. 다음 Linux 배포판에서 작동이 확인되었습니다(Vulkan 지원 필요):
+- OS: Windows 7 이상 64비트, 또는 glibc 2.39 이상의 64비트 Linux. 다음 Linux 배포판에서 작동이 확인되었습니다(Vulkan 지원 필요):
     - Ubuntu 24.04
     - Linux Mint 22
     - Debian 13

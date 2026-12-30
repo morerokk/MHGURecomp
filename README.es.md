@@ -60,7 +60,7 @@ para el renderizado.
 
 ## Requisitos
 
-- SO: Windows 10/11 de 64 bits, o Linux de 64 bits con glibc 2.39 o más reciente. Se sabe que estas distribuciones de Linux funcionan (se necesita Vulkan):
+- SO: Windows 7 o superior de 64 bits, o Linux de 64 bits con glibc 2.39 o más reciente. Se sabe que estas distribuciones de Linux funcionan (se necesita Vulkan):
     - Ubuntu 24.04
     - Linux Mint 22
     - Debian 13

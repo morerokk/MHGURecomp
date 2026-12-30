@@ -55,7 +55,7 @@
 
 ## 系统要求
 
-- 操作系统：64 位 Windows 10/11，或 glibc 2.39 及以上的 64 位 Linux。以下 Linux 发行版已知可以运行（需要 Vulkan 支持）：
+- 操作系统：64 位 Windows 7 或更高版本，或 glibc 2.39 及以上的 64 位 Linux。以下 Linux 发行版已知可以运行（需要 Vulkan 支持）：
     - Ubuntu 24.04
     - Linux Mint 22
     - Debian 13

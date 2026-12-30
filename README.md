@@ -58,7 +58,7 @@ graphics API are reimplemented on Windows, Linux and Android, with Vulkan for re
 
 ## Requirements
 
-- OS: Windows 10/11 64-bit, or Linux 64-bit with glibc 2.39 or newer. The following Linux distros are known to work (Vulkan support required):
+- OS: Windows 7 or higher 64-bit, or Linux 64-bit with glibc 2.39 or newer. The following Linux distros are known to work (Vulkan support required):
     - Ubuntu 24.04
     - Linux Mint 22
     - Debian 13

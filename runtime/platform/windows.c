@@ -307,7 +307,8 @@ bool plat_file_stamp(const char *path, uint64_t *size, int64_t *mtime, int64_t *
     return true;
 }
 
-// The folder's listing through its handle (FileFullDirectoryInfo): what FindFirstFile gives, and ChangeTime as well.
+// The folder's listing through its handle: what FindFirstFile gives, and ChangeTime as well. FileIdBothDirectoryInfo, not
+// the leaner FileFullDirectoryInfo: Windows 7 doesn't have that one, and every folder there counted as unreadable (#628).
 // Names as the narrow (ANSI) file functions give and take them, as FindFirstFileA's were.
 bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     HANDLE h = CreateFileA(dir, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
@@ -316,10 +317,10 @@ bool plat_list_dir(const char *dir, PlatListFn fn, void *arg) {
     enum { BUF = 64 << 10 };
     uint8_t *buf = malloc(BUF);
     bool any = false;
-    while (buf && GetFileInformationByHandleEx(h, FileFullDirectoryInfo, buf, BUF)) {
+    while (buf && GetFileInformationByHandleEx(h, FileIdBothDirectoryInfo, buf, BUF)) {
         any = true;
-        for (const FILE_FULL_DIR_INFO *e = (const FILE_FULL_DIR_INFO *)buf;;
-             e = (const FILE_FULL_DIR_INFO *)((const uint8_t *)e + e->NextEntryOffset)) {
+        for (const FILE_ID_BOTH_DIR_INFO *e = (const FILE_ID_BOTH_DIR_INFO *)buf;;
+             e = (const FILE_ID_BOTH_DIR_INFO *)((const uint8_t *)e + e->NextEntryOffset)) {
             char n[MAX_PATH * 2];
             int len = WideCharToMultiByte(CP_ACP, 0, e->FileName, (int)(e->FileNameLength / 2), n, sizeof n - 1, NULL,
                                           NULL);
