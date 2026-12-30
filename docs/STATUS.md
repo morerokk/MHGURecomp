@@ -163,6 +163,11 @@ alpha test / alpha-to-coverage, primitive restart, vertex buffer size, mip data,
   the dye in "hunter" but "colour 1.000 1.000 1.000" on its draws = the game wrote white; "SENT OTHER" = the GPU got
   something else than the game wrote (ours); "NOT LINKED" = the lights lost the area's settings and stay as they were. Plain
   parts are 1 1 1 too, so compare with a dump from an area that looks right.
+  #569's answer (a player's F10 log, 2026-12-30): "NOT LINKED" in area 1 with the camp's 0.30 / 0.15 lights. The game links
+  the hunter's lights to the new area's settings once per area change; when those aren't there yet they keep the last area's.
+  runtime/hle/charlight.c links them as soon as they are ("[charlight]" in the log when the game's own link failed). Why it
+  is late for some players isn't known: not reproduced by itself, tested with MHGU_CHARLIGHT_MISS=1. #619 (white dyes) is
+  something else: set once, not touched by an area change.
 
 ## Fixed (2026-10-20): holes in dynamic shadows (pending the user's in-game check)
 
