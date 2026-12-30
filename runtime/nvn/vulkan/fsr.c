@@ -1018,9 +1018,13 @@ static bool ctx_make(void) {
     if (ctx) return true;
     if (ctx_failed) return false;
     ffxVkPortableSetLog(ffx_log);  // (FFX's messages, and where a failed creation failed: issue #444's -7)
+    // FFX sees the GPU's wave sizes only with subgroupSizeControlEnabled, and picks its faster Lanczos table by them.
+    // It never asks for a wave size here, so the device feature isn't needed. MHGU_FSR_LUT=0: off
+    const char *lut = getenv("MHGU_FSR_LUT");
     FfxVkPortableDeviceInfo di = {.structSize = sizeof di, .instance = g_vk.inst, .physicalDevice = g_vk.phys,
                                   .device = g_vk.dev, .getDeviceProcAddr = vkGetDeviceProcAddr, .queue = g_vk.queue,
                                   .queueFamilyIndex = g_vk.qfam, .shaderFloat16Enabled = g_vk.fsr_fp16,
+                                  .subgroupSizeControlEnabled = !lut || atoi(lut),
                                   .shaderStorageImageWriteWithoutFormatEnabled = g_vk.fsr_storage_wo_format};
     ctx_ci = (FfxVkPortableUpscaleCreateInfo){.structSize = sizeof ctx_ci, .maxRenderSize = {rw, rh}, .maxOutputSize = {ow, oh}};
     // LDR colour (the post-processed picture, RGBA8), depth 0 near .. 1 far, render-size motion vectors without jitter

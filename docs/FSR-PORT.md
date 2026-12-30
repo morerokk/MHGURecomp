@@ -42,7 +42,8 @@ Default: Off. With FSR off nothing of it runs (every hook point is behind `g_fsr
     FrameGeneration = Off  ; Off / Light / FSR frame generation, 2x (below); takes effect at the next start
 
 With FSR on and Borderless, FSR upscales to the screen (in the picture's shape), not to Resolution. Texture LOD bias
-log2(render / output) on mipmapped samplers (-0.58 at Quality). More test overrides: `MHGU_FSR_ANIMSURF`,
+log2(render / output) - 1 on mipmapped samplers, as in AMD's FSR 3.1 guide (-1.58 at Quality, -1 at NativeAA; SGSR 2
+without the - 1). More test overrides: `MHGU_FSR_ANIMSURF`,
 `MHGU_FSR_SHARPNESS`, `MHGU_FSR_LODBIAS`, `MHGU_FSR_JITTER_SIGN=sx,sy`, `MHGU_FSR_ANIMVIEW=1` (animated-surface tiles
 tinted magenta).
 
@@ -51,7 +52,8 @@ Output size = what the 3D resolution would be without FSR (RenderResolution, or 
 `MHGU_FSR=0|1`, `MHGU_FSR_QUALITY=<name>`, `MHGU_FSR_OBJMOTION=0|1`, `MHGU_FSR_REACTIVE=<0..1>`. Debug: `MHGU_FSR_LOG=1` (a line a second: FSR / scaled frames, history
 resets, camera match, where the HUD started), `MHGU_FSR_MVCHECK=1` (with the log: the motion vector check above),
 `MHGU_FSR_DEBUG=1` (FFX's own input checks), `MHGU_FSR_FP16=0` (FSR 3.1's 32-bit float shaders instead of the 16-bit
-ones; issue #529, static on RADV), `MHGU_JITTER_TEST=x,y` (a constant picture shift, FSR on or off),
+ones), `MHGU_FSR_LUT=0` (FFX's reference filter for the history instead of its Lanczos table; on a Legion Go at Balanced, 2560x1600, the table
+takes the FSR step from 10.3 to 8.5 ms), `MHGU_JITTER_TEST=x,y` (a constant picture shift, FSR on or off),
 `MHGU_JITTER_LOG=1` (every camera capture).
 
 ## Frame generation (FrameGeneration = Light / FSR; runtime/nvn/vulkan/framegen.c)
@@ -220,7 +222,8 @@ Quality vs FSR NativeAA), `cmp_detail_structure.png` / `_ground` / `_distant` (1
 FSR Quality 0.3 / 0.8, NativeAA, Quality at 2880x1620, 4K supersampled), `cmp_pan_structure.png` (camera turning).
 
 Found and fixed:
-- No texture LOD bias: at a lower render size textures were sampled one mip too blurry. Now log2(render / output).
+- No texture LOD bias: at a lower render size textures were sampled one mip too blurry. Then log2(render / output), later with
+  AMD's - 1 for FSR 3.1 (the numbers here are from before it).
 - Sharpness 0.3 too soft: sharpness relative to the 4K supersampled picture (mean gradient, 4 static regions): native
   1080p 0.93-0.98, FSR Quality 0.3 0.70-0.86 (0.58-0.78 without the LOD bias), FSR Quality 0.8 0.89-1.00. Default 0.8.
 - The user's setup (Borderless, Resolution 1920x1080 on a 3440x1440 screen) upscaled 720p to 1080p, which the present
