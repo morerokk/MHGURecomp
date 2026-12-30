@@ -157,6 +157,12 @@ alpha test / alpha-to-coverage, primitive restart, vertex buffer size, mip data,
 - Debug aids: F10 / "dump [n]" (all passes of n frames, depth-only passes as grey + raw float32), run-debug.bat,
   MHGU_DUMP_VERBOSE=1 (targets, pipeline state, sampler, 16 floats of the first fragment uniform buffers per pass),
   MHGU_CB_WATCH=<fs addr>, MHGU_SAMPLER_LOG=1, MHGU_TEX_LOD=n, MHGU_CLEAR_DRAW=1 / F9 (clears as draws).
+  F10 also logs, without any switch, how the characters should look and what was drawn (2026-12-30, issues #569 dark
+  hunters / Palicos and #619 dyes, hair and fur white, neither reproduced here): runtime/hle/chardump.c the hunters' chosen
+  colours and our hunter's three lights, exec.c dump_character each lit draw's colour and lights ("[dump] char"). Read it so:
+  the dye in "hunter" but "colour 1.000 1.000 1.000" on its draws = the game wrote white; "SENT OTHER" = the GPU got
+  something else than the game wrote (ours); "NOT LINKED" = the lights lost the area's settings and stay as they were. Plain
+  parts are 1 1 1 too, so compare with a dump from an area that looks right.
 
 ## Fixed (2026-10-20): holes in dynamic shadows (pending the user's in-game check)
 

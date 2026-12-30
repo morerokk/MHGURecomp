@@ -501,6 +501,11 @@ VkSpan vk_readback(uint64_t size) {
 static struct { uint64_t addr, size, gen; VkSpan span; } gcopy[GCOPY_TAB];
 static uint64_t gcopy_gen = 1;  // bumped per submission and when guest memory is written mid-list
 static void guest_copy_new_submission(void) { gcopy_gen++; }
+static const void *guest_copy_sent(uint64_t addr, uint64_t size) {  // (debug) this submission's copy, NULL if not there any more
+    uint64_t h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
+    uint32_t slot = (uint32_t)(h ^ (h >> 32)) & (GCOPY_TAB - 1);
+    return gcopy[slot].gen == gcopy_gen && gcopy[slot].addr == addr && gcopy[slot].size == size ? gcopy[slot].span.ptr : NULL;
+}
 static VkSpan guest_copy(uint64_t addr, uint64_t size) {
     uint64_t h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
     uint32_t slot = (uint32_t)(h ^ (h >> 32)) & (GCOPY_TAB - 1);
@@ -3857,6 +3862,40 @@ static bool ui_edge_nudge(float *m) {
     return moved;
 }
 
+// (debug) F10: each lit draw's material colour and lights (issues #569, #619; what they should be: hle/chardump.c). The game
+// writes these blocks for every draw. 10: the material, floats 1-3 its colour (a dye, hair, skin, fur; white: none). 11: up to
+// 8 lights of 12 float4: direction in 1, colour x (1 + balance) in 2. 9: float4 3-5 the sky light (w its mean). "sent": the GPU's
+// copy of the block is the same as the game's memory now; "SENT OTHER": not, with the colour the GPU has.
+static void dump_character(ShaderInfo *fi, uint64_t hash, uint32_t count) {
+    if ((~fi->cbuf_mask & (1u << 10 | 1u << 11)) || fi->cbuf_size[10] < 0xC0) return;
+    const float *f[2];
+    char sent[2][64];
+    for (int i = 0; i < 2; i++) {
+        Range r = st.ubuf[1][10 + i - 3];
+        uint64_t size = fi->cbuf_size[10 + i];  // (as cbuf_info)
+        if ((fi->cbuf_dynamic & (1u << (10 + i))) && r.size) size = r.size > 0x10000 ? 0x10000 : r.size;
+        if (size > r.size && r.size) size = r.size;
+        if (size < 0x30) return;
+        if (!guest_range_ok(r.addr, size < 0x600 ? 0x600 : size)) { LOG("[dump] char %016llx count %u: block %d MISSING (%llx)\n", (unsigned long long)hash, count, 10 + i, (unsigned long long)r.addr); return; }
+        f[i] = (const float *)G2H((uint32_t)r.addr);
+        const float *g = guest_copy_sent(r.addr, size);
+        if (!g) snprintf(sent[i], sizeof sent[i], "sent ?");
+        else if (!memcmp(g, f[i], size)) snprintf(sent[i], sizeof sent[i], "sent");
+        else snprintf(sent[i], sizeof sent[i], "SENT OTHER %.3f %.3f %.3f", g[i ? 8 : 1], g[i ? 9 : 2], g[i ? 10 : 3]);
+    }
+    char lights[300] = "";
+    int n = 0;
+    for (int l = 0; l < 8; l++) {
+        const float *c = f[1] + 48 * l + 8;
+        if (c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f) n += snprintf(lights + n, sizeof lights - n, " %.3g/%.3g/%.3g", c[0], c[1], c[2]);
+        if (n > (int)sizeof lights - 40) break;
+    }
+    Range sky = st.ubuf[1][9 - 3];
+    const float *s = guest_range_ok(sky.addr, 0x60) ? (const float *)G2H((uint32_t)sky.addr) : NULL;
+    LOG("[dump] char %016llx count %u: colour %.3f %.3f %.3f %s | lights%s %s | sky %.3g %.3g %.3g\n", (unsigned long long)hash, count,
+        f[0][1], f[0][2], f[0][3], sent[0], n ? lights : " NONE", sent[1], s ? s[15] : 0, s ? s[19] : 0, s ? s[23] : 0);
+}
+
 // Constant buffer k of a stage: 0 the driver's (storage buffer table, compute group counts), 1 the compiler constants
 // stored after the shader code, 3.. the game's bound uniform buffers. Copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
@@ -5065,6 +5104,7 @@ static void draw(CmdRec *r, bool indexed) {
             (unsigned long long)st.program->stages[0].code_addr, (unsigned long long)st.program->stages[1].code_addr,
             (unsigned long long)prog_fs_hash(pr), count, inst, mode, k.depth_test, k.depth_write, k.depth_op, k.stencil_test,
             k.blend_on, dump_draw_info);
+    if (g_dump_active && st.rt.ncolor) dump_character(pr->fi, prog_fs_hash(pr), count);
     if (g_dump_active && !st.rt.ncolor && getenv("MHGU_DUMP_VERBOSE")) {  // (debug) depth-only passes: every draw
         Range v0 = st.vbuf[k.attr_bind[0] < 16 ? k.attr_bind[0] : 0];
         LOG("[dump]   draw vs %llx vp %.0f,%.0f %.0fx%.0f sc %d,%d %dx%d count %u inst %u vb %llx clamp %d\n",
