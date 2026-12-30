@@ -3312,3 +3312,18 @@ again, so a crash right after doesn't lose it. One line a stay, another when the
 most 4, so a game that says a new one each time can't push the others out. At 64 KB (some 1000 lines) the older half
 goes. Never in log.txt, which players post. Not in it: games with FriendRequests Off (they send no hello), crossplay
 players, games older than link version 4. The code is what the other game says: a modified one can say another's.
+
+## FSR 3.1: static on RADV fixed, faster filter, sharper textures (PR 629 + 630, 2026-12-30)
+Issue #529: AMD's Vulkan backend put FSR's own textures in protected (encrypted) memory on RADV with TMZ (Phoenix APUs), so
+they read back as noise. Protected types are now skipped (docs/FSR-PORT.md, "Static on RADV"). Confirmed by the PR's author
+on a Legion Go; it can't be reproduced on NVIDIA or on Windows. On an older build `RADV_DEBUG=notmz` avoids it.
+
+FFX now gets the GPU's wave sizes and so uses its Lanczos table on AMD: ~1 ms less a frame on a 9800X3D's graphics (Balanced
+to 1920x1080, `gpuprof`, run-to-run noise ~0.5 ms). `MHGU_FSR_LUT=0`: the old filter. The texture LOD bias has the - 1 of AMD's
+guide, NativeAA included (0 -> -1): `MHGU_FSR_LODBIAS=0` at NativeAA, -0.58 at Quality give the old look. Compared in town and
+quest 101: more detail on the ground and wood, the HUD the same, a little more frame-to-frame change standing still (median
+0.34-0.38 of 255, before 0.24-0.30). The validation layer reports the same as before on NVIDIA and AMD, frame generation on.
+Untested: shimmer while moving (measured), Intel, Android.
+
+`make test-fsr` (the backend's memory types, the upscaler's jobs) builds on Windows too: MinGW's header, and stand-ins for the
+functions the memory test never calls.

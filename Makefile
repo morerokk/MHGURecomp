@@ -315,7 +315,8 @@ test-sgsr2:
 
 # Host-only tests of the vendored FSR 3.1 sources (no GPU, no game dump): the Vulkan backend's memory types
 # and the upscaler's job schedule.
-FSR_TEST := $(CXX) -std=c++17 -O1 -w -include $(FSR)/src/ffx_1_1_4_portability.hpp -DFFX_FSR3UPSCALER=1 $(LIB_INC) \
+FSR_TEST := $(CXX) -std=c++17 -O1 -w -include $(FSR)/src/$(if $(filter windows,$(PLATFORM)),ffx_mingw_portability.hpp,ffx_1_1_4_portability.hpp) \
+            -DFFX_FSR3UPSCALER=1 $(LIB_INC) \
             $(addprefix -I$(FFX)/,include src/shared src/components src/backends/shared src/backends/shared/blob_accessors)
 .PHONY: test-fsr
 test-fsr:

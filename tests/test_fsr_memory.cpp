@@ -1,5 +1,6 @@
 // Memory type selection of the FidelityFX Vulkan backend, on RADV's type list for a TMZ-capable APU (#529).
 #include <cassert>
+#include <cstdlib>
 #include <vulkan/vulkan.h>
 
 uint32_t findMemoryTypeIndex(VkPhysicalDevice, VkMemoryRequirements, VkMemoryPropertyFlags, VkBool32, VkMemoryPropertyFlags&);
@@ -16,6 +17,14 @@ extern "C" VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties(VkPhys
     *p = {};
     for (VkMemoryPropertyFlags flags : types) p->memoryTypes[p->memoryTypeCount++].propertyFlags = flags;
 }
+
+#ifdef _WIN32
+// MinGW's linker wants every function the backend names, also in the parts --gc-sections then drops: stand-ins, never called.
+#define UNUSED(name) extern "C" void unused_##name() __asm__(#name); extern "C" void unused_##name() { abort(); }
+UNUSED(ffxBreadcrumbsAppendList) UNUSED(ffxGetPermutationBlobByIndex) UNUSED(ffxIsWave64) UNUSED(ffxVkPortableNoteError)
+UNUSED(vkCreateBuffer) UNUSED(vkEnumerateDeviceExtensionProperties) UNUSED(vkGetDeviceProcAddr) UNUSED(vkGetPhysicalDeviceFeatures)
+UNUSED(vkGetPhysicalDeviceFeatures2) UNUSED(vkGetPhysicalDeviceProperties) UNUSED(vkGetPhysicalDeviceProperties2)
+#endif
 
 int main() {
     int device;
