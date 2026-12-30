@@ -759,6 +759,17 @@ Fixed after the merge (2026-12-29), all found with 2-3 instances:
     out with the monster's place and heading of now, and every one with its HP of now (send_em_action): within 300 units.
   Vanilla has three quests there (11319, 90016, 1011037); mods with their own map on that stage use the same fort and Dragonator.
   Rig: C:\MHGURecompile\scratch-siege (mkquest.py puts 11319 under a number the test save can post; siege.py).
+Monsters ignored whoever had posted the quest (0.25.0 to 0.25.2, reported 2026-12-30 as "only attacks the player who accepts the
+quest"; fixed the same day). sEnemy +0x25ac has a bit per slot for hunters the monsters leave alone, made anew every update
+(0x2692ac): a hunter counts only while their own quest record is at "departed" (0x3e29f4, then 0x3e2f64). The poster's game runs
+the large monsters, and there our open quest's record is at "recruiting": its own hunter's attention score was 0 on every update
+and the target pickers (0x2c5b14) left them out, alone in an online quest too. 0x3e29f4 now says yes for our own slot while the
+record is at "recruiting" by us (departed()); it is also asked for who is present and who left (0x5c06b4, 0x5c0d20). With
+LateJoin switched off during such a quest the record stayed at "recruiting" to its end; now it goes back to "departed".
+Measured on the poster's game (two instances, both hunters beside the monster; samples with a hunter as the target, poster /
+joiner): 0.25.2 0 / 71, after a late join 0 / 26, everything off 44 / 42, the joiner on 0.24.1 (the quest stays closed, so no
+bug) 15 / 22, a 0.24.1 poster 14 / 14, a 0.23.0 joiner 12 / 12 or poster 8 / 16; fixed 22 / 17, after a late join 16 / 17. The Forge plugin made from this file has the same bug until it is made anew.
+Rig: C:\MHGURecompile\scratch-target (tgt.py <run> <on|off|late:on|tog:on> <s>).
 The quest's host leaving (abandon, or its game closed) needs nothing: the quest goes on for the others as in the original game,
 another game runs the monsters after a few seconds, and it can be finished, by a late joiner alone too. Nobody can join late
 any more then.

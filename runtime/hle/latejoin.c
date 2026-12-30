@@ -51,6 +51,8 @@
 #define FN_LIST       0x003e1c04u  // (net): the records -> the Quest Board's four entries
 #define FN_BOARD      0x0081171cu  // (widget, chosen row, 4 entries): the Quest Board's list is drawn
 #define FN_GAME_TEXT  0x0075bc7cu  // (texts, file, id) -> char *
+#define FN_DEPARTED   0x003e29f4u  // (net, slot): that player's own record is at "departed"
+#define FN_LINK       0x00da84f0u  // (the session, below) -> it, 0 while there is none
 #define FN_HUD        0x00866324u  // (uUIHud): the list of who is in the quest is made anew
 #define FN_MESSAGE    0x00427b3cu  // (sNetwork, kind) -> what sends that kind of message (+0x24 its id), 0: can't now
 #define FN_POST       0x00bfc3d8u  // (that, its id, message, flags, to) -> FN_SEND
@@ -67,6 +69,7 @@
 #define G_ENEMIES     0x01a51fe0u  // sEnemy *: +0x1c ten monsters
 #define EM_STATUS     0x1428u      //   a monster: its status block: +0x40 where it is, +0x50 three u32: how it is turned, +0x1b6 u16 its
                                    //   number, +0x370 its HP
+#define G_SESSION     0x01a393c4u  // -> -> (+0x41cc: the number of its state in the net object: 24 bytes each, +0x5c 3 = up)
 #define G_COLOURS     0x01a38bd8u
 #define G_SELECTOR    0x01a8ae38u  // sQuestSelector *
 #define SEL_HUNTERS   0xd750u      //   the quest's hunters (counts the newcomers too)
@@ -227,6 +230,7 @@ static bool g_had_late;            // somebody came late to the quest we are in 
 static bool g_clock_asked;         // newcomer: the others asked for our quest clock, which hasn't started yet
 static uint64_t g_stage_from;      //   ... StageInfo counts from here on (the objects' messages are here by then); 0: our hunt isn't on yet
 static bool g_stage_done;          //   ... and was taken: once, from there on it is the game's own
+static bool g_reopened;            // host: our quest is on and its record is back at "recruiting", by us
 static uint64_t g_departed;        // when our quest began
 static int g_drawn = -1, g_ribbons;  // while the board is drawn: the next row with a ribbon; which of them are open (a bit each)
 
@@ -623,14 +627,16 @@ static void keep_records(Cpu *c) {
     // with others has the quest in the own record too, and 0x5c0d20 takes one whose record isn't at "departed" for gone.
     uint32_t r = record(me), st = LD32(r + REC_STATE), id = LD32(r + REC_QUEST);
     if (st == 0) g_own_quest = 0;
+    if (st != 1 || !quest) g_reopened = false;
     if (st == 1 && !quest) g_departed = plat_now_ns();  // (until it departs)
-    if (st == 1 && quest && !quest_open()) ST32(r + REC_STATE, 2);
+    if (st == 1 && quest && !quest_open()) ST32(r + REC_STATE, 2), g_reopened = false;
     else if (st == 1) g_own_quest = id, g_own_places = LD32(r + REC_PLACES);
     else if (st == 2 && id && id == g_own_quest && quest_open()) {
         // (whoever had signed up but wasn't at the gate was left behind, their game dropped it: the place is free again)
         if (!g_restart) g_own_places &= ~0xff00u | (g_own_places >> 8 & 0xff00u);
         g_restart = false;
         ST32(r + REC_PLACES, g_own_places);
+        g_reopened = true;  // (first: departed() is asked on other threads)
         ST32(r + REC_STATE, 1);
     }
     if (quest || LD32(r + REC_STATE) == 2) return;
@@ -665,6 +671,17 @@ static void keep_records(Cpu *c) {
             g_touched &= ~bit;
         }
     }
+}
+
+// The game asks the own record of each player whether they are in the quest: who is present, who left, and whom the monsters go
+// for (sEnemy +0x25ac, made anew every update by 0x2692ac: a hunter who isn't in the quest has no attention score and is never
+// a target). With our record back at "recruiting" we weren't: monsters ignored whoever had posted the quest. Here we are.
+static void departed(Cpu *c) {
+    uint32_t net = c->r[0], slot = c->r[1];
+    fnhook_call_original(c, FN_DEPARTED);
+    if (c->r[0] || !g_reopened || slot != own() || !in_quest()) return;
+    uint32_t r = record(slot), up = CALL(FN_LINK, global(G_SESSION), 0, 0, 0);
+    if (r && LD32(r + REC_STATE) == 1 && sane(up) && LD32(net + 24 * LD32(up + 0x41cc) + 0x5c) == 3) RET(1);
 }
 
 // The board shows a quest once: the first record at "departed" takes everybody with the same id into its entry. Whoever left
@@ -1112,6 +1129,9 @@ void latejoin_tick(Cpu *c) {
     bool on = active();
     if (!on) {
         if (was) {
+            uint32_t r = record(own());  // (switched off in our open quest: departed again, as it was)
+            if (g_reopened && r && in_quest() && LD32(r + REC_STATE) == 1) ST32(r + REC_STATE, 2);
+            g_reopened = false;
             for (uint32_t i = 0; i < 4; i++) forget(i);
             g_we_late = g_was_quest = g_restart = false, g_late = g_rebuild = g_opened = g_touched = g_signed = g_own_quest = g_recolour = g_started_with = 0, g_start_at = 0;
             g_clock_asked = g_had_late = false, g_came_to = -1, g_behind = 0;
@@ -1150,7 +1170,7 @@ void latejoin_init(void) {
         {FN_LOADED, loaded, "latejoin:loaded"},    {FN_EM_ACTION, em_action, "latejoin:em_action"},
         {FN_HUD, hud, "latejoin:hud"},             {FN_BOARD, board, "latejoin:board"},
         {FN_LIST, list, "latejoin:list"},          {FN_CLOCK, clock_message, "latejoin:clock"},
-        {FN_END, quest_end, "latejoin:end"},
+        {FN_END, quest_end, "latejoin:end"},       {FN_DEPARTED, departed, "latejoin:departed"},
         {FN_GAME_TEXT, game_text, "latejoin:text"},
     };
     for (size_t i = 0; i < sizeof hooks / sizeof *hooks; i++) fnhook_set(hooks[i].fn, hle_register(hooks[i].name, hooks[i].to));
