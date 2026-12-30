@@ -313,6 +313,16 @@ test-sgsr2:
 	$(CC) -std=c11 -O2 -Iruntime tests/test_sgsr2.c -lm -o $(O)/settings-test/test-sgsr2$(if $(filter windows,$(PLATFORM)),.exe)
 	$(O)/settings-test/test-sgsr2$(if $(filter windows,$(PLATFORM)),.exe)
 
+# Host-only tests of the vendored FSR 3.1 sources (no GPU, no game dump): the Vulkan backend's memory types.
+FSR_TEST := $(CXX) -std=c++17 -O1 -w -include $(FSR)/src/ffx_1_1_4_portability.hpp -DFFX_FSR3UPSCALER=1 $(LIB_INC) \
+            $(addprefix -I$(FFX)/,include src/shared src/components src/backends/shared src/backends/shared/blob_accessors)
+.PHONY: test-fsr
+test-fsr:
+	@mkdir -p $(O)/fsr-test
+	$(FSR_TEST) -ffunction-sections -fdata-sections tests/test_fsr_memory.cpp $(FFX)/src/backends/vk/ffx_vk.cpp \
+	  $(addprefix $(FFX)/src/shared/,ffx_message.cpp ffx_assert.cpp) -Wl,--gc-sections -o $(O)/fsr-test/memory$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/fsr-test/memory$(if $(filter windows,$(PLATFORM)),.exe)
+
 # Host-only test of game-action rebinding (runtime/actions.c): ini, sampling, and the golden property of the defaults.
 .PHONY: test-actions
 test-actions: $(LIB_STAMPS)

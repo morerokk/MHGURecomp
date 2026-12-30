@@ -62,7 +62,10 @@ Nine vendored files have narrow Linux/compute-only or correctness changes:
   physical extension support. Without that opt-in, all memory types carrying
   `VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD` are excluded (including the
   general allocator, uniform-buffer fallback, and Breadcrumbs path), avoiding
-  `VUID-VkMemoryAllocateInfo-memoryTypeIndex-02790`. Requested memory property
+  `VUID-VkMemoryAllocateInfo-memoryTypeIndex-02790`. Protected memory types are
+  always excluded: upstream keeps the last matching type, which on RADV with TMZ
+  is an encrypted one, so every internal texture read back as noise (#529).
+  Requested memory property
   sets must also match in full rather than matching any one requested bit.
   Other optional capabilities are likewise enabled only from application
   metadata describing the logical device/instance. Physical support alone no

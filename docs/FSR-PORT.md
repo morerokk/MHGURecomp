@@ -358,3 +358,19 @@ needs. The upscaler itself is called from one place: `run_fsr` in `fsr.c` prepar
 (`[Upscaler] Method`: FSR 3.1 or, since 2026-11-26, Qualcomm's SGSR 2; see `docs/SGSR2-PORT.md`). SGSR 2 needs no reactive mask and no sharpening:
 its velocity input is only the moving objects' vectors, with static pixels reprojected from depth. A DLSS backend (NVIDIA, via NGX or Streamline on
 Vulkan) could be added the same way by someone with an NVIDIA RTX card. The author has no such card, so it is neither implemented nor tested.
+
+## Static on RADV (#529)
+
+**Cause.** AMD's Vulkan backend (`findMemoryTypeIndex` in `ffx_vk.cpp`) keeps the *last* memory type that matches, without looking at
+`VK_MEMORY_PROPERTY_PROTECTED_BIT`. RADV with TMZ lists its protected (encrypted) device-local types after the normal ones and offers them for
+ordinary images too (Mesa 26.3.3, `radv_device.c`). FSR's internal textures landed in encrypted memory, which unprotected shaders read as random
+data. Linux enables TMZ by default on GC 11.0.1 (Phoenix: Ryzen Z1 Extreme, 7x40) and leaves it off on most other chips, so few machines show it.
+SGSR 2 is not affected: its images come from VMA.
+
+**Fix.** Both memory pickers (the backend's and `ffx_vk_fsr3_portable.cpp`'s) skip protected types. Confirmed on a Legion Go (Z1 Extreme, Mesa
+26.3.3). On a build without it `RADV_DEBUG=notmz` should remove the static, and `vulkaninfo | grep PROTECTED` shows whether a machine is exposed.
+
+**How it was found.** Shown one by one, the colour input, dilated depth and dilated motion were clean and current luminance was noise, although one
+shader writes the last three: the clean images are allocated by our wrapper or by VMA, the noisy ones by the backend.
+
+`make test-fsr` checks the memory type choice against RADV's list, without a GPU.
