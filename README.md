@@ -217,10 +217,12 @@ The settings menu has an **Android** tab (the last one) for what the device's fi
   around the mod), or the patch files (`.pchtxt`, `.ips`) aren't in an `exefs` folder, it says so and offers to fix it
   while importing (the files are only moved, never changed). A zip with none of those folders is flagged as not
   looking like a mod, and you can still import it. Close and reopen the app to load the mod.
-- **Vulkan driver:** runs the game on this device's own Vulkan driver (the default) or on one you supply, such as a
-  Mesa Turnip build for Adreno GPUs. **Import driver (.zip)** unpacks a driver zip into `drivers/<name>/` in the app's
-  folder; pick it from the list and the app restarts on it. A driver that can't be opened is logged and the game starts
-  on the system driver. Details: [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md).
+- **Vulkan driver:** the default is your device's own driver. For a compatible driver from a trusted source, such as a
+  Mesa Turnip build for an Adreno GPU, choose **Import driver (.zip)...** and select the zip without unpacking it.
+  If you saved it with [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/en.md), look in the creator's folder.
+  The app unpacks it into its own `drivers/<name>/` folder and selects it. Tap **OK**, then reopen the app.
+  Choosing a driver already in the list restarts the app for you. If the driver can't be opened, the game logs the
+  error and uses the system driver. See [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md).
 
 The FPS counter has a **Battery indicator** next to it (Graphics & Audio): off, in the FPS counter's box, or in a box of
 its own.

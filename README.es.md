@@ -226,11 +226,12 @@ pueden hacer en `Android/data`:
   `.ips`) no están en una carpeta `exefs`, te lo dice y ofrece arreglarlo al importar (los archivos solo se mueven,
   nunca se modifican). Un zip sin ninguna de esas carpetas se marca como que no parece un mod, y aun así puedes
   importarlo. Cierra y vuelve a abrir la app para cargar el mod.
-- **Controlador Vulkan:** ejecuta el juego con el controlador Vulkan del propio dispositivo (por defecto) o con uno que
-  aportes tú, como una compilación de Mesa Turnip para GPU Adreno. **Import driver (.zip)** descomprime el zip de un
-  controlador en `drivers/<nombre>/` dentro de la carpeta de la app; elígelo en la lista y la app se reinicia con él.
-  Si un controlador no se puede abrir, se anota en el registro y el juego arranca con el del sistema. Detalles:
-  [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md).
+- **Controlador Vulkan:** por defecto se usa el del dispositivo. Si tienes un controlador compatible de una fuente
+  de confianza, como Mesa Turnip para una GPU Adreno, pulsa **Import driver (.zip)...** y elige el ZIP sin descomprimirlo.
+  Si lo guardaste con [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/es.md), busca la carpeta del creador.
+  La app lo descomprime en su carpeta interna `drivers/<nombre>/` y lo deja seleccionado. Pulsa **OK** y vuelve a abrir la app.
+  Si eliges un controlador que ya está en la lista, la app se reinicia sola. Si no se puede abrir el controlador,
+  el juego registra el error y usa el del sistema. Más detalles en [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md).
 
 El contador de FPS tiene un **Indicador de batería** al lado (Gráficos y audio): desactivado, dentro del recuadro del
 contador de FPS o en un recuadro propio.

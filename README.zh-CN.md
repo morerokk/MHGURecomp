@@ -175,7 +175,7 @@
 - **游戏文件文件夹**（Game files folder）：在原位置使用游戏文件（即首次启动时的 **Use where they are**），例如在 U 盘或 SD 卡上。Android 会要求你开启“所有文件访问权限”。按「保存」后重新启动应用。**使用应用文件夹** 可恢复默认设置。
 - **导入游戏文件**（Import game files）：与首次启动时相同的导入（见上文），用于替换游戏文件。导入后它们也会取代已设置的游戏文件文件夹。
 - **导入模组（zip）** 和 **导入模组（文件夹）**（Import mod (zip) / Import mod (folder)）：从设备上任意位置选择一个模组的 `.zip` 或文件夹，应用会把它放进 `mods/`。它会先检查目录结构：游戏会在模组文件夹中最多往下三层的 `romfs`、`exefs` 或 `nativeNX` 文件夹里查找模组文件。如果文件埋得更深（zip 中模组外面还包了几层文件夹），或者补丁文件（`.pchtxt`、`.ips`）不在 `exefs` 文件夹中，应用会提示，并可在导入时帮你修正（文件只会被移动，绝不会被修改）。如果 zip 中这些文件夹一个都没有，会被标记为看起来不像模组，但你仍然可以导入。关闭并重新打开应用即可加载该模组。
-- **Vulkan 驱动**（Vulkan driver）：让游戏使用本设备自带的 Vulkan 驱动（默认），或你提供的驱动，例如适用于 Adreno GPU 的 Mesa Turnip 构建。**Import driver (.zip)** 会把驱动 zip 解压到应用文件夹中的 `drivers/<名称>/`；在列表中选中后，应用会用它重新启动。无法打开的驱动会记录到日志，游戏改用系统驱动启动。详情见 [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md)。
+- **Vulkan 驱动**（Vulkan driver）：默认使用设备的系统驱动。如果已从可信来源下载了适配 GPU 的驱动（例如适用于 Adreno 的 Mesa Turnip），请点 **Import driver (.zip)...**，直接选择 ZIP 文件，无需解压。用 [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/zh-Hans.md) 保存的文件在对应开发者的文件夹中。应用会将驱动解压到内部的 `drivers/<名称>/` 文件夹并自动选中。点 **OK** 后，重新打开应用即可。如果改选列表中已有的驱动，应用会自动重启。若无法打开驱动，游戏会记录错误并改用系统驱动。详见 [docs/CUSTOM-DRIVERS.md](docs/CUSTOM-DRIVERS.md)。
 
 帧率显示旁边有一个 **电量指示**（Battery indicator，在「画面与音频」中）：可设为关闭、显示在帧率框内，或单独显示在一个框里。
 
