@@ -2379,7 +2379,7 @@ static void frame_update(Cpu *c) {
     fnhook_call_original(c, text_addr(OFF_UPDATE));
     uint32_t ret[2] = {c->r[0], c->r[1]};
     float dt = LDF(self + 0x68), s0 = c->v.f[0];
-    __atomic_add_fetch(&frame_no, 1, __ATOMIC_RELAXED);
+    if (__atomic_add_fetch(&frame_no, 1, __ATOMIC_RELAXED) == 1) loader_capture_dispatch();
     reload_plugins(c);
     for (int i = 0; i < nplugins; i++) {
         if (!plugins[i].active || !plugins[i].on_update) continue;

@@ -281,6 +281,26 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin, int first) {
 static struct { uint32_t slot, original; } *main_imports;
 static unsigned nimports;
 
+// The game also populates dispatch tables at runtime (e.g. NVN). Save the host
+// functions before the first plugin update so reload cannot chain old detours.
+void loader_capture_dispatch(void) {
+    const Module *m = &g_modules[0];
+    uint32_t end = m->base + m->data_off + m->data_size;
+    unsigned capacity = nimports;
+    for (uint32_t slot = end - m->bss_size; slot + 4 <= end; slot += 4) {
+        uint32_t fn = LD32(slot);
+        if (fn - HLE_BASE >= HLE_SIZE || (fn & 15)) continue;
+        if (nimports == capacity) {
+            capacity += 256;
+            void *p = realloc(main_imports, capacity * sizeof *main_imports);
+            if (!p) FATAL("cannot record dispatch tables\n");
+            main_imports = p;
+        }
+        main_imports[nimports].slot = slot;
+        main_imports[nimports++].original = fn;
+    }
+}
+
 void loader_restore_imports(const Module *plugin) {
     for (unsigned i = 0; i < nimports; i++) {
         uint32_t slot = main_imports[i].slot;
