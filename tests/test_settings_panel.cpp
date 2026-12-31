@@ -79,6 +79,14 @@ extern "C" const char *ldn_friend_invite(const char *) { return nullptr; }
 extern "C" int ldn_friend_requests(LdnRequest *, int) { return 0; }
 extern "C" void ldn_friend_request_answer(const char *, bool) {}
 extern "C" int ldn_hub_hunters(LdnHunter *, int) { return 0; }
+extern "C" int ldn_rooms_found(LdnFoundRoom *out, int max) {
+    if (!out || max < 2) return 0;
+    snprintf(out[0].host, sizeof out[0].host, "Vanilla Host");
+    out[0].kind = ROOM_KIND_NO_MODS;
+    snprintf(out[1].host, sizeof out[1].host, "Modded Host");
+    out[1].kind = ROOM_KIND_MODDED;
+    return 2;
+}
 extern "C" bool forge_plugins_have(int) { return false; }  // (no Forge plugins started)
 extern "C" int forge_plugin_titles(const char **, int) { return 0; }
 // (cheats.c: a master code and two that can be turned off, until the test reads the list again)
@@ -673,6 +681,15 @@ int main() {
     selected("volume");
     tab();
     tab();
+    selected("port");
+    // Room types: the row exists and the last search's marked hubs are listed with their host names.
+    down_to("room.type");
+    selected("room.type");
+    down_to("rooms.0");
+    selected("rooms.0");
+    down_to("rooms.1");
+    selected("rooms.1");
+    press(ImGuiKey_Home);
     selected("port");
     confirm();
     selected("port");

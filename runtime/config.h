@@ -120,6 +120,7 @@ typedef struct {
     int ldn_direct;           // [Multiplayer] Direct: in an internet hub, game packets go straight between the players when
                               // their routers let them (hole punching; they see each other's IP address), else through the server
     int ldn_autokick;         // [Multiplayer] AutokickCheaters: our hub's host kicks players caught with a mod it lacks (net/hitsync.c, net/ldn.c)
+    int room_type;            // [Multiplayer] RoomType: ROOM_SETTING_*: kind of hub this game creates (net/roomkind.c, net/ldn.c)
     int ldn_friend_requests;  // [Multiplayer] FriendRequests: get friend requests and share the friend code in hubs (net/ldn.c)
     int ldn_friend_online_notices;  // [Multiplayer] FriendOnlineNotices: a notice when a friend comes online (net/ldn.c)
     int ldn_friend_hub_notices;     // [Multiplayer] FriendHubNotices: a notice when a friend opens a hub (net/ldn.c)
@@ -367,6 +368,7 @@ int config_live_sync_small_monsters(void);  // [Multiplayer] SyncSmallMonsters (
 int config_live_late_join(void);         // [Multiplayer] LateJoin (hle/latejoin.c)
 int config_live_lag_compensation(void);  // [Multiplayer] LagCompensation (net/hitsync.c)
 int config_live_autokick(void);          // [Multiplayer] AutokickCheaters (net/hitsync.c)
+int config_live_room_type(void);         // [Multiplayer] RoomType: ROOM_SETTING_* (net/ldn.c)
 int config_live_save_backups(void);     // [Save Backups] BackupsKept while Backups is on, else 0 (services/fs.c)
 int config_live_bonus_content(void);    // [Bonus Content] BonusContent: each time the game opens a save (services/bonus.c)
 int config_live_discord(void);         // [Discord] RichPresence

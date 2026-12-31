@@ -40,14 +40,17 @@
 #include <string.h>
 
 #include "../../updater/updater.h"  // (sha256)
+#include "../cheats.h"
 #include "../config.h"
 #include "../hle.h"
 #include "../kernel.h"
+#include "../mods.h"
 #include "../overlay.h"
 #include "../settings_locale.h"
 #include "discord.h"  // (presence_hunter_name)
 #include "modlist.h"
 #include "net.h"
+#include "roomkind.h"
 #include "room.h"
 #include "ryuldn.h"
 #include "xbridge.h"
@@ -302,6 +305,7 @@ static struct {
     int port;  // [Multiplayer] Port as it was when this hub started (a Save changes the next hub's, not this one's)
     bool ryu;              // the network is a lobby on a Ryujinx LDN server (ryuldn.c): no link of our own
     bool room;             // the network lives in a suyu-family room (room.c)
+    uint8_t room_kind;     // ROOM_KIND_* this hub advertises (roomkind.h; fixed when created)
     bool room_client[MAX_NODES];   // room host: node i is a member that connected
     uint8_t room_cip[MAX_NODES][4];
     uint32_t ryu_mask;     // its subnet mask
@@ -346,6 +350,32 @@ static void mods_aux_received(const uint8_t *m, uint32_t len);
 static struct { uint8_t bssid[6], session[16]; struct sockaddr_in addr; uint64_t hub; int ryu, room; uint16_t ver;
                 char code[CODE_LEN + 1]; uint8_t info[NETINFO_SIZE]; } found[MAX_FOUND];  // ryu: the Ryujinx server's index + 1
 static int nfound;
+static uint16_t rd16(const uint8_t *p);
+static void wr16(uint8_t *p, uint16_t v);
+
+// ---- room types (roomkind.h): host declaration carried at the end of the hub's advertise data
+static uint8_t own_room_kind(int *forge_mods, int *cheats) {
+    int fm = mods_loaded(NULL, 0);
+    int ch = cheats_running(NULL, NULL, 0);
+    if (forge_mods) *forge_mods = fm;
+    if (cheats) *cheats = ch;
+    return roomkind_resolve(config_live_room_type(), fm, ch, 0);
+}
+
+static const char *room_kind_name(uint8_t kind) {
+    return kind == ROOM_KIND_MODDED ? "Modded" : kind == ROOM_KIND_NO_MODS ? "NoMods" : "Unmarked";
+}
+
+static uint16_t room_info_advertise(uint8_t *info, const uint8_t *raw, uint16_t len, uint8_t kind) {
+    memset(info + NI_ADV, 0, ADV_MAX);
+    uint16_t n = roomkind_advertise(raw, len, kind, info + NI_ADV, ADV_MAX);
+    wr16(info + NI_ADV_SIZE, n);
+    return n;
+}
+
+static uint8_t info_room_kind(const uint8_t *info) {
+    return roomkind_adv_kind(info + NI_ADV, rd16(info + NI_ADV_SIZE));
+}
 
 static void signal_change(void) {
     if (!L.ev) return;
@@ -2048,6 +2078,27 @@ bool ldn_session_code(char *out, size_t size) {
 static bool hunt_search(const uint8_t *info) {
     const uint8_t *adv = info + NI_ADV;
     return info[NI_NODE_MAX] == 2 && rd16(info + NI_ADV_SIZE) > 0x1C && adv[0x1C] == 0xFF;
+}
+
+// The network settings page: hubs from the last Scan, in the order the game received them, with the kind each host
+// marked its hub as. Hunter Search networks are left out (they are searches, not hubs).
+int ldn_rooms_found(LdnFoundRoom *out, int max) {
+    if (!out || max <= 0) return 0;
+    int rows = __atomic_load_n(&nfound, __ATOMIC_ACQUIRE), n = 0;
+    if (rows > MAX_FOUND) rows = MAX_FOUND;
+    for (int i = 0; i < rows && n < max; i++) {
+        const uint8_t *info = found[i].info, *nd = info + NI_NODES;
+        if (hunt_search(info)) continue;
+        size_t j = 0;
+        for (; j < 32 && nd[NODE_NAME + j]; j++) {
+            uint8_t c = nd[NODE_NAME + j];
+            out[n].host[j] = c < 0x20 || c == 0x7F ? '?' : (char)c;
+        }
+        out[n].host[j] = 0;
+        out[n].kind = info_room_kind(info);
+        n++;
+    }
+    return n;
 }
 
 // Join by code (invites): the hub a session code names, found on the hub server (FIND). The game then joins it by
@@ -3953,15 +4004,28 @@ HLE_FUNC("_ZN2nn3ldn16CloseAccessPointEv", ldn_close_ap) { NTRACE(); LDN_CALL();
 static uint32_t create_ryu(const uint8_t *cfg, const uint8_t *sec, const uint8_t *user) {
     uint8_t info[NETINFO_SIZE];
     uint32_t ip = 0, mask = 0;
+    int fm = 0, cheat_n = 0;
+    uint8_t kind = own_room_kind(&fm, &cheat_n);
+    uint8_t adv[ADV_MAX];
+    uint16_t adv_n = roomkind_advertise(L.adv, L.adv_size, kind, adv, sizeof adv);
     L.ryu = true;  // (the server's first messages come before this returns)
-    uint32_t r = ryu_create(-1, cfg, sec, user, L.adv, L.adv_size, info, &ip, &mask);
+    uint32_t r = ryu_create(-1, cfg, sec, user, adv, adv_n, info, &ip, &mask);
     if (r) { L.ryu = false; LOG("[ldn] creating the hub on the Ryujinx server failed (result %#x)\n", r); return r; }
     pthread_mutex_lock(&L.mu);
-    if (info_sane(info)) memcpy(L.info, info, NETINFO_SIZE);
+    if (info_sane(info)) {
+        uint8_t tagged[ADV_MAX];
+        uint16_t tn = roomkind_advertise(info + NI_ADV, rd16(info + NI_ADV_SIZE), kind, tagged, sizeof tagged);
+        memset(info + NI_ADV, 0, ADV_MAX);
+        memcpy(info + NI_ADV, tagged, tn);
+        wr16(info + NI_ADV_SIZE, tn);
+        memcpy(L.info, info, NETINFO_SIZE);
+    }
+    L.room_kind = kind;
     L.own_ip = ip, L.ryu_mask = mask, L.subnet = ip & mask, L.lcv = rd16(cfg + 0x14);
     L.state = ST_AP_CREATED, L.reason = DR_NONE;
     pthread_mutex_unlock(&L.mu);
-    LOG("[ldn] hub created on the Ryujinx server: %s, up to %d players\n", ipstr(L.own_ip), L.info[NI_NODE_MAX]);
+    LOG("[ldn] hub created on the Ryujinx server: %s, up to %d players, room type %s (Forge mods %d, cheats %d)\n",
+        ipstr(L.own_ip), L.info[NI_NODE_MAX], room_kind_name(kind), fm, cheat_n);
     if (room_hosting() && room_connected()) xb_begin(info, ip, mask);  // room players may join it too
     signal_change();
     return 0;
@@ -3971,8 +4035,11 @@ static uint32_t create_network(const uint8_t *cfg, const uint8_t *sec, const uin
     if (L.state != ST_ACCESS_POINT) return R_INVALID_STATE;
     if (ryu_host_addr()[0]) return create_ryu(cfg, sec, user);
     bool via_room = room_hosting() && room_connected();
+    int fm = 0, cheat_n = 0;
+    uint8_t kind = own_room_kind(&fm, &cheat_n);
     if (via_room) room_mac(L.mac);
     pthread_mutex_lock(&L.mu);
+    L.room_kind = kind;
     memset(L.info, 0, NETINFO_SIZE);
     memcpy(L.info, cfg, 0x10);  // IntentId
     if (sec_param) {
@@ -4014,8 +4081,7 @@ static uint32_t create_network(const uint8_t *cfg, const uint8_t *sec, const uin
     nd[NODE_CONNECTED] = 1;
     memcpy(nd + NODE_NAME, user, 0x20);
     wr16(nd + NODE_LCV, L.lcv);
-    wr16(L.info + NI_ADV_SIZE, (uint16_t)L.adv_size);
-    memcpy(L.info + NI_ADV, L.adv, L.adv_size);
+    room_info_advertise(L.info, L.adv, L.adv_size, kind);
     uint64_t auth = ((uint64_t)arc4random() << 32) | arc4random();
     memcpy(L.info + NI_AUTH_ID, &auth, 8);
     L.netgen++;  // (a station thread of the last network that is still ending leaves these slots alone)
@@ -4026,7 +4092,11 @@ static uint32_t create_network(const uint8_t *cfg, const uint8_t *sec, const uin
     if (via_room) L.room = true;
     else host_start();
     L.state = ST_AP_CREATED;
-    LOG("[ldn] network created%s: %s, up to %d players, version %u\n", via_room ? " in the room" : "", ipstr(L.own_ip), L.info[NI_NODE_MAX], L.lcv);
+    LOG("[ldn] network created%s: %s, up to %d players, version %u, room type %s (Forge mods %d, cheats %d)\n",
+        via_room ? " in the room" : "", ipstr(L.own_ip), L.info[NI_NODE_MAX], L.lcv, room_kind_name(kind), fm, cheat_n);
+    if (kind == ROOM_KIND_NO_MODS && (fm || cheat_n))
+        LOG("[ldn] room type NoMods is the host's declaration: its %d Forge mod(s) and %d cheat(s) are assist-only\n",
+            fm, cheat_n);
     signal_change();
     return 0;
 }
@@ -4061,10 +4131,8 @@ HLE_FUNC("_ZN2nn3ldn16SetAdvertiseDataEPKvj", ldn_set_advertise) { NTRACE();
     memcpy(L.adv, ARGP(0), n);
     L.adv_size = n;
     if (L.state == ST_AP_CREATED) {
-        wr16(L.info + NI_ADV_SIZE, (uint16_t)n);
-        memset(L.info + NI_ADV, 0, ADV_MAX);
-        memcpy(L.info + NI_ADV, L.adv, n);
-        if (L.ryu) ryu_set_advertise(L.adv, n);
+        uint16_t tn = room_info_advertise(L.info, L.adv, (uint16_t)n, L.room_kind);
+        if (L.ryu) ryu_set_advertise(L.info + NI_ADV, tn);
         else if (L.room) room_info_dirty = true;
         else push_info_locked(0);
     }
@@ -4623,11 +4691,27 @@ HLE_FUNC("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", ldn_scan)
     RET(0);
 }
 
+// Before a chosen hub is joined: say which kind it is, so a vanilla player chooses knowingly. Joining is never blocked
+// here: both kinds stay open to everyone; the type is the host's declaration, not a compatibility check.
+static void room_kind_notice(uint8_t kind) {
+    int lang = config_language();
+    if (kind == ROOM_KIND_MODDED)
+        overlay_notice(settings_text(lang, UI_TEXT("Modded hub")),
+                       settings_text(lang, UI_TEXT("This hub is marked Modded. You can join normally; if you have no mods loaded, custom content may not appear.")));
+    else if (kind == ROOM_KIND_NO_MODS)
+        overlay_notice(settings_text(lang, UI_TEXT("No mods / assist only hub")),
+                       settings_text(lang, UI_TEXT("This hub is marked No mods / assist only. You can join normally; if you have mods loaded, please respect the host's room.")));
+    else
+        overlay_notice(settings_text(lang, UI_TEXT("Unmarked hub")),
+                       settings_text(lang, UI_TEXT("This hub doesn't say whether it uses mods (it may be from an older build).")));
+}
+
 static uint32_t connect_network(const uint8_t *info, const uint8_t *user, uint16_t lcv) {
     if (L.state != ST_STATION) return R_INVALID_STATE;
     int i = 0;
     while (i < nfound && memcmp(found[i].bssid, info + NI_BSSID, 6)) i++;
     if (i == nfound) return R_CONNECT_NOT_FOUND;
+    room_kind_notice(info_room_kind(found[i].info));
     if (found[i].ryu) {
         uint8_t sec[0x44] = {0}, out[NETINFO_SIZE];
         uint32_t ip = 0, mask = 0;
