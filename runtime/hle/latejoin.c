@@ -12,7 +12,8 @@
 //   progress, which later monsters are due (a hunt-a-thon's second one comes when the first one's death is counted), and how
 //   many hunters it started with, which the [Monster HP] factors go by in every game for the whole quest (hpscale.c);
 // - the host also sends the stage's state in the game's own messages: what is broken or moved, a siege's fort (send_stage);
-//   and in one of ours what those can't say (StageInfo): the Dragonator's clock, how damaged each wall is.
+//   and in one of ours what those can't say (StageInfo): the Dragonator's clock, how damaged each wall is;
+// - and how far the fight with Ahtal-Ka is (AhtalInfo), which every game works out from the changes it sees.
 //
 // All of that takes every game in the quest: one without it never shows the newcomer. So each game says once a second
 // which slot it plays and that it can do this (Hello), and the quest's host adds whether its quest is open, with the
@@ -70,6 +71,7 @@
 #define EM_STATUS     0x1428u      //   a monster: its status block: +0x40 where it is, +0x50 three u32: how it is turned, +0x1b6 u16 its
                                    //   number, +0x370 its HP
 #define G_SESSION     0x01a393c4u  // -> -> (+0x41cc: the number of its state in the net object: 24 bytes each, +0x5c 3 = up)
+#define G_AHTAL       0x01a39a54u  // -> ->: the Ahtal-Ka fight, 0 in any other quest
 #define G_COLOURS     0x01a38bd8u
 #define G_SELECTOR    0x01a8ae38u  // sQuestSelector *
 #define SEL_HUNTERS   0xd750u      //   the quest's hunters (counts the newcomers too)
@@ -119,6 +121,19 @@
 #define KOBJ_DAMAGE   0x183u       //   u8: how many times its HP ran out. The next time's action is made from it (0x715d7c)
 #define KOBJ_ACTION   0x185u       //   u8: the last action played, kept for good; 0xff none yet
 #define KOBJ_NUMBER   0x188u       //   u8: which one of the area
+#define FN_AH_PHASE   0x012b1a00u  // (the fight, phase)
+#define FN_AH_JUNK    0x012b1a84u  // (the fight, which, where, how it is turned, 1: at once): a piece of junk lies there
+#define AH_STATE      0x31u        //   u8: 2 = it runs (its first update sets the phase to 1, before that it is anything)
+#define AH_PHASE      0x32u        //   u8: 1 Ahtal-Ka, 2 Ahtal-Neset, 3 Ahtal-Ka, 4 Ahtal-Neset, 6 Ahtal-Ka
+#define AH_NO_NESET   0x33u        //   u8: Ahtal-Neset has fallen apart for good
+#define AH_NESET      0x34u        //   the two monsters *, there from the quest's start
+#define AH_KA         0x38u
+#define AH_JUNK       0x3cu        //   u8 [3], the junk she throws: 0 -, 1 lies there, 2 held, 3 flies; +0x50 where, +0x80 how it is turned (16 bytes each)
+#define NE_PARTS      0xcd34u      //   Ahtal-Neset: u8 its parts that are there (a bit each), +2 seven u16: their HP
+#define NE_STAGE      0xcdb7u      //     u8: which parts it can have (5; 6 from phase 4 on; 8 none)
+#define NE_TIMER      0xcdc4u      //     float
+#define NE_DOWN       0xd4c8u      //     u8
+#define ST_PHASE_HP   0x380u       //   a monster's status block: float, the share of its HP where its phase ends; +0x394 float, a part's
 #define BOARD_ENTRY   0x2858u      // a quest of the board: +0 its id (0 none), +8 u32 seconds since the departure
 #define BOARD_SLOT    0x2828u      //   whose
 #define BOARD_GONE    0x282du      //   u8: departed: the ribbon "In Progress", and it can't be joined
@@ -177,6 +192,19 @@ _Static_assert(sizeof(EndInfo) == 60, "sent as it is");
 // the first for everybody.
 typedef struct { uint8_t magic, slot, version, dragonator; uint32_t quest, frames; uint8_t damage[ST_COUNT]; } StageInfo;
 _Static_assert(sizeof(StageInfo) == 36, "sent as it is");
+// The fight with Ahtal-Ka goes through phases, with her or with the machine she drives, and each game moves on by the action that
+// ends one. Whoever came after it stayed in the first: the cocoon on top of Ahtal-Neset wasn't drawn, and Ahtal-Ka, who waits
+// unseen in there, never came out.
+typedef struct {
+    uint8_t magic, slot, version, phase;
+    uint32_t quest;
+    uint8_t no_neset, junk[3];
+    uint32_t place[3][6];                 // where, how it is turned
+    uint8_t stage, parts, down, pad;
+    uint16_t hp[7], pad2;
+    uint32_t timer, phase_hp[2], part_hp; // (phase_hp: Ahtal-Neset's, Ahtal-Ka's)
+} AhtalInfo;
+_Static_assert(sizeof(AhtalInfo) == 120, "sent as it is");
 #define END_NS    1500000000ull  // our hunt goes on this long after hearing it (the game's own word comes sooner)
 // From a newcomer whose game waits for a monster that came to the others long ago: tell again (let_in). Monster ASK_QUEST: whose
 // quest isn't as the host last said, which was a while ago: QuestInfo again.
@@ -198,6 +226,8 @@ static EndInfo g_end;              // the last one heard (g_lock); quest 0: our 
 static uint64_t g_end_at;          //   when; 0: never
 static StageInfo g_stage;          // the last one heard (g_lock)
 static uint64_t g_stage_at;        //   when; 0: never
+static AhtalInfo g_ahtal;          // the last one heard (g_lock)
+static uint64_t g_ahtal_at;        //   when; 0: never
 static bool g_asked_quest;         // somebody asked for QuestInfo (g_lock)
 static bool g_asked[4];            // that slot asked for the monsters again (g_lock)
 
@@ -230,6 +260,8 @@ static bool g_had_late;            // somebody came late to the quest we are in 
 static bool g_clock_asked;         // newcomer: the others asked for our quest clock, which hasn't started yet
 static uint64_t g_stage_from;      //   ... StageInfo counts from here on (the objects' messages are here by then); 0: our hunt isn't on yet
 static bool g_stage_done;          //   ... and was taken: once, from there on it is the game's own
+static uint64_t g_ahtal_from;      //   ... AhtalInfo counts from here on (our hunt is on); 0: not yet
+static bool g_ahtal_done;          //   ... and was taken once
 static bool g_reopened;            // host: our quest is on and its record is back at "recruiting", by us
 static uint64_t g_departed;        // when our quest began
 static int g_drawn = -1, g_ribbons;  // while the board is drawn: the next row with a ribbon; which of them are open (a bit each)
@@ -334,6 +366,15 @@ void latejoin_aux_received(const void *data, uint32_t len) {
         pthread_mutex_unlock(&g_lock);
         return;
     }
+    if (len == sizeof(AhtalInfo)) {
+        AhtalInfo a;
+        memcpy(&a, data, sizeof a);
+        if (a.magic != MAGIC || a.slot > 3 || a.version != VERSION || a.phase < 1 || a.phase > 6 || a.stage > 8) return;
+        pthread_mutex_lock(&g_lock);
+        g_ahtal = a, g_ahtal_at = plat_now_ns();
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
     if (len == sizeof(BoxInfo)) {
         BoxInfo b;
         memcpy(&b, data, sizeof b);
@@ -372,7 +413,7 @@ static void send_all(const void *m, uint32_t len) {
 static struct { uint32_t ip; uint64_t seen; } g_udp_slot[4];  // (g_lock)
 void latejoin_udp_received(uint32_t src_ip, const void *data, uint32_t len) {
     const uint8_t *m = data;
-    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo) && len != sizeof(BoxInfo) && len != sizeof(EndInfo) && len != sizeof(StageInfo) && len != sizeof(Ask)) || m[0] != MAGIC || m[1] > 3) return;
+    if (!ldn_crossplay() || (len != sizeof(Hello) && len != sizeof(QuestInfo) && len != sizeof(BoxInfo) && len != sizeof(EndInfo) && len != sizeof(StageInfo) && len != sizeof(AhtalInfo) && len != sizeof(Ask)) || m[0] != MAGIC || m[1] > 3) return;
     if (!src_ip || src_ip == ldn_own_ip() || m[1] == own()) return;  // (a broadcast comes back to its sender)
     uint32_t slot = m[1];
     uint64_t now = plat_now_ns();
@@ -464,10 +505,60 @@ static void hear_stage(uint64_t now) {
     if (worse) LOG("[latejoin] %u object(s) of the stage were damaged\n", worse);
     if (clock && was != t.dragonator) LOG("[latejoin] the Dragonator: state %u -> %u\n", was, t.dragonator);
 }
+// The fight with Ahtal-Ka (0: another quest, or it doesn't run yet): the two monsters.
+static uint32_t ahtal(uint32_t *neset, uint32_t *ka) {
+    uint32_t a = global(G_AHTAL);
+    if (!sane(a) || LD8(a + AH_STATE) != 2) return 0;
+    *neset = LD32(a + AH_NESET), *ka = LD32(a + AH_KA);
+    return sane(*neset) && sane(*ka) && sane(LD32(*neset + EM_STATUS)) && sane(LD32(*ka + EM_STATUS)) ? a : 0;
+}
+static void say_ahtal(void) {
+    uint32_t ne, ka, a = ahtal(&ne, &ka);
+    if (!a) return;
+    uint32_t sn = LD32(ne + EM_STATUS), sk = LD32(ka + EM_STATUS);
+    AhtalInfo t = {MAGIC, (uint8_t)own(), VERSION, LD8(a + AH_PHASE), g_own_quest, LD8(a + AH_NO_NESET), {0}, {{0}}, LD8(ne + NE_STAGE), LD8(ne + NE_PARTS), LD8(ne + NE_DOWN), 0,
+                   {0}, 0, LD32(ne + NE_TIMER), {LD32(sn + ST_PHASE_HP), LD32(sk + ST_PHASE_HP)}, LD32(sn + ST_PHASE_HP + 0x14)};
+    for (uint32_t i = 0; i < 3; i++) {
+        t.junk[i] = LD8(a + AH_JUNK + i);
+        for (uint32_t k = 0; k < 3; k++) t.place[i][k] = LD32(a + 0x50 + 16 * i + 4 * k), t.place[i][3 + k] = LD32(a + 0x80 + 16 * i + 4 * k);
+    }
+    for (uint32_t i = 0; i < 7; i++) t.hp[i] = LD16(ne + NE_PARTS + 2 + 2 * i);
+    send_all(&t, sizeof t);
+}
+// We came late. The phases only go up, and our game sees the next ones begin itself: what comes later is only for one it missed.
+static void hear_ahtal(Cpu *c, uint64_t now) {
+    static uint64_t behind;
+    if (!g_ahtal_from) { g_ahtal_from = now, g_ahtal_done = false, behind = 0; return; }
+    pthread_mutex_lock(&g_lock);
+    AhtalInfo t = g_ahtal;
+    bool heard = g_ahtal_at >= g_ahtal_from;
+    pthread_mutex_unlock(&g_lock);
+    uint32_t ne, ka, a = heard && t.slot == g_came_to && t.quest == g_came_quest ? ahtal(&ne, &ka) : 0;
+    if (!a) return;
+    for (uint32_t i = 0; i < 3 && !g_ahtal_done; i++) {
+        if (t.junk[i] != 1 || LD8(a + AH_JUNK + i) != 1) continue;
+        for (uint32_t k = 0; k < 6; k++) ST32(g_msg + 4 * k, t.place[i][k]);
+        call5(c, FN_AH_JUNK, a, i, g_msg, g_msg + 12, 1);
+    }
+    uint32_t was = LD8(a + AH_PHASE);
+    if (t.phase <= was) { g_ahtal_done = true, behind = 0; return; }
+    if (!behind) behind = now;
+    if (g_ahtal_done && now - behind < BEHIND_NS) return;
+    g_ahtal_done = true, behind = 0;
+    uint32_t sn = LD32(ne + EM_STATUS), sk = LD32(ka + EM_STATUS);
+    CALL(FN_AH_PHASE, a, t.phase, 0, 0);
+    ST8(a + AH_NO_NESET, t.no_neset);
+    ST8(ne + NE_STAGE, t.stage), ST8(ne + NE_PARTS, t.parts), ST8(ne + NE_DOWN, t.down);
+    for (uint32_t i = 0; i < 7; i++) ST16(ne + NE_PARTS + 2 + 2 * i, t.hp[i]);
+    ST32(ne + NE_TIMER, t.timer);
+    ST32(sn + ST_PHASE_HP, t.phase_hp[0]), ST32(sk + ST_PHASE_HP, t.phase_hp[1]), ST32(sn + ST_PHASE_HP + 0x14, t.part_hp);
+    LOG("[latejoin] the fight with Ahtal-Ka: phase %u -> %u\n", was, t.phase);
+}
 static void say_quest(uint64_t now) {  // the host of the quest we are in
     static uint64_t last, until;
     static QuestInfo was;
     static BoxInfo was_b;
+    static uint32_t was_phase;
     uint32_t me = own(), r = record(me), q = global(G_SQUEST), p = global(G_SPLAYER);
     if (me > 3 || !r || !g_own_quest || !in_quest() || LD8(q + SQ_STATE) != 2 || (!g_start_at && !g_late)) { until = 0; return; }
     QuestInfo m = {MAGIC, (uint8_t)me, VERSION, (uint8_t)g_started_with, g_own_quest, LD32(q + SQ_REWARD), {0}, LD8(q + SQ_FREE_FAINT), {0}};
@@ -480,17 +571,19 @@ static void say_quest(uint64_t now) {  // the host of the quest we are in
             uint32_t at = q + SQ_BOX + 4 + 28 * i + 4 * k;
             b.in[i][k].item = LD16(at), b.in[i][k].n = (int16_t)LD16(at + 2);
         }
-    bool changed = memcmp(&m, &was, sizeof m) || memcmp(&b, &was_b, sizeof b), tell = changed || g_start_at;
+    uint32_t fight = global(G_AHTAL), phase = sane(fight) ? LD8(fight + AH_PHASE) : 0;
+    bool changed = memcmp(&m, &was, sizeof m) || memcmp(&b, &was_b, sizeof b) || phase != was_phase, tell = changed || g_start_at;
     for (uint32_t i = 0; i < 4; i++) tell |= (g_late >> i & 1) && sane(p) && !LD32(p + UNITS + 4 * i);  // (let in, not here yet)
     pthread_mutex_lock(&g_lock);
     tell |= g_asked_quest, g_asked_quest = false;
     pthread_mutex_unlock(&g_lock);
     if (tell) until = now + TELL_NS;
     if (now >= until || now - last < (changed ? HELLO_NS / 5 : HELLO_NS)) return;
-    last = now, was = m, was_b = b;
+    last = now, was = m, was_b = b, was_phase = phase;
     send_all(&m, sizeof m);
     send_all(&b, sizeof b);
     say_stage();
+    say_ahtal();
 }
 // We came late: the supplies taken and come before that, and the deliveries (a count only grows: the higher one is the newer).
 static void hear_box(Cpu *c, uint32_t q) {
@@ -553,6 +646,7 @@ static void hear_quest(Cpu *c, uint64_t now) {
     if (m.quest != g_came_quest) return;
     hear_box(c, q);
     hear_stage(now);
+    hear_ahtal(c, now);
     bool more = m.faints[0] > LD8(q + SQ_FAINTS), used = m.free_faint == 1 && !LD8(q + SQ_FREE_FAINT), other[3];
     uint32_t due = 0;  // monsters that came (or are due) there and not here (a bit each). Intruders come by the clock.
     for (uint32_t i = 0; i < 5; i++) {
@@ -835,7 +929,7 @@ static void setup(Cpu *c) {
     if (s == 0) {
         if (!g_we_late) g_came_to = -1, g_came_quest = 0;
         g_had_late = g_we_late, g_behind = 0, g_have_record = false;
-        g_stage_from = 0, g_stage_done = false;
+        g_stage_from = g_ahtal_from = 0, g_stage_done = false;
         g_started_with = g_we_late ? g_came_with : 0;
         g_recolour = 0, g_start[1].n = 0, g_ems = 0;
         for (int i = 0; i < 8; i++) g_em_action[i].n = 0;

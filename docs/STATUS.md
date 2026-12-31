@@ -759,6 +759,23 @@ Fixed after the merge (2026-12-29), all found with 2-3 instances:
     out with the monster's place and heading of now, and every one with its HP of now (send_em_action): within 300 units.
   Vanilla has three quests there (11319, 90016, 1011037); mods with their own map on that stage use the same fort and Dragonator.
   Rig: C:\MHGURecompile\scratch-siege (mkquest.py puts 11319 under a number the test save can post; siege.py).
+Ahtal-Ka joined late (#634, 0.25.3; found and fixed 2026-12-31): the cocoon on Ahtal-Neset wasn't drawn, Ahtal-Ka stayed invisible once
+Ahtal-Neset had fallen apart, and the game crashed when the others killed her. Both monsters (em088 Ahtal-Ka, em087 Ahtal-Neset) are there
+from the quest's start; the fight itself is an object of its own (0x1a39a54 -> ->): +0x32 its phase, 1 Ahtal-Ka, 2 Ahtal-Neset, 3
+Ahtal-Ka, 4 Ahtal-Neset, 6 Ahtal-Ka. Nothing tells the phase: every game moves on by Ahtal-Neset's action that begins or ends one (0x12a9fd0:
+1:21 -> 2, 1:15 -> 3, 1:8 -> 4, and 10:142 from 4 only -> 6), so a newcomer was at 1. What hangs on it:
+- 0x12ab2d0 draws the cocoon only in 2 and 4 (it could be hit all the same).
+- Ahtal-Ka waits inside unseen (action 1:16, 0x12c0648) and comes out only in 3, 5, 6. Joined in 2, phase 3 came anyway; joined in 4, the
+  newcomer stayed at 1 to the end: she acted, unseen (status +0x5dfc 0, unit flags without 0xc00).
+- Unseen, her update (0x12b65d4) doesn't run. It drops the pointers to units that are gone, among them the two threads she throws
+  junk with (+0xd3f4, +0xd3f8); her death (action 11:0, 0x12b79a0) ends those: a call through freed memory. "no function at ... (lr=12b7f9c)".
+- The junk lay where it lies at the quest's start (+0x3c a state each, +0x50 where, +0x80 how it is turned), not where it had been thrown.
+Now the quest's host sends all that (AhtalInfo, 120 bytes) with QuestInfo, and the newcomer's game takes it over as its hunt begins: the
+junk by the game's own 0x12b1a84, the phase by 0x12b1a00, and what a phase's beginning sets in Ahtal-Neset (which parts, their HP, the HP at
+which it ends). Both games need it; an emulator needs a plugin made from this file.
+Tested with two and three games, quest 11432 (Ahtal-Neset's falls forced on the host, the rest its own AI): joined in 2, 3, 4 and 6, to
+Ahtal-Ka's death. The unfixed build shows all three symptoms, with the report's own crash address. Not tested: real internet latency.
+Rig: C:\MHGURecompile\scratch-i634 (ak.py <run> <games>, seq.py <run> <phase>, late.py, st.py, face.py; run2.sh does it all).
 Monsters ignored whoever had posted the quest (0.25.0 to 0.25.2, reported 2026-12-30 as "only attacks the player who accepts the
 quest"; fixed the same day). sEnemy +0x25ac has a bit per slot for hunters the monsters leave alone, made anew every update
 (0x2692ac): a hunter counts only while their own quest record is at "departed" (0x3e29f4, then 0x3e2f64). The poster's game runs
@@ -773,7 +790,7 @@ Rig: C:\MHGURecompile\scratch-target (tgt.py <run> <on|off|late:on|tog:on> <s>).
 The quest's host leaving (abandon, or its game closed) needs nothing: the quest goes on for the others as in the original game,
 another game runs the monsters after a few seconds, and it can be finished, by a late joiner alone too. Nobody can join late
 any more then.
-The faints, hunters, waves, objectives and boxes come from the quest's host (QuestInfo 48 bytes, BoxInfo 128, StageInfo 36; games and
+The faints, hunters, waves, objectives and boxes come from the quest's host (QuestInfo 48 bytes, BoxInfo 128, StageInfo 36, AhtalInfo 120; games and
 plugins that only know the 16-byte Hello drop them by their size), and only when somebody needs them: once a second while a
 newcomer stands by at the gate or loads and for 10 s after, when they change while somebody who came late is in the quest,
 and when one of those finds its quest isn't as last said and asks (Ask 0xff). Nobody joins late: nothing but the Hello, once
