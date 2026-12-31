@@ -249,7 +249,7 @@ const char *loader_symbol_at(uint32_t addr, uint32_t *offset) {
 }
 
 // plugin: a module loaded at run time, whose imports the log names when nothing provides them (calls return 0)
-static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
+static uint32_t resolve(Module *m, uint32_t symidx, bool plugin, int first) {
     const Elf32Sym *s = sym(m, symidx);
     const char *name = symname(m, s);
     if (s->shndx) return m->base + s->value;
@@ -258,14 +258,61 @@ static uint32_t resolve(Module *m, uint32_t symidx, bool plugin) {
     HostFn impl = hle_lookup_impl(name);
     if (impl) return hle_register(name, impl);  // a host implementation wins over the guest SDK's
     uint32_t a = loader_find_symbol(name);
+    // During reload a plugin import must bind to its already staged provider.
+    // Never leave a new client calling the retired image.
+    for (int i = g_nexefs; a && i < first; i++) {
+        const Module *old = &g_modules[i];
+        if (!old->nsyms || a - old->base >= old->size) continue;
+        for (int j = first; j < g_nmodules - 1; j++)
+            if (!strcmp(old->name, g_modules[j].name)) {
+                uint32_t addr = loader_module_symbol(&g_modules[j], name);
+                if (addr) return addr;
+            }
+        LOG("[loader] %s: missing replacement for %s from %s\n", m->name, name, old->name);
+        return UINT32_MAX;
+    }
     if (a) return a;
     if ((s->info >> 4) == 2) return 0;  // weak undefined
     if (plugin) LOG("[forge] [WARN] %s: import %s is not provided (calls return 0)\n", m->name, name);
     return hle_register(name, NULL);
 }
 
+// Plugins can redirect main's import slots directly, outside the Forge hook API.
+// Restore only slots that still point into the retiring plugin.
+typedef struct { uint32_t slot, original; } Import;
+static Import *main_imports;
+static unsigned nimports, import_capacity;
+
+static void remember_import(uint32_t slot, uint32_t original) {
+    if (nimports == import_capacity) {
+        import_capacity += 256;
+        Import *p = realloc(main_imports, import_capacity * sizeof *p);
+        if (!p) FATAL("cannot record main imports\n");
+        main_imports = p;
+    }
+    main_imports[nimports++] = (Import){slot, original};
+}
+
+// The game also populates dispatch tables at runtime (e.g. NVN). Save the host
+// functions before the first plugin update so reload cannot chain old detours.
+void loader_capture_dispatch(void) {
+    const Module *m = &g_modules[0];
+    uint32_t end = m->base + m->data_off + m->data_size;
+    for (uint32_t slot = end - m->bss_size; slot + 4 <= end; slot += 4) {
+        uint32_t fn = LD32(slot);
+        if (fn - HLE_BASE < HLE_SIZE && !(fn & 15)) remember_import(slot, fn);
+    }
+}
+
+void loader_restore_imports(const Module *plugin) {
+    for (unsigned i = 0; i < nimports; i++) {
+        uint32_t slot = main_imports[i].slot;
+        if (LD32(slot) - plugin->base < plugin->size) ST32(slot, main_imports[i].original);
+    }
+}
+
 // false: a plugin this port can't relocate (logged); the game's own modules can't fail (FATAL)
-static bool relocate(Module *m, bool plugin) {
+static bool relocate(Module *m, bool plugin, int first) {
     uint32_t rel = 0, relsz = 0, jmprel = 0, pltsz = 0, pltrel = DT_REL;
     for (const Elf32Dyn *d = G2H(m->dynamic); d->tag != DT_NULL; d++) {
         if (d->tag == DT_REL) rel = m->base + d->val;
@@ -316,15 +363,18 @@ static bool relocate(Module *m, bool plugin) {
                 break;
             }
             case R_ARM_ABS32: {
-                uint32_t s = resolve(m, si, plugin);
+                uint32_t s = resolve(m, si, plugin, first);
+                if (first && s == UINT32_MAX) return false;
                 ST32(where, s ? s + LD32(where) : 0);
                 if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) unresolved++;
                 break;
             }
             case R_ARM_GLOB_DAT:
             case R_ARM_JUMP_SLOT: {
-                uint32_t s = resolve(m, si, plugin);
+                uint32_t s = resolve(m, si, plugin, first);
+                if (first && s == UINT32_MAX) return false;
                 ST32(where, s);
+                if (pass && m == g_modules && type == R_ARM_JUMP_SLOT) remember_import(where, s);
                 if (s >= HLE_BASE && s < HLE_BASE + HLE_SIZE) unresolved++;
                 break;
             }
@@ -444,7 +494,7 @@ void loader_load(const char *exefs) {
     g_nexefs = g_nmodules;
     for (int i = 0; i < g_nmodules; i++) {
         rt_blame(i >= 2 ? EXIT_CRASH_SUBSDK : 0);
-        relocate(&g_modules[i], false);
+        relocate(&g_modules[i], false, 0);
     }
     rt_blame(0);
     for (int i = 2; i < g_nexefs; i++) {  // (a subsdk's code runs in the interpreter, as Forge plugins' does)
@@ -462,7 +512,7 @@ uint32_t loader_module_symbol(const Module *m, const char *name) {
 }
 
 // NRO: a flat image (file offsets are memory offsets) with the segment table at 0x20 and the bss size at 0x38
-Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base) {
+Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base, int first) {
     if (g_nmodules == MAX_MODULES) return NULL;
     if (len < 0x80 || memcmp(data + 0x10, "NRO0", 4)) return NULL;
     uint32_t seg[3][2], bss, mod0;
@@ -499,7 +549,7 @@ Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint3
     g_nmodules++;
     LOG("loaded %s at %08x size %08x syms %u\n", m->name, base, m->size, m->nsyms);
     uint32_t tls_saved = tls_next;
-    if (!relocate(m, true)) {  // (nothing is bound to it yet: it just goes)
+    if (!relocate(m, true, first)) {  // (nothing is bound to it yet: it just goes)
         tls_next = tls_saved;
         g_nmodules--;
         free((char *)m->name);

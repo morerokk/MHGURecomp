@@ -167,6 +167,20 @@ static void region_remove(uint32_t addr) {
     }
 }
 
+// QueryMemory must enumerate each loaded NRO once, even after its layout changes.
+void kernel_replace_module(const Module *old, const Module *next) {
+    pthread_mutex_lock(&g_klock);
+    if (old) {
+        region_remove(old->base + old->text_off);
+        region_remove(old->base + old->ro_off);
+        region_remove(old->base + old->data_off);
+    }
+    region_add(next->base + next->text_off, next->ro_off - next->text_off, 3, 5);
+    region_add(next->base + next->ro_off, next->data_off - next->ro_off, 3, 1);
+    region_add(next->base + next->data_off, next->size - next->data_off, 4, 3);
+    pthread_mutex_unlock(&g_klock);
+}
+
 // MemoryInfo: u64 addr, u64 size, u32 type, attr, perm, ipc_refs, device_refs, pad (0x28 bytes)
 static void query_memory(uint32_t addr, uint32_t out) {
     uint64_t base = 0, size = 0;

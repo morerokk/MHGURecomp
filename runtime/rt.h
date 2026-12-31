@@ -70,8 +70,10 @@ extern uint32_t g_plugin_end;
 bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift);
 uint32_t loader_find_symbol(const char *name);
 // An NRO (a module loaded at run time: Forge plugins) at base, relocated against the loaded modules. NULL if invalid.
-Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base);
+Module *loader_load_nro(const char *name, const uint8_t *data, size_t len, uint32_t base, int first);
 void loader_discard_nro(Module *m);
+void loader_capture_dispatch(void);
+void loader_restore_imports(const Module *plugin);
 bool loader_module_exports_suffix(const Module *m, const char *suffix);
 bool loader_module_imports_from(const Module *consumer, const Module *provider);
 uint32_t loader_module_symbol(const Module *m, const char *name);  // a symbol this module defines, or 0
@@ -132,6 +134,7 @@ KThread *kernel_create_main_thread(uint32_t entry, uint32_t stack_size, int prio
 void kernel_run_main(KThread *t, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
 uint32_t kernel_current_thread_handle(void);
 Cpu *kernel_current_cpu(void);
+void kernel_replace_module(const Module *old, const Module *next);
 void kernel_map_region(uint32_t addr, uint32_t size, uint32_t type, uint32_t perm);  // (QueryMemory shows it)
 bool kernel_mapped(uint64_t addr, uint32_t size);  // [addr, addr + size) is inside one mapped region
 

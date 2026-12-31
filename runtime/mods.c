@@ -95,7 +95,7 @@ static Pending *pending;
 static int npending, pending_cap;
 // Code patches can be restored at runtime. Data patches precede relocation and
 // may describe live objects, so those and replacement subsdks still need a restart.
-typedef struct { uint32_t addr, len; uint8_t *before, *after; } Undo;
+typedef struct { uint32_t addr, len; uint8_t *before, *after, *source; } Undo;
 static Undo *undo;
 static int nundo;
 static bool data_patched, collecting, collect_bad;
@@ -174,6 +174,7 @@ static void apply(Apply *a, uint32_t off, const uint8_t *bytes, uint32_t len) {
             pending_cap = pending_cap ? 2 * pending_cap : 256;
             pending = realloc(pending, pending_cap * sizeof *pending);
         }
+        if (!a->code) a->file = strdup(a->file);  // Keep the name until the last code patch is logged.
         Pending *p = &pending[npending++];
         p->m = m, p->off = off, p->len = len, p->bytes = malloc(len), p->mod = a->mod, p->file = a->file;
         memcpy(p->bytes, bytes, len);
@@ -330,10 +331,18 @@ static void report_bad_jumps(const char *mod, const char *file, int first, int c
 // on (dispatch_interpret, as a cheat's changes do), which reads them there.
 void mods_patch_code(void) {
     int words = 0, fns = 0, moved = 0, failed = 0, bad = 0, bad_first = nbad_jumps;
+    if (npending) {
+        undo = realloc(undo, ((size_t)nundo + npending) * sizeof *undo);
+        if (!undo) FATAL("mods: no memory for patch records\n");
+    }
     for (int i = 0; i < npending; i++) {
         Pending *p = &pending[i];
         const Module *m = p->m;
         uint32_t a = m->base + p->off;
+        Undo *u = &undo[nundo++];
+        *u = (Undo){a, p->len, malloc(p->len), p->bytes, malloc(p->len)};
+        if (!u->before || !u->source) FATAL("mods: no memory for patch bytes\n");
+        memcpy(u->source, p->bytes, p->len);
         for (uint32_t k = (4 - (a & 3)) & 3; k + 4 <= p->len; k += 4) {
             uint32_t w, mem;
             memcpy(&w, p->bytes + k, 4);
@@ -359,11 +368,7 @@ void mods_patch_code(void) {
                 bad++;
             }
         }
-        undo = realloc(undo, (size_t)(nundo + 1) * sizeof *undo);
-        Undo *u = &undo[nundo++];
-        *u = (Undo){a, p->len, malloc(p->len), malloc(p->len)};
         memcpy(u->before, G2H(a), p->len);
-        memcpy(u->after, p->bytes, p->len);
         memcpy(G2H(a), p->bytes, p->len);
         uint32_t last = 0;
         for (uint32_t w = a & ~3u; w < a + p->len; w += 4, words++) {
@@ -375,7 +380,6 @@ void mods_patch_code(void) {
             if (r < 0) LOG("[mods] %s: %s: the function at %s+%x can't run in the interpreter: the patch at %s+%x has no effect\n",
                            p->mod, p->file, m->name, entry - m->base, m->name, a - m->base);
         }
-        free(p->bytes);
         bool last_of_file = i + 1 == npending || pending[i + 1].file != p->file;
         if (!last_of_file) continue;
         LOG("[mods] %s: %s: %d word(s) of code patched, %d function(s) run in the interpreter now", p->mod, p->file,
@@ -383,6 +387,7 @@ void mods_patch_code(void) {
         if (moved || failed) LOG(", %d jump(s) / offset(s) into a moved subsdk retargeted%s", moved, failed ? " (some failed)" : "");
         LOG("\n");
         if (bad) report_bad_jumps(p->mod, p->file, bad_first, bad);
+        free((char *)p->file);
         words = fns = moved = failed = bad = 0, bad_first = nbad_jumps;
     }
     if (nmoved_words) qsort(moved_words, nmoved_words, sizeof *moved_words, moved_word_cmp);
@@ -517,13 +522,10 @@ void mods_patch_module(Module *m, const uint8_t build_id[32]) {
             if (!dot) continue;
             char path[1300];
             snprintf(path, sizeof path, "%s/%s", ex, e->d_name);
-            Apply a = {m, g_names[i], strdup(e->d_name), 0, 0, 0};  // (the name stays: mods_patch_code logs it)
+            Apply a = {m, g_names[i], e->d_name, 0, 0, 0};
             if (!strcasecmp(dot, ".pchtxt")) pchtxt(&a, path, build_id);
             else if (!strcasecmp(dot, ".ips") && id_matches(e->d_name, build_id)) ips(&a, path);
-            if (!a.data && !a.code && !a.bad) {  // (for another module or version)
-                free((char *)a.file);
-                continue;
-            }
+            if (!a.data && !a.code && !a.bad) continue;  // (for another module or version)
             LOG("[mods] %s: %s for %s: %d data patch(es) applied", a.mod, a.file, m->name, a.data);
             if (a.code) LOG(", %d code patch(es) (applied once the game's code is set up)", a.code);
             if (collecting && a.bad) collect_bad = true;
@@ -536,7 +538,10 @@ void mods_patch_module(Module *m, const uint8_t build_id[32]) {
 }
 
 static void discard_pending(void) {
-    for (int i = 0; i < npending; i++) free(pending[i].bytes);
+    for (int i = 0; i < npending; i++) {
+        free(pending[i].bytes);
+        if (i + 1 == npending || pending[i + 1].file != pending[i].file) free((char *)pending[i].file);
+    }
     free(pending); pending = NULL; npending = pending_cap = 0;
 }
 
@@ -550,6 +555,16 @@ int mods_reload_patches(void) {
         discard_pending();
         LOG("[mods] invalid patch or replacement touches live data: restart needed\n");
         return -1;
+    }
+    // Leave unchanged patches alone, including any hooks installed over them.
+    if (npending == nundo) {
+        int i = 0;
+        for (; i < nundo; i++) {
+            Pending *p = &pending[i];
+            if (p->m->base + p->off != undo[i].addr || p->len != undo[i].len ||
+                memcmp(p->bytes, undo[i].source, p->len)) break;
+        }
+        if (i == nundo) { discard_pending(); return 0; }
     }
     // Extending a patch to a new address could overwrite an unjournalled hook
     // or live object. This development path updates the already patched sites.
@@ -575,7 +590,7 @@ int mods_reload_patches(void) {
     }
     for (int i = nundo; i--;) {
         memcpy(G2H(undo[i].addr), undo[i].before, undo[i].len);
-        free(undo[i].before); free(undo[i].after);
+        free(undo[i].before); free(undo[i].after); free(undo[i].source);
     }
     free(undo); undo = NULL; nundo = 0;
     nmoved_words = nbad_jumps = 0;
