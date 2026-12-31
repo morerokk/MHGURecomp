@@ -8,6 +8,7 @@
 
 Module g_modules[MAX_MODULES];
 int g_nmodules, g_nexefs;
+uint32_t g_plugin_end = PLUGIN_END;
 
 enum { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
        DT_INIT = 12, DT_FINI = 13, DT_REL = 17, DT_RELSZ = 18, DT_PLTREL = 20, DT_JMPREL = 23,
@@ -382,10 +383,14 @@ bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift) {
 // expected address (so the mod's `add pc, pc, #imm` jumps into it, multiples of that, still encode: runtime/mods.c),
 // and its addresses outside its own image are relocated as if it were where expected (main's), mods.c moves the
 // patches' jumps and offsets into it by the difference.
-static uint32_t place_subsdk(uint32_t expected, uint32_t size, uint32_t lo) {
+// That room is 2732 KiB (#632: Definitive Edition outgrows it). A subsdk that doesn't fit goes into the upper part of the
+// plugins' region, from SUBSDK2_BASE: `add pc` reaches all of it from anywhere in main, and nothing else moves (Forge
+// plugins know this port by the addresses of Forge's functions and of the first plugins). A fixed place, not one by its
+// size: mods that look for Definitive Edition's module find every version of it at 03615000 or at 02d55000.
+static uint32_t place_subsdk(uint32_t expected, uint32_t size, uint32_t lo, uint32_t end) {
     uint32_t b = expected;
     while (b < lo) b += 0x40000;
-    return (uint64_t)b + size <= HLE_BASE ? b : 0;
+    return (uint64_t)b + size <= end ? b : 0;
 }
 
 void loader_load(const char *exefs) {
@@ -399,6 +404,7 @@ void loader_load(const char *exefs) {
     }
     // the mods' subsdks (runtime/mods.h), in their order: the game's own (subsdk0) only take their room in the layout
     uint32_t expected = MAIN_BASE + g_modules[0].size, lo = SDK_BASE + g_modules[1].size;
+    uint32_t lo2 = SUBSDK2_BASE;
     for (int k = 0; k < 10; k++) {
         char name[16];
         snprintf(name, sizeof name, "subsdk%d", k);
@@ -409,10 +415,13 @@ void loader_load(const char *exefs) {
             continue;
         }
         rt_blame(EXIT_CRASH_SUBSDK);  // (a mod's subsdk that can't be loaded: the exit code says so; until relocated)
-        uint32_t size = nso_size(path), base = size ? place_subsdk(expected, size, lo) : 0;
+        uint32_t size = nso_size(path), base = size ? place_subsdk(expected, size, lo, HLE_BASE) : 0;
+        bool second = size && !base;
+        if (second) base = place_subsdk(expected, size, lo2, PLUGIN_END);
         if (!size) FATAL("mod %s: exefs/%s is not an NSO (remove the mod, or turn it off in the Mods tab)\n", mod, name);
         if (!base || g_nmodules == MAX_MODULES)
-            FATAL("mod %s: no room for exefs/%s (%#x bytes) in the code region\n", mod, name, size);
+            FATAL("mod %s: no room for exefs/%s (%u KiB in memory, there is room for %u KiB)\n", mod, name, size >> 10,
+                  (PLUGIN_END - place_subsdk(expected, 0, lo2, UINT32_MAX)) >> 10);
         Module *m = &g_modules[g_nmodules++];
         m->name = strdup(name);
         m->mod = mod;
@@ -424,7 +433,12 @@ void loader_load(const char *exefs) {
             LOG("[mods] %s: %s at %08x\n", mod, name, base);
         load_nso(m, path, base);
         expected += size;
-        lo = base + size;
+        if (second) {
+            if (base < g_plugin_end) g_plugin_end = base;
+            lo2 = base + size;
+        } else {
+            lo = base + size;
+        }
         rt_blame(0);
     }
     g_nexefs = g_nmodules;

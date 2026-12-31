@@ -3363,3 +3363,19 @@ Untested: shimmer while moving (measured), Intel, Android.
 
 `make test-fsr` (the backend's memory types, the upscaler's jobs) builds on Windows too: MinGW's header, and stand-ins for the
 functions the memory test never calls.
+
+## A mod's subsdk of up to 7.9 MB: SUBSDK2_BASE (#632, 2026-12-31)
+Mods' subsdks had only the room between sdk and HLE_BASE (0x2D55000-0x3000000, 2732 KiB for all of them), and Definitive
+Edition is about to outgrow it (6.0.0: 2268 KiB in memory). One that doesn't fit there now goes into the upper part of
+the plugins' region (loader.c place_subsdk), Definitive Edition's always at 0x3615000, up to 0x3E00000 (8108 KiB).
+- One that fits stays where it was. HLE_BASE and PLUGIN_BASE must not move: released Forge plugins (High Frame Rate Fixes,
+  Lag Compensation, Partial Archives) know this port by Forge's functions at 0x3000000-0x3200000 and themselves above it.
+- `add pc, pc, #imm` (all 645 of Definitive Edition's hook jumps) reaches the whole region from anywhere in main. A B / BL
+  mostly doesn't: such a patch stops the game at start with a message, as it would run sdk's code otherwise.
+- The first plugins' region then ends before the subsdk (g_plugin_end, 4.1 MB); plugins past it go to PLUGIN2_BASE, as before.
+- Mods that look for Definitive Edition: better by its files (`nativeNX/mhgu_de`) or its patched words, which stay as it wrote
+  them, than by its module's address (two here, others in emulators).
+- Checked (hidden windows, Windows): 6.0.0 at its old address with the same log as before; copies of it made bigger with bss
+  (2736 KiB and 8108 KiB) in quest 101 and in its own quests 11493 and 10790, with 256 test plugins, with KatSmithy, KatLib
+  and the three plugins above; two subsdks (the game's subsdk0 as a mod's, and 6.0.0); 8112 KiB is refused. Not checked: a
+  module whose code (not only its bss) is that big, multiplayer, Linux, Android.

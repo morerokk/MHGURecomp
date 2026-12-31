@@ -341,6 +341,14 @@ void mods_patch_code(void) {
             int r = retarget(a + k, &w);
             if (r < 0) LOG("[mods] %s: %s: the jump at %s+%x into a moved subsdk can't be encoded there (left as it is)\n",
                            p->mod, p->file, m->name, a + k - m->base);
+            uint32_t to;
+            int32_t shift;
+            if (r < 0 && (w >> 25) == 0x75 && jump_target(a + k, w, &to) && loader_moved(to, 0, &shift) &&
+                to + (uint32_t)shift >= PLUGIN_BASE) {  // (a B / BL to a subsdk at SUBSDK2_BASE: it would run sdk's code)
+                rt_blame(EXIT_CRASH_SUBSDK);
+                FATAL("mod %s: %s: the branch at %s+%x can't reach the mod's subsdk, which is too big to be loaded nearer "
+                      "(`add pc, pc, #imm` jumps reach it)\n", p->mod, p->file, m->name, a + k - m->base);
+            }
             moved += r > 0, failed += r < 0;
             if (r == 1) moved_word_add(a + k, mem, w);
             else memcpy(p->bytes + k, &w, 4);

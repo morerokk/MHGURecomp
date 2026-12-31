@@ -2346,7 +2346,7 @@ void forge_init(void) {
         uint32_t bss = 0;
         if (data && len >= 0x3C) memcpy(&bss, data + 0x38, 4);
         // (the image, its bss and the 64 KiB alignment of the next one; the trampolines and stubs have their own regions)
-        bool room = data && (uint64_t)at + len + bss + 0x10000 <= PLUGIN_END;
+        bool room = data && (uint64_t)at + len + bss + 0x10000 <= g_plugin_end;
         bool high = false;  // (the first region is full: the second one, as far from everything as the guest space allows)
         if (data && !room && (uint64_t)at2 + len + bss + 0x10000 <= RELOAD_BASE) room = high = true;
         Module *m = room ? loader_load_nro(name, data, len, high ? at2 : at) : NULL;

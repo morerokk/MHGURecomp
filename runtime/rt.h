@@ -24,6 +24,7 @@
 #define TLS_SIZE      0x00100000u
 #define PLUGIN_BASE   0x03200000u   // Forge plugins (runtime/forge.c): modules, then Forge's hook trampolines / stubs
 #define PLUGIN_END    0x03E00000u
+#define SUBSDK2_BASE  0x03600000u   // a mod's subsdk that doesn't fit below HLE_BASE (loader_load): the plugins then end before it
 #define FORGE_TRAMP   0x03E00000u   // trampolines to hooked functions' original code (dispatch.c runs them)
 #define FORGE_STUBS   0x03F00000u   // ARM stubs Forge writes (interpreted)
 #define FORGE_END     0x04000000u
@@ -62,6 +63,8 @@ extern Module g_modules[MAX_MODULES];
 extern int g_nmodules;
 extern int g_nexefs;  // the code modules of exefs/: main, sdk, then the mods' subsdks (g_modules[0..g_nexefs)); then Forge's
 void loader_load(const char *exefs_dir);
+// Where the plugins' first region ends: PLUGIN_END, or the first subsdk at SUBSDK2_BASE
+extern uint32_t g_plugin_end;
 // A mod's subsdk not where the game's layout puts it: is addr within slack bytes of the range it expects (an address
 // the mod's patches use for it)? *shift: where it is minus where it is expected. false: no such module.
 bool loader_moved(uint32_t addr, uint32_t slack, int32_t *shift);
