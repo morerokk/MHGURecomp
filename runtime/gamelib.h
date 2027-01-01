@@ -21,7 +21,9 @@
 #ifndef GAMELIB_ID
 #define GAMELIB_ID "dev"
 #endif
-#define GAMELIB_ABI 1
+#define GAMELIB_ABI 2
+
+typedef struct { uint32_t addr, word; uint32_t (*run)(Cpu *c); } GameReplacement;  // (tools/gen.py replacement_table)
 
 typedef struct {
     uint32_t abi;
@@ -29,6 +31,8 @@ typedef struct {
     const uint32_t *main_addrs, *sdk_addrs;  // sorted guest addresses
     const GuestFn *main_fns, *sdk_fns;       // the functions at them
     const uint32_t *main_count, *sdk_count;
+    const GameReplacement *replacements;  // in main, sorted by address
+    const uint32_t *replacement_count;
 } GameLibTables;
 
 typedef const GameLibTables *(*GameLibEntry)(void);

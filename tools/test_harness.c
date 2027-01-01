@@ -14,6 +14,7 @@
 #include <stdbool.h>
 
 #include "cpu.h"
+#include "gamelib.h"
 
 typedef void (*T)(Cpu *);
 extern T tests[];
@@ -47,6 +48,11 @@ uint8_t g_fnhook[0x03000000u >> 5];  // (rt.h: HLE_BASE >> 5)
 bool fnhook_entry_word(uint32_t pc, uint32_t *w) { (void)pc; (void)w; return false; }
 bool fnhook_diverts(uint32_t addr, uint32_t at) { (void)addr; (void)at; return false; }
 uint32_t dispatch_function_at(uint32_t addr, uint32_t *next) { (void)addr; *next = 0; return 0; }
+const GameLibTables *gamelib_tables(void) {
+    static const uint32_t none = 0;
+    static const GameLibTables t = {.replacement_count = &none};
+    return &t;
+}
 bool mods_code_word(uint32_t pc, uint32_t *w) { (void)pc; (void)w; return false; }
 bool kernel_mapped(uint64_t addr, uint32_t size) { (void)addr; (void)size; return true; }
 uint32_t kernel_heap_size(void) { return 0; }

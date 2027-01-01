@@ -582,6 +582,20 @@ class Module:
         return body
 
 
+def replacement_table():
+    """PATCHES as functions that return the next pc, for the interpreter (runtime/interp.c): it runs them in a function
+    it has taken over, where the game's instruction is still in place."""
+    out, rows = ['#include "neon_rt.h"\n'], []
+    for (_, a), (word, code) in sorted(PATCHES.items()):
+        code = re.sub(r'goto L_([0-9a-f]+);', r'return 0x\1u;', code)
+        code = code.replace('c->pc = c->r[14]; return;', 'return c->r[14];')
+        out.append(f'static uint32_t r_{a:x}(Cpu *c) {{ {code} return {hx(a + 4)}; }}\n')
+        rows.append(f'{{{hx(a)}, {hx(word)}, r_{a:x}}}')
+    out.append('const GameReplacement main_replacements[] = {\n' + ',\n'.join(rows) + '};\n')
+    out.append(f'const uint32_t main_replacement_count = {len(rows)};\n')
+    return ''.join(out)
+
+
 def write_if_changed(path, text):
     """Leaves unchanged chunks untouched so make only recompiles what changed."""
     try:
@@ -695,7 +709,7 @@ def main():
             os.remove(os.path.join(args.outdir, fn))
     import io
     with io.StringIO() as f:
-        f.write('#include "cpu.h"\n')
+        f.write('#include "gamelib.h"\n')
         for a in order:
             f.write(f'void {fname(a)}(Cpu *c);\n')
         f.write(f'const uint32_t {args.name}_fn_addrs[] = {{\n')
@@ -705,6 +719,8 @@ def main():
         f.write(',\n'.join(fname(a) for a in order))
         f.write('};\n')
         f.write(f'const uint32_t {args.name}_fn_count = {len(order)};\n')
+        if args.name == 'main':
+            f.write(replacement_table())
         write_if_changed(os.path.join(args.outdir, f'{args.name}_table.c'), f.getvalue())
     print(f'{args.name}: wrote {nchunks} chunks, {time.time() - t0:.0f}s total', file=sys.stderr)
 

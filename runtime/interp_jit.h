@@ -174,7 +174,7 @@ static uint8_t *jit_build(JitTls *t, uint32_t pc, uint32_t stop, int test, uint3
         } else {
             for (uint32_t a = pc;;) {
                 bool end;
-                decode_op(&ops[n], code_word(a), &end);
+                decode_at(&ops[n], a, &end);
                 mem[n++] = *(const uint32_t *)G2H(a);
                 a += 4;
                 if (end) ended = 1;

@@ -4,6 +4,8 @@
 
 extern const uint32_t main_fn_addrs[], sdk_fn_addrs[], main_fn_count, sdk_fn_count;
 extern const GuestFn main_fn_ptrs[], sdk_fn_ptrs[];
+extern const GameReplacement main_replacements[];
+extern const uint32_t main_replacement_count;
 
 // (compiled with the generated code's flags: what they let the compiler use. Data, not a function: reading it runs
 // none of the library's code.)
@@ -39,6 +41,7 @@ GAMELIB_EXPORT const uint32_t mhgugame_cpu_needs = 0
 
 GAMELIB_EXPORT const GameLibTables *mhgugame_tables(void) {
     static const GameLibTables t = {GAMELIB_ABI,  GAMELIB_ID,   main_fn_addrs,  sdk_fn_addrs,
-                                    main_fn_ptrs, sdk_fn_ptrs,  &main_fn_count, &sdk_fn_count};
+                                    main_fn_ptrs, sdk_fn_ptrs,  &main_fn_count, &sdk_fn_count,
+                                    main_replacements, &main_replacement_count};
     return &t;
 }
