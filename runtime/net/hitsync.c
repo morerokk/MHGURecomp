@@ -346,8 +346,8 @@ static bool piece_known(Cpu *c, uint32_t kind, uint32_t id) {
 }
 
 static bool style_known(uint32_t cls, uint32_t style) {
-    static int8_t known[16][8];  // 0 not looked up, 1 yes, -1 no
-    int8_t *k = style < 8 ? &known[cls & 15][style] : NULL;
+    static int8_t known[32][8];  // 0 not looked up, 1 yes, -1 no
+    int8_t *k = style < 8 ? &known[cls & 31][style] : NULL;
     if (k && *k) return *k > 0;
     char path[64];
     snprintf(path, sizeof path, "nativeNX/arc/player/quest/w%02u_m%u.arc", cls, style);

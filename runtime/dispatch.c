@@ -210,6 +210,15 @@ int dispatch_interpret(uint32_t entry, uint32_t end) {
     return ok;
 }
 
+uint32_t dispatch_interp_stub(uint32_t entry) {
+    uint32_t stub = 0;
+    pthread_mutex_lock(&interp_fn_lock);
+    for (int i = 0; i < n_interp_fns && !stub; i++)
+        if (interp_fns[i] == entry) stub = interp_stubs + (uint32_t)i * 8;
+    pthread_mutex_unlock(&interp_fn_lock);
+    return stub;
+}
+
 // ---- the original first words of hooked entries (rt.h)
 #define MAX_KEPT 2048
 static struct { uint32_t addr, w[2]; } kept[MAX_KEPT];
