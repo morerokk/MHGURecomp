@@ -29,6 +29,7 @@
 
 #define FACTORY_TABLE 0x475b18u  // f_475a68's jump table by class (offsets from the table)
 #define FACTORY_NONE  0x475db4u  // ... its "no object" return
+#define FACTORY_CLASS 0x475afcu  // ... its `ldrb r0, [r8, #0x4d4]`: a mod with classes above 15 takes over here
 #define KIND_GS       7u         // piece kind of the Great Sword (class 0)
 #define STANDIN_ID    1u         // the first Great Sword
 
@@ -36,7 +37,8 @@ static uint32_t g_kind, g_id, g_look;  // the piece that failed before the empty
 static int g_logged;
 
 static int class_has_hunter(uint32_t cls) {
-    return cls <= 15u && FACTORY_TABLE + LD32(FACTORY_TABLE + 4u * cls) != FACTORY_NONE;
+    if (cls > 15u) return LD32(FACTORY_CLASS) != 0xE5D804D4u;
+    return FACTORY_TABLE + LD32(FACTORY_TABLE + 4u * cls) != FACTORY_NONE;
 }
 
 static void make_standin(uint32_t piece) {

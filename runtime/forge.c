@@ -4,6 +4,8 @@
 // logging, input, an ImGui overlay. The port does not need Forge's module (its hooks rewrite the console's code): it
 // loads the plugins itself, runs their code with the interpreter (runtime/interp.c, the plugins call into the
 // recompiled game and back) and implements Forge's API on top of the recompiled game, at the points Forge uses:
+//   sApp's constructor a plugin with forge_onEarlyInit is initialized here instead: forge_onLoad, the version check,
+//                      forge_onEarlyInit (before the game's set-up makes its managers); forge_onInit stays below
 //   sApp::run          singletons resolved, sockets up, plugins initialized (DT_INIT, DT_INIT_ARRAY), then for each
 //                      forge_onLoad, the version check, forge_onInit (a plugin with no forge_onLoad skips these)
 //   the frame update   forge_onUpdate(dt) after it, then the ImGui overlay's frame (runtime/overlay.cpp:
@@ -11,8 +13,8 @@
 //   cSystem ctor/dtor  the singletons (forge_singleton_*)
 //   NVN present        forge_onNvnInit / forge_onNvnReady once, forge_onNvnRender (runtime/nvn/objects.c; Forge 2.0.0)
 // Hooks run through FN_ENTER (cpu.h, dispatch.c); hooks in a plugin's own code are guest code the interpreter reads.
-// Patches over data apply as written; a patch over code can only redirect a function entry (Forge's own hook form,
-// `ldr pc, [pc, #-4]` + address, or a `b`): others are logged.
+// Patches over data apply as written; a patch over code that redirects a function entry (Forge's own hook form,
+// `ldr pc, [pc, #-4]` + address, or a `b`) is a hook, any other has its function run in the interpreter.
 // The plugins' ImGui calls (cimgui's ig* / Im*): runtime/forge_imgui.c.
 // forge_socket_*: the game's own nn::socket (a virtual network, runtime/net/vsock.c: local play only, no internet).
 // A plugin that requires a Forge version newer than this one (FORGE_MAJOR.FORGE_MINOR) gets no calls. One that can't be
@@ -43,6 +45,7 @@
 #define FORGE_PATCH 0  // (FORGE_VERSION_STRING in forge.h: keep the two the same)
 
 // Main module offsets (from its text) Forge uses, MHGU 1.4.0
+#define OFF_APP_CTOR    0xB86134u  // sApp::sApp
 #define OFF_APP_RUN     0xB8692Cu  // sApp::run
 #define OFF_UPDATE      0x3DA8FCu  // the frame update (this: dt at +0x68)
 #define OFF_SYSTEM_CTOR 0x887810u  // cSystem::cSystem / ~cSystem: every singleton
@@ -53,7 +56,7 @@
 typedef struct {
     char name[256];
     Module *m;
-    uint32_t on_load, on_init, on_update, on_unload;  // on_unload: forge_onUnload, the port's own (docs/STATUS.md "Reload mods")
+    uint32_t on_load, on_early_init, on_init, on_update, on_unload;  // on_unload: forge_onUnload, the port's own (docs/STATUS.md "Reload mods")
     char path[1400];
     Module *retired;
     uint32_t capacity, retired_capacity;
@@ -64,6 +67,7 @@ typedef struct {
     bool nvn_started;  // forge_onNvnInit / forge_onNvnReady called (forge_nvn_present)
     uint32_t param;  // PluginInitParam: u16 major, minor, patch; char name[64]
     bool active;  // not rejected (a plugin without forge_onLoad is active too)
+    bool early, loaded;
 } Plugin;
 static Plugin plugins[MAX_PLUGINS];
 static int nplugins;
@@ -337,30 +341,38 @@ static uint32_t word_before(uint32_t x, uint32_t a, uint32_t n, uint32_t orig) {
     return w;
 }
 
-// Code patched in guest memory: re-derive the hooks at the function entries in [a, a + n). orig: the bytes before
-// (enabling a patch), to report a change that is not a hook.
+// Code patched in guest memory: re-derive the hooks at the function entries in [a, a + n), and run the functions whose
+// other words changed in the interpreter (dispatch_interpret, as for a mod's exefs patches and a cheat's). orig: the
+// bytes before (enabling a patch); a patch taken back leaves its functions there, with their own code again.
 static void code_changed(uint32_t a, uint32_t n, uint32_t orig) {
-    bool hook = false;
+    uint32_t last = 0;
     for (uint32_t x = a & ~3u; x < a + n; x += 4) {
-        if (!in_code(x) || !dispatch_lookup(x)) continue;
+        if (!in_code(x)) continue;
         uint32_t w = LD32(x);
-        if (orig && (w == 0xE51FF004u || (w & 0xFF000000u) == 0xEA000000u))  // (the words it replaced)
-            fnhook_keep_entry(x, word_before(x, a, n, orig), word_before(x + 4, a, n, orig));
-        if (w == 0xE51FF004u) hook = fnhook_set(x, LD32(x + 4));
-        else if ((w & 0xFF000000u) == 0xEA000000u) hook = fnhook_set(x, x + 8 + (uint32_t)((int32_t)(w << 8) >> 6));
-        else if (fnhook_get(x)) fnhook_set(x, 0);
-    }
-    if (!hook && orig && memcmp(G2H(a), G2H(orig), n)) {
-        static uint32_t seen[64];  // (once per site: a menu toggle repeats the patch)
-        static int nseen;
-        bool dup = false;
-        for (int i = 0; i < nseen; i++) dup |= seen[i] == a;
-        if (!dup) {
-            if (nseen < 64) seen[nseen++] = a;
-            const Module *pm = plugin_code(g_ip_last);
-            flog(2, "%s: code patch at main+0x%X (%u bytes) cannot apply to recompiled code: ignored",
-                 pm ? plugin_name_of(pm) : "a plugin", a - main_text, n);
+        if (dispatch_lookup(x)) {
+            bool ldr = w == 0xE51FF004u;
+            if (ldr || (w & 0xFF000000u) == 0xEA000000u) {
+                if (orig)  // (the words it replaced)
+                    fnhook_keep_entry(x, word_before(x, a, n, orig), word_before(x + 4, a, n, orig));
+                if (ldr) fnhook_set(x, LD32(x + 4)), x += 4;
+                else fnhook_set(x, x + 8 + (uint32_t)((int32_t)(w << 8) >> 6));
+                continue;
+            }
+            uint32_t hook = fnhook_get(x), stub = hook ? dispatch_interp_stub(x) : 0;
+            if (hook != stub) fnhook_set(x, stub);
         }
+        if (!orig || w == word_before(x, a, n, orig)) continue;
+        uint32_t next, entry = dispatch_function_at(x, &next);
+        if (entry && entry == last) continue;
+        last = entry;
+        const Module *m = &g_modules[x >= SDK_BASE], *pm = plugin_code(g_ip_last);
+        int r = entry ? dispatch_interpret(entry, next ? next : m->base + m->text_off + m->text_size) : -1;
+        if (r > 0)
+            flog(0, "%s: code patch at %s+0x%X: the function at %s+0x%X runs in the interpreter now",
+                 pm ? plugin_name_of(pm) : "a plugin", m->name, x - m->base, m->name, entry - m->base);
+        else if (r < 0)
+            flog(2, "%s: code patch at %s+0x%X: its function can't run in the interpreter, the patch has no effect",
+                 pm ? plugin_name_of(pm) : "a plugin", m->name, x - m->base);
     }
 }
 
@@ -1767,6 +1779,35 @@ static bool plugin_supported(Plugin *p) {
     return true;
 }
 
+static void plugin_load(Cpu *c, Plugin *p) {
+    p->param = hle_alloc(72);
+    p->active = true;
+    flog(0, "Resolving symbols for plugin app:/nativeNX/plugins/%s", p->name);
+    if (!p->on_load) {
+        flog(2, "Plugin app:/nativeNX/plugins/%s does not have a forge_onLoad function, skipping", p->name);
+        return;
+    }
+    gcall(c, p->on_load, p->param, 0, 0, 0);
+    p->loaded = plugin_supported(p);
+}
+
+static void app_construct(Cpu *c) {
+    fnhook_call_original(c, text_addr(OFF_APP_CTOR));
+    uint32_t app = c->r[0];
+    for (int i = 0; i < nplugins; i++) {
+        Plugin *p = &plugins[i];
+        if (!p->on_early_init || p->early) continue;
+        p->early = true;
+        flog(1, "Loading plugin app:/nativeNX/plugins/%s", p->name);
+        plugin_initializers(c, p->m);
+        plugin_load(c, p);
+        if (!p->loaded) continue;
+        flog(0, "Early-initializing plugin app:/nativeNX/plugins/%s", p->name);
+        gcall(c, p->on_early_init, 0, 0, 0, 0);
+    }
+    c->r[0] = app;
+}
+
 static void app_run(Cpu *c) {
     uint32_t args[4];
     memcpy(args, c->r, sizeof args);
@@ -1777,21 +1818,14 @@ static void app_run(Cpu *c) {
     flog(1, "Loading plugins...");
     flog(0, "Preparing to load %d plugins", nplugins);
     for (int i = 0; i < nplugins; i++) {
+        if (plugins[i].early) continue;
         flog(1, "Loading plugin app:/nativeNX/plugins/%s", plugins[i].name);
         plugin_initializers(c, plugins[i].m);
     }
     for (int i = 0; i < nplugins; i++) {
         Plugin *p = &plugins[i];
-        p->param = hle_alloc(72);
-        p->active = true;
-        flog(0, "Resolving symbols for plugin app:/nativeNX/plugins/%s", p->name);
-        if (!p->on_load) {
-            flog(2, "Plugin app:/nativeNX/plugins/%s does not have a forge_onLoad function, skipping", p->name);
-            continue;
-        }
-        gcall(c, p->on_load, p->param, 0, 0, 0);
-        if (!plugin_supported(p)) continue;
-        if (p->on_init) {
+        if (!p->early) plugin_load(c, p);
+        if (p->loaded && p->on_init) {
             flog(0, "Initializing plugin app:/nativeNX/plugins/%s", p->name);
             gcall(c, p->on_init, 0, 0, 0, 0);
         }
@@ -1856,6 +1890,7 @@ static uint32_t plugin_symbol(Module *m, const char *name) {
 }
 static void plugin_bind(Plugin *p, Module *m) {
     p->on_load = plugin_symbol(m, "forge_onLoad");
+    p->on_early_init = plugin_symbol(m, "forge_onEarlyInit");
     p->on_init = plugin_symbol(m, "forge_onInit");
     p->on_update = plugin_symbol(m, "forge_onUpdate");
     p->on_unload = plugin_symbol(m, "forge_onUnload");
@@ -1896,6 +1931,7 @@ static int reload_plugin_code(Cpu *c, Plugin *p) {
     if (hash == p->source_hash) { free(data); return 2; } // unchanged
     free(data);
     if (p->m->tls_size) return restart_reason(p, "thread-local storage");
+    if (p->on_early_init) return restart_reason(p, "forge_onEarlyInit runs before the game's set-up");
     pthread_mutex_lock(&alloc_lock);
     uint64_t live_bytes = alloc_live[p->m - g_modules];
     pthread_mutex_unlock(&alloc_lock);
@@ -1999,7 +2035,8 @@ static int reload_plugin_code(Cpu *c, Plugin *p) {
         uint32_t target = reload_hooks[i].target;
         ST32(target, reload_hooks[i].words[0]);
         ST32(target + 4, reload_hooks[i].words[1]);
-        if (reload_hooks[i].entry) fnhook_set(target, reload_hooks[i].previous);
+        if (reload_hooks[i].entry)
+            fnhook_set(target, reload_hooks[i].previous ? reload_hooks[i].previous : dispatch_interp_stub(target));
         reload_hooks[i].detour = 0;
     }
     Module *old = p->m;
@@ -2383,5 +2420,8 @@ void forge_init(void) {
     forge_map_regions();
     fnhook_set(text_addr(OFF_SYSTEM_CTOR), hle_register("forge:cSystem::cSystem", system_ctor));
     fnhook_set(text_addr(OFF_SYSTEM_DTOR), hle_register("forge:cSystem::~cSystem", system_dtor));
+    bool early = false;
+    for (int i = 0; i < nplugins; i++) early |= plugins[i].on_early_init != 0;
+    if (early) fnhook_set(text_addr(OFF_APP_CTOR), hle_register("forge:sApp::sApp", app_construct));
     fnhook_set(text_addr(OFF_APP_RUN), hle_register("forge:sApp::run", app_run));
 }

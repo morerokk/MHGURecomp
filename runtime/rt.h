@@ -95,6 +95,7 @@ uint32_t dispatch_function_at(uint32_t addr, uint32_t *next);
 // see. Calls that are already running finish in the recompiled code. 1: done, 0: it already was, -1: no function
 // there, or too many.
 int dispatch_interpret(uint32_t entry, uint32_t end);
+uint32_t dispatch_interp_stub(uint32_t entry);
 uint32_t hle_register(const char *name, HostFn fn);  // returns a fake guest address
 HostFn hle_lookup_impl(const char *name);
 void hle_override(uint32_t guest_addr, HostFn fn, const char *name);
