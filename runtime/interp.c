@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "gamelib.h"
 #include "interp.h"
 #include "neon_rt.h"
 #include "rt.h"
@@ -1607,6 +1608,27 @@ uint32_t interp_exec_op(Cpu *c, uint32_t pc, uint32_t w, int *link) {
     return o.fn(c, &o, pc, link);
 }
 
+// The port's own version of the instruction at pc (tools/gen.py PATCHES), which the recompiled code has in its place:
+// it runs here too, unless a mod changed that very instruction (w).
+OPFN(op_replaced) { (void)pc, (void)link; return gamelib_tables()->replacements[o->imm].run(c); }
+
+static void decode_at(Op *o, uint32_t pc, bool *end) {
+    const GameLibTables *g = gamelib_tables();
+    uint32_t w = code_word(pc), lo = 0, hi = *g->replacement_count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (g->replacements[mid].addr < pc) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == *g->replacement_count || g->replacements[lo].addr != pc || g->replacements[lo].word != w) {
+        decode_op(o, w, end);
+        return;
+    }
+    memset(o, 0, sizeof *o);
+    o->fn = op_replaced, o->w = 0xF0000000u, o->cond = 14, o->imm = lo;  // (w: no form the JIT translates itself)
+    *end = false;
+}
+
 #define BLOCK_MAX 32
 #define BLOCK_SLOTS 4096
 #define BLOCK_ARENA (2u << 20)
@@ -1644,7 +1666,7 @@ static __attribute__((noinline)) Block *block_build(BlockCache *bc, uint32_t pc)
     for (uint32_t a = pc;;) {
         bool end;
         Op *o = &b->ops[n++];
-        decode_op(o, code_word(a), &end);
+        decode_at(o, a, &end);
         o->mem = *(const uint32_t *)G2H(a);
         a += 4;
         if (end || n == BLOCK_MAX || !interp_owns(a)) break;
