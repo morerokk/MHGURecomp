@@ -207,26 +207,51 @@ static bool game_files_problem(const char *data, char *msg, size_t size) {
     snprintf(romfs, sizeof romfs, "%s/romfs", data);
     // (romfs_prescan: the scan romfs_open then takes as it is, so the folder is listed once at a start)
     int nfiles = getenv("MHGU_ROMFS_ANY") ? -1 : romfs_prescan(romfs);
-    // (spelled out, not stat: Linux's would miss a NativeNX folder, which romfs.c takes as nativeNX)
-    char spelled[600];
-    int case_check = spelled_on_disk(romfs, "nativeNX/system/app_shader/AppShaderPackage.mfx", true, spelled, sizeof spelled);
-    bool have_shaders = case_check >= 0;
-    // Names with other capitals than the game's (a dump tool that writes them all in small letters): on Windows they
-    // pass the count, then the game can't find its first file and quits with "Shader compile failed" (#136)
-    if (case_check == 1) {
-        const char sep = DATA_SUB("")[4];  // (the folder separator the messages use: \\ or /)
+    // Files the game reads before its first picture, and one from each folder whose name has capitals. By their exact
+    // names (spelled out, not stat: Linux's would miss a NativeNX folder, which romfs.c takes as nativeNX): the game finds
+    // no other, and says nothing when it does not. Without root.arc, its compiled shaders, it runs on with a black screen
+    // for good (#644: all 35531 files there, no error anywhere); without AppShaderPackage.mfx it quits. The others are
+    // only looked at for their capitals: a player may have left out the languages they don't use.
+    static const struct { const char *file; bool needed; } boot_files[] = {
+        {"nativeNX/system/app_shader/AppShaderPackage.mfx", true},
+        {"nativeNX/sa/NX/root.arc", true},
+        {"nativeNX/loc/arc/resident.arc", false},
+        {"nativeNX/eng/arc/resident_eng.arc", false},
+        {"nativeNX/eng/GUI/02_common/font/font_festa.gfd", false},
+        {"nativeNX/system/texture/DefaultCube_CM.tex", false},
+    };
+    const char sep = DATA_SUB("")[4];  // (the folder separator the messages use: \\ or /)
+    char missing[200] = "";
+    for (size_t i = 0; i < sizeof boot_files / sizeof *boot_files; i++) {
+        char spelled[600], want_name[200];
+        int r = spelled_on_disk(romfs, boot_files[i].file, true, spelled, sizeof spelled);
+        snprintf(want_name, sizeof want_name, "%s", boot_files[i].file);
         for (char *p = spelled; *p; p++) if (*p == '/') *p = sep;
-        snprintf(msg, size, "The game files in " DATA_SUB("romfs") " have names with the wrong capital letters, so the "
-                 "game can't find them: for example %s, which should be nativeNX%csystem%capp_shader%cAppShaderPackage.mfx. "
-                 "Extract the romfs again with a tool that keeps the names as they are, and replace " DATA_SUB("romfs")
-                 " with it.", spelled, sep, sep, sep);
+        for (char *p = want_name; *p; p++) if (*p == '/') *p = sep;
+        // Names with other capitals than the game's (a dump tool that writes them all in small letters): on Windows they
+        // pass the count, then the game can't find its first file and quits with "Shader compile failed" (#136)
+        if (r == 1) {
+            snprintf(msg, size, "The game files in " DATA_SUB("romfs") " have names with the wrong capital letters, so the "
+                     "game can't find them: for example %s, which should be %s. Extract the romfs again with a tool that "
+                     "keeps the names as they are, and replace " DATA_SUB("romfs") " with it.", spelled, want_name);
+            return true;
+        }
+        if (r < 0) {
+            LOG("[romfs] the game's %s is not there\n", want_name);
+            if (boot_files[i].needed && !missing[0]) snprintf(missing, sizeof missing, "%s", want_name);
+        }
+    }
+    if (nfiles >= 35000 && missing[0]) {  // (the count is right: a file under another name, or in another folder)
+        snprintf(msg, size, "The game can't start with the files in " DATA_SUB("romfs") ": %s is missing, or has another "
+                 "name or folder than the game's. Extract the romfs again with the 1.4.0 update applied, and replace "
+                 DATA_SUB("romfs") " with it.", missing);
         return true;
     }
-    if (nfiles >= 0 && (nfiles < 35000 || !have_shaders)) {
+    if (nfiles >= 0 && nfiles < 35000) {
         snprintf(msg, size, "The game files in " DATA_SUB("romfs") " are incomplete: %d files, where Monster Hunter "
-                 "Generations Ultimate 1.4.0 has 35531%s. Extract the romfs again with the 1.4.0 update applied (the "
+                 "Generations Ultimate 1.4.0 has 35531%s%s%s. Extract the romfs again with the 1.4.0 update applied (the "
                  "base game's files with the update's merged over them) and replace " DATA_SUB("romfs") " with it.", nfiles,
-                 !have_shaders ? ", and nativeNX\\system\\app_shader\\AppShaderPackage.mfx is missing" : "");
+                 missing[0] ? ", and " : "", missing, missing[0] ? " is missing" : "");
         return true;
     }
     return false;

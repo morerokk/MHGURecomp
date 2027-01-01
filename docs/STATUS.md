@@ -3262,6 +3262,14 @@ per file took 450-900 ms) and stops with a message box below 35000 files or with
 nativeNX/system/app_shader/AppShaderPackage.mfx. MHGU_ROMFS_ANY=1 skips the check. Checked on Windows and Linux (WSL):
 the full romfs starts; 12 files without the shader package, 51 and 4 with it get the message.
 
+A black screen for good with a full romfs (#644, 2027-01-01, Linux, 0.25.4; 35531 files, no error in the log): the game
+could not find sa/NX/root.arc (all its compiled shaders, 58.8 MB unpacked) nor its font, and says nothing about a file
+it can't find. The log then has no "[shader] program cache", "[vk] pipeline list" or "[text]" line, while the game goes
+on (its main thread in the frame limiter). Files under other capitals (sa/nx, eng/ARC) give the same log, down to the
+guest addresses of the threads; a damaged archive does not (other addresses, and "[load] ... failed to load"). Which
+names were wrong in the reporter's dump isn't known. The start's check now looks for six files by their exact names
+(boot_files in main.c), not only AppShaderPackage.mfx, and refuses a romfs without root.arc.
+
 Debug env: `MHGU_TRACE_SVC`, `MHGU_TRACE_IPC`, `MHGU_LOG_FILES`, `MHGU_FNPROF` (hot functions every 5 s),
 `MHGU_FNTRACE=lo-hi[:n]` (calls into a guest address range, with caller and thread), `MHGU_DUMP_THREADS=<s>`
 (every guest thread's wait state after s seconds), `MHGU_HLE_SKIP`, `MHGU_AUDIO_LOG`, `MHGU_AUDIO_TRACE=1` (once a
