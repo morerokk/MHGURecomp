@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "roomkind.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,10 @@ void ldn_log_state(void);        // the state and the game's last state-changing
 bool ldn_party(int *n, int *max, char *id, size_t size);
 uint32_t ldn_own_ip(void);        // 0 without a network
 uint32_t ldn_broadcast_ip(void);
+// Hubs from the last Scan, in the order the game received them: host hunter name and marked room type. Fills up to
+// max, returns how many were stored (all found rows when max covers them). Used by the network settings page.
+typedef struct { char host[33]; uint8_t kind; } LdnFoundRoom;
+int ldn_rooms_found(LdnFoundRoom *out, int max);
 void ldn_send(const VPacket *p, const void *data, uint32_t len);  // from a local socket: into the network
 void ldn_send_aux(const void *data, uint32_t len);  // the port's own message to every other game (reliable)
 // The hub server (internet hubs) for the settings menu: its last known state for these settings (ini Server, Key),

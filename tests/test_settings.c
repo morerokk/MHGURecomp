@@ -35,12 +35,14 @@ int main(int argc, char **argv) {
           "[Future section]\r\nFutureOption = preserve-me", f);
     fclose(f);
     set_env("MHGU_CONFIG", path);
+    set_env("MHGU_ROOM_TYPE", "");
     set_env("MHGU_WINDOW", "900x600");
     set_env("MHGU_FOV", "1.6");
     set_env("MHGU_FRAMERATE", "144.5");
     Config initial = g_config;
     config_load();
     Config c = config_editable();
+    assert(config_live_room_type() == 0);  // [Multiplayer] RoomType default: Auto
     assert(c.width == 0 && c.height == 0 && c.render_w == 0 && c.render_h == 0);
     assert(fabsf(c.fov - 1.1f) < 0.001f);
     assert(g_config.width == 900 && fabsf(g_config.fov - 1.6f) < 0.001f);
@@ -51,6 +53,41 @@ int main(int argc, char **argv) {
     char error[256];
     assert(config_save(&volume_only,error,sizeof error));
     assert(fabsf(config_live_fov()-1.6f)<0.001f && fabsf(config_live_fps()-144.5f)<0.001f);
+    {   // [Multiplayer] RoomType: Auto by default, an environment override, a hot INI setting and help text
+        const ConfigSetting *rs = config_setting("RoomType");
+        Config rt = config_defaults();
+        assert(rs && !rs->restart);
+        assert(config_parse(rs, "NoMods", &rt) && rt.room_type == 1);
+        assert(config_parse(rs, "AssistOnly", &rt) && rt.room_type == 1);
+        assert(config_parse(rs, "Vanilla", &rt) && rt.room_type == 1);
+        assert(config_parse(rs, "Modded", &rt) && rt.room_type == 2);
+        assert(!config_parse(rs, "maybe", &rt));
+        char room_path[1200];
+        snprintf(room_path, sizeof room_path, "%s.room", path);
+        remove(room_path);
+        FILE *rf = fopen(room_path, "wb"); assert(rf);
+        fputs("[Multiplayer]\r\nRoomType = NoMods\r\n", rf); fclose(rf);
+        set_env("MHGU_CONFIG", room_path);
+        g_config = initial; config_load();
+        assert(config_live_room_type() == 1 && config_editable().room_type == 1);
+        set_env("MHGU_ROOM_TYPE", "Modded");
+        g_config = initial; config_load();
+        assert(config_live_room_type() == 2);
+        set_env("MHGU_ROOM_TYPE", "");
+        g_config = initial; config_load();
+        Config rc = config_editable();
+        rc.room_type = 2;
+        assert(config_save(&rc, error, sizeof error) && config_live_room_type() == 2 &&
+               !config_restart_key("RoomType"));
+        char room_help[2048];
+        assert(config_help("RoomType", room_help, sizeof room_help) && strstr(room_help, "Default: Auto") &&
+               strstr(room_help, "NoMods"));
+        g_config = initial; config_load();
+        assert(config_live_room_type() == 2 && config_editable().room_type == 2);
+        remove(room_path);
+        set_env("MHGU_CONFIG", path);
+        g_config = initial; config_load();
+    }
     float camera_before=camera_fovy(0.5f,g_render_aspect);
     c.menu_confirm = MENU_CONFIRM_SOUTH; c.menu_scale = 170; c.forge_scale = 250; c.fps = 120; c.fov = 1.2f; c.volume = 25; c.confirm_exit = 0; c.language = 1; c.button_icons = 2;
     c.fxaa=0; c.msaa=4; c.vsync=0; c.face_buttons=FACE_LABEL; c.background_input=0; c.mouse_sensitivity=2.5f; c.mouse_sensitivity_y=1.5f; c.mouse_invert_y=1; c.mouse_smoothing=0.5f; c.mouse_capture=MOUSE_CAPTURE_HUNT;
@@ -181,6 +218,7 @@ int main(int argc, char **argv) {
     assert(menu_confirm_position(MENU_CONFIRM_SOUTH,1,0,1)==1);
     Config fsr_config=config_editable();
     assert(config_defaults().sync_small_monsters==1);
+    assert(config_defaults().room_type==0);
     assert(config_defaults().share_urgent==1);
     assert(config_defaults().share_deviant==1);
     assert(config_defaults().shader_prewarm==1);

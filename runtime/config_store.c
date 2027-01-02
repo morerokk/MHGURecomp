@@ -82,6 +82,7 @@ static SDL_AtomicInt live_lagcomp;
 static SDL_AtomicInt live_late_join;
 static SDL_AtomicInt live_ldn_direct;
 static SDL_AtomicInt live_autokick;
+static SDL_AtomicInt live_room_type;
 static SDL_AtomicInt live_friend_requests;
 static SDL_AtomicInt live_friend_online_notices;
 static SDL_AtomicInt live_friend_hub_notices;
@@ -210,6 +211,7 @@ static void publish_live(const Config *c, bool all) {
     if (all || c->late_join != saved.late_join) SDL_SetAtomicInt(&live_late_join, c->late_join);
     if (all || c->ldn_direct != saved.ldn_direct) SDL_SetAtomicInt(&live_ldn_direct, c->ldn_direct);
     if (all || c->ldn_autokick != saved.ldn_autokick) SDL_SetAtomicInt(&live_autokick, c->ldn_autokick);
+    if (all || c->room_type != saved.room_type) SDL_SetAtomicInt(&live_room_type, c->room_type);
     if (all || c->ldn_friend_requests != saved.ldn_friend_requests) SDL_SetAtomicInt(&live_friend_requests, c->ldn_friend_requests);
     if (all || c->ldn_friend_online_notices != saved.ldn_friend_online_notices)
         SDL_SetAtomicInt(&live_friend_online_notices, c->ldn_friend_online_notices);
@@ -325,6 +327,7 @@ int config_live_late_join(void) { return SDL_GetAtomicInt(&live_late_join); }
 int config_live_lag_compensation(void) { return SDL_GetAtomicInt(&live_lagcomp); }
 int config_live_ldn_direct(void) { return SDL_GetAtomicInt(&live_ldn_direct); }
 int config_live_autokick(void) { return SDL_GetAtomicInt(&live_autokick); }
+int config_live_room_type(void) { return SDL_GetAtomicInt(&live_room_type); }
 int config_live_friend_requests(void) { return SDL_GetAtomicInt(&live_friend_requests); }
 int config_live_friend_online_notices(void) { return SDL_GetAtomicInt(&live_friend_online_notices); }
 int config_live_friend_hub_notices(void) { return SDL_GetAtomicInt(&live_friend_hub_notices); }

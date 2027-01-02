@@ -383,6 +383,16 @@ incluido en este repositorio). Por defecto, esto te permite ver a otros jugadore
 Si solo quieres jugar con amigos o grupos ya formados, pon una clave de emparejamiento en el menú F1. Quienes tengan
 la misma clave solo se verán entre sí.
 
+### Tipos de sala (con mods / sin mods)
+
+Antes de crear una sala, elige **Tipo de sala** en F1 → Red (o configura `RoomType = Auto | NoMods | Modded` en `[Multiplayer]` de `mhgurecomp.ini`):
+
+- **Automático** (predeterminado): marca la sala como **Con mods** cuando este juego tiene mods de Forge o códigos de trucos activados; en caso contrario, **Sin mods / solo asistencia**.
+- **Sin mods / solo asistencia**: para anfitriones cuyos mods solo les ayudan (interfaz, superposiciones de información, comodidades) y no cambian el juego para los demás.
+- **Con mods**: para mods que cambian el juego o cuando otros jugadores podrían necesitar mods también.
+
+El tipo se fija al crear la sala y viaja con sus datos de anuncio: los servidores de salas antiguos lo reenvían sin cambios y los clientes nuevos lo leen. F1 → Red → Salas de la última búsqueda muestra las salas de la última búsqueda con su anfitrión y tipo marcado, en el orden en que el juego las recibió; al elegir una sala en el juego también se muestra su tipo. **Ningún tipo está bloqueado: un jugador sin mods puede unirse libremente a una sala Con mods o Sin mods**, aunque el contenido personalizado de una sala Con mods puede no aparecer sin los mods correspondientes. La etiqueta es la declaración del anfitrión (igual que la lista de mods) y no sustituye a la protección antitrampas; `AutokickCheaters` sigue funcionando como antes.
+
 Consulta [server/README.md](server/README.md) si quieres alojar tu propio servidor LDN. Si no se puede conectar con el
 servidor de salas, un aviso en la parte de arriba de la pantalla te lo dirá. Intento mantener el servidor LDN activo
 24/7.

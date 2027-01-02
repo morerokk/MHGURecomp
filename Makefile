@@ -394,6 +394,13 @@ test-modlist:
 	$(CC) $(RTFLAGS) tests/test_modlist.c runtime/net/modlist.c -o $(O)/settings-test/test-modlist$(if $(filter windows,$(PLATFORM)),.exe)
 	$(O)/settings-test/test-modlist$(if $(filter windows,$(PLATFORM)),.exe)
 
+# Host-only test of room types and the additive advertise-data trailer (runtime/net/roomkind.c).
+.PHONY: test-roomkind
+test-roomkind:
+	@mkdir -p $(O)/settings-test
+	$(CC) $(RTFLAGS) tests/test_roomkind.c runtime/net/roomkind.c -o $(O)/settings-test/test-roomkind$(if $(filter windows,$(PLATFORM)),.exe)
+	$(O)/settings-test/test-roomkind$(if $(filter windows,$(PLATFORM)),.exe)
+
 $(O)/gen/%.o: $(GEN)/%.c runtime/cpu.h runtime/vfp.h runtime/neon_rt.h $(O)/genflags.id
 	@mkdir -p $(dir $@)
 	@$(CC) $(GENFLAGS) -c $< -o $@

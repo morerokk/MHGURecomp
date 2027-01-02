@@ -141,6 +141,7 @@
     .ldn_key = "",                                                                                  \
     .ldn_direct = 1,                                                                                \
     .ldn_autokick = 0,                                                                              \
+    .room_type = 0,                                                                                 \
     .ldn_friend_requests = 1,                                                                       \
     .ldn_friend_online_notices = 0,                                                                 \
     .ldn_friend_hub_notices = 0,                                                                    \
@@ -622,6 +623,14 @@ static const char DEFAULT_INI[] =
     "; Auto-kick players from your hosted hubs if they are suspected to be using gameplay-altering mods that you don't have\n"
     "; installed. Recommended to turn this On for public hubs. Defaults to Off. Currently experimental, use at your own risk!\n"
     "AutokickCheaters = Off\n"
+    "\n"
+    "; RoomType: the kind of hub you create. Auto marks it as Modded when this game has Forge mods or enabled cheat\n"
+    "; codes, and as NoMods otherwise. Choose NoMods yourself when your mods only assist you (UI, overlays,\n"
+    "; quality-of-life) and don't change gameplay for other hunters. Modded means other players may need mods too. Hub\n"
+    "; listings and joins say which kind a hub is; nobody is blocked from joining either kind. Takes effect at the next\n"
+    "; hub you create.\n"
+    "; Values: Auto, NoMods, Modded. Default: Auto\n"
+    "RoomType = Auto\n"
     "\n"
     "; FriendRequests = On: players can send you friend requests (you accept or reject them in the settings menu), and\n"
     "; the other players in your hub see your friend code to add you. A request you reject stays rejected until the\n"
@@ -1122,6 +1131,8 @@ const ConfigSetting g_settings[] = {
     {"Multiplayer", "Key", SET_TEXT, F(ldn_key), sizeof g_config.ldn_key, 0, 0, NULL, NULL, false, ERR_SERVER},
     ON_OFF("Multiplayer", "Direct", ldn_direct, false),
     ON_OFF("Multiplayer", "AutokickCheaters", ldn_autokick, false),
+    {"Multiplayer", "RoomType", SET_CHOICE, F(room_type), 0, 0, 0, "Auto,NoMods|AssistOnly|Vanilla,Modded|Mod", NULL,
+     false, ERR_MISC},
     ON_OFF("Multiplayer", "FriendRequests", ldn_friend_requests, false),
     ON_OFF("Multiplayer", "FriendOnlineNotices", ldn_friend_online_notices, false),
     ON_OFF("Multiplayer", "FriendHubNotices", ldn_friend_hub_notices, false),
@@ -1674,6 +1685,7 @@ void config_load(void) {
     if ((e = getenv("MHGU_SYNC_ZAKO"))) g_config.sync_small_monsters = atoi(e) != 0;
     if ((e = getenv("MHGU_LAGCOMP"))) g_config.lag_compensation = atoi(e) != 0;
     if ((e = getenv("MHGU_AUTOKICK"))) g_config.ldn_autokick = atoi(e) != 0;
+    if ((e = getenv("MHGU_ROOM_TYPE")) && *e) config_parse(config_setting("RoomType"), e, &g_config);
     if ((e = getenv("MHGU_LDN_JOIN"))) snprintf(g_config.ldn_join, sizeof g_config.ldn_join, "%s", e);
     if ((e = getenv("MHGU_LDN_SERVER"))) snprintf(g_config.ldn_server, sizeof g_config.ldn_server, "%s", e);
     if ((e = getenv("MHGU_LDN_KEY"))) snprintf(g_config.ldn_key, sizeof g_config.ldn_key, "%s", e);
