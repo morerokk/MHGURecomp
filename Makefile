@@ -162,8 +162,8 @@ GAMELIB_LDFLAGS := -shared -fuse-ld=lld -static-libgcc $(O)/mhgurecomp.dll.a
 UPDATER  := $(B)/mhgurecomp-updater.exe
 # (a window program; zlib linked in, WinHTTP is Windows')
 UPD_LDFLAGS := -fuse-ld=lld -mwindows $(SDL_LIBS) -lwinhttp -Wl,-Bstatic -lz -Wl,-Bdynamic -static-libgcc
-# the executables' icons (extras/icon/mhgurecomp.rc, mhgurecomp-updater.rc); llvm-windres comes with MSYS2's llvm-tools,
-# which not every setup has: binutils' windres makes them too
+# the executables' icons and version info (extras/icon/mhgurecomp.rc, mhgurecomp-updater.rc); llvm-windres comes with
+# MSYS2's llvm-tools, which not every setup has: binutils' windres makes them too
 WINDRES  ?= $(if $(shell command -v llvm-windres 2>/dev/null),llvm-windres,windres)
 ICON_RES := $(O)/icon.res.o
 UPD_ICON_RES := $(O)/updater-icon.res.o
@@ -419,6 +419,11 @@ $(O)/rt/nvn/vulkan/exec.o: $(O)/shader.id
 $(O)/rt/nvn/vulkan/exec.o: RTFLAGS += -DSHADER_ID='"$(SHADER_ID)"'
 $(O)/version.id: FORCE
 	@mkdir -p $(O); [ "$$(cat $@ 2>/dev/null)" = '$(VERSION)' ] || echo '$(VERSION)' > $@
+# ... and for the Windows executables' version info (extras/icon/version.rc): the numbers VERSION starts with as its
+# four-part number (0.25.6-4-gabc1234: 0,25,6,0; "unknown": 0,0,0,0), VERSION itself as its text
+$(O)/version.rc.h: $(O)/version.id
+	@set -- $$(echo '$(VERSION)' | grep -oE '^[0-9]+(\.[0-9]+)*' | tr . ' ') 0 0 0 0; \
+	printf '#define RC_VERSION %s,%s,%s,%s\n#define RC_VERSION_TEXT "%s"\n' $$1 $$2 $$3 $$4 '$(VERSION)' > $@
 $(O)/rt/ui.o: extras/icon/mhgurecomp-128.png
 $(O)/rt/main.o: $(O)/version.id
 $(O)/rt/main.o: RTFLAGS += -DMHGU_VERSION='"$(VERSION)"'
@@ -433,15 +438,17 @@ $(O)/rt/%.o: runtime/%.c $(RT_HDRS)
 $(O)/rt/forge_imgui.o: runtime/forge_imgui_thunks.inc $(IMGUI)/cimgui.h
 $(O)/rt/forge_imgui.o: RTFLAGS += -DCIMGUI_NO_EXPORT -Wno-unused-variable
 
-$(O)/rt/overlay.o: runtime/overlay.cpp runtime/overlay.h runtime/forge.h $(IMGUI)/imgui/imconfig.h $(IMGUI)/imgui/imstb_truetype.h
+# (RT_HDRS: every header, as for the C files. A list of the ones each includes went out of date: 0.25.1 to 0.25.5 shipped
+# an overlay.o from before settings_locale.h last changed)
+$(O)/rt/overlay.o: runtime/overlay.cpp $(RT_HDRS) $(IMGUI)/imgui/imconfig.h $(IMGUI)/imgui/imstb_truetype.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) $(if $(filter 1,$(NULL_GPU)),-DMHGU_NULL_BACKEND) -Wall -Iruntime -c $< -o $@
 
-$(O)/rt/settings_panel.o: runtime/settings_panel.cpp runtime/settings_panel.h runtime/modorder.h runtime/config.h runtime/settings_locale.h runtime/settings_icons.h runtime/app_actions.h runtime/overlay.h runtime/net/net.h $(IMGUI)/imgui/imconfig.h
+$(O)/rt/settings_panel.o: runtime/settings_panel.cpp $(RT_HDRS) $(IMGUI)/imgui/imconfig.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) -Wall -Iruntime -c $< -o $@
 
-$(O)/rt/binding_view.o: runtime/binding_view.cpp runtime/binding_view.h runtime/config.h runtime/keymap.h $(IMGUI)/imgui/imconfig.h
+$(O)/rt/binding_view.o: runtime/binding_view.cpp $(RT_HDRS) $(IMGUI)/imgui/imconfig.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(IMGUIFLAGS) $(IMGUI_VK_INC) -Wall -Iruntime -c $< -o $@
 
@@ -476,7 +483,7 @@ $(O)/linkernsbypass/%.o: third_party/linkernsbypass/%.cpp $(wildcard third_party
 	@mkdir -p $(dir $@)
 	$(CXX) -O2 -w -c $< -o $@
 
-$(O)/rt/nvn/vulkan/vma.o: runtime/nvn/vulkan/vma.cpp
+$(O)/rt/nvn/vulkan/vma.o: runtime/nvn/vulkan/vma.cpp runtime/nvn/vulkan/vk_globals.h
 	@mkdir -p $(dir $@)
 	$(CXX) -O2 -w $(VK_DEFS) -Ithird_party/vk_mem_alloc -c $< -o $@
 
@@ -509,12 +516,12 @@ $(O)/updater/%.o: updater/%.c updater/updater.h $(O)/version.id
 	$(CC) -O2 -g -Wall $(OSFLAGS) $(LIB_INC) -DMHGU_VERSION='"$(VERSION)"' -c $< -o $@
 # (SDL3 / shaderc: their headers before anything is compiled, their archives in LDFLAGS / UPD_LDFLAGS)
 $(RT_OBJ) $(UPD_OBJ): $(LIB_STAMPS)
-$(ICON_RES): extras/icon/mhgurecomp.rc extras/icon/mhgurecomp.ico
+$(ICON_RES): extras/icon/mhgurecomp.rc extras/icon/mhgurecomp.ico extras/icon/version.rc $(O)/version.rc.h
 	@mkdir -p $(dir $@)
-	$(WINDRES) -I extras/icon -O coff -o $@ $<
-$(UPD_ICON_RES): extras/icon/mhgurecomp-updater.rc extras/icon/mhgurecomp-updater.ico
+	$(WINDRES) -I extras/icon -I $(O) -O coff -o $@ $<
+$(UPD_ICON_RES): extras/icon/mhgurecomp-updater.rc extras/icon/mhgurecomp-updater.ico extras/icon/version.rc $(O)/version.rc.h
 	@mkdir -p $(dir $@)
-	$(WINDRES) -I extras/icon -O coff -o $@ $<
+	$(WINDRES) -I extras/icon -I $(O) -O coff -o $@ $<
 $(O)/updater/updater.o: extras/icon/mhgurecomp-updater-128.png
 UPD_OBJ  += $(UPD_ICON_RES)
 $(UPDATER): $(UPD_OBJ)

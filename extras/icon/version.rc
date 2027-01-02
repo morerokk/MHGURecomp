@@ -1,0 +1,33 @@
+// What Explorer shows of an executable (Properties, Details) and Task Manager as its name: included by mhgurecomp.rc and
+// mhgurecomp-updater.rc, which define RC_DESCRIPTION, RC_NAME and RC_FILE. RC_VERSION and RC_VERSION_TEXT come from
+// VERSION (Makefile: obj/version.rc.h). Plain numbers, as windows.h isn't included: 0x40004 is VOS_NT_WINDOWS32, 1 is
+// VFT_APP; 0x409 and 1200 are English and Unicode.
+#include "version.rc.h"
+
+1 VERSIONINFO
+FILEVERSION RC_VERSION
+PRODUCTVERSION RC_VERSION
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0
+FILEOS 0x40004
+FILETYPE 1
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "morerokk"
+            VALUE "FileDescription", RC_DESCRIPTION
+            VALUE "FileVersion", RC_VERSION_TEXT
+            VALUE "InternalName", RC_NAME
+            VALUE "OriginalFilename", RC_FILE
+            VALUE "ProductName", "MHGU Recomp"
+            VALUE "ProductVersion", RC_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
